@@ -1389,6 +1389,42 @@ def verify_default_management(ctx,response,prepared,surface):
         return {'passed':False,'checks':{'full_roster_management':False},'quality_measured':True}
 
 
+def carry_management_review(ctx,surface,prepared):
+    """Reuse a checked review only while every reviewed assertion is unchanged.
+
+    This is a deterministic source recheck, never another model assessment or
+    practical-application proof. The substantive review anchor is not advanced.
+    """
+    import copy
+    from cos_management_host import accept_management
+    prior=read_json(ctx.state(surface)/'management'/'current.json',{})
+    review=prior.get('accepted_review')
+    if type(review) is not dict or prior.get('coverage',{}).get('reviewed') is not True:return None
+    rows=prepared['plan'].get('rows',[])
+    previous={r.get('role_id'):r for r in review.get('roles',[]) if type(r) is dict}
+    receipts={r.get('role_id'):r for r in prior.get('role_receipts',[]) if type(r) is dict}
+    if set(previous)!=set(r['role_id'] for r in rows):return None
+    carried=[]
+    for row in rows:
+        old=receipts.get(row['role_id'],{})
+        if row['mode'] not in ('carried','gap','paused','disabled'):return None
+        if not policy_core._fresh(old.get('as_of'),ctx.now(),ctx.cfg.get('management_recheck_seconds',3600)):return None
+        candidate=copy.deepcopy(previous[row['role_id']]);candidate['mode']=row['mode']
+        if candidate!=row['expected_review']:return None
+        carried.append(candidate)
+    value=dict(schema=2,plan_id=prepared['plan']['plan_id'],roles=carried)
+    payload=accept_management(prepared,value,now=stamp(ctx.clock))
+    if payload.get('coverage',{}).get('reviewed') is not True:return None
+    payload['review_method']='source_rechecked_carry'
+    payload['carried_from_plan_id']=prior.get('plan_id')
+    # Gap-only reviews have no substantive anchor. Retain their original check
+    # time as well, so repeated carries cannot postpone the bounded recheck.
+    for receipt in payload.get('role_receipts',[]):
+        if receipt.get('review_anchor') is None:
+            receipt['as_of']=receipts[receipt['role_id']]['as_of']
+    return payload
+
+
 # --------------------------------------------------------------------------------------------- maintenance
 
 MANDATE = ("MAINTENANCE. This turn is a READ-ONLY full-roster management review. Do not write sources, dispatch workers, deploy, send messages or change claims. Refresh observations and inspect canonical goals and changed sources; report due work using "
@@ -1524,13 +1560,19 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
                      'Use actual source evidence and input gaps; unknown stays unknown. training has state,assessment_id,application_evidence_id,consumer; never assert assessed/applied without independent receipts. '
                      'Actions have kind,target_id,evidence_ids,due_at and are intentions only. Apply the installed cos_management standard. No action executes during review. '
                      'Reply with exactly receipt,delegated,pending_intents,goal_inventory,management_review. A receipt acknowledges the review, never a business-goal completion.\n')
-            run = run_provider(ctx, surface, chosen["decision"], MAINTENANCE_TASK, prompt,
-                               (registry.get('chief') or {}).get('cwd') or ctx.state(surface),
-                               str(ctx.state(surface) / "maintenance" / ("%d.answer" % slot)),
-                               session_id=(registry.get("chief") or {}).get("threadId"), claim=claim,
-                               selected_at=chosen["selected_at"], add_dirs=[str(ctx.root / "Context"), str(ctx.fleet)],
-                               check=lambda text:verify_default_management(ctx,text,prepared,surface),
-                               machine_owned=(registry.get('chief') or {}).get('machineOwned',False),role='Chief_of_Staff')
+            carried=carry_management_review(ctx,surface,prepared)
+            if carried is not None:
+                ctx._management_result=carried
+                run={'status':'review-carried','quality':{'passed':True},'review_method':'source_rechecked_carry',
+                     'provider_executed':False,'carried_from_plan_id':carried['carried_from_plan_id']}
+            else:
+                run = run_provider(ctx, surface, chosen["decision"], MAINTENANCE_TASK, prompt,
+                                   (registry.get('chief') or {}).get('cwd') or ctx.state(surface),
+                                   str(ctx.state(surface) / "maintenance" / ("%d.answer" % slot)),
+                                   session_id=(registry.get("chief") or {}).get("threadId"), claim=claim,
+                                   selected_at=chosen["selected_at"], add_dirs=[str(ctx.root / "Context"), str(ctx.fleet)],
+                                   check=lambda text:verify_default_management(ctx,text,prepared,surface),
+                                   machine_owned=(registry.get('chief') or {}).get('machineOwned',False),role='Chief_of_Staff')
         if run['status']=='outcome-unknown':
             outcome='unknown'
         woken, pending = ([], [])
@@ -1540,11 +1582,11 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
             write_json(ctx.state(surface)/'management'/('%d.json'%slot),management_result)
             if management_result.get('coverage',{}).get('reviewed'):
                 write_json(ctx.state(surface)/'management'/'current.json',management_result)
-        if run["status"] in ("complete", "executed-unverified"):
+        if run["status"] in ("complete", "executed-unverified", "review-carried"):
             delegated=(parse_response(run.get('answer')) or {}).get('delegated',[])
             woken, pending = wake_roles(ctx, surface, selections, claim,delegated=delegated if isinstance(delegated,list) else [])
             outcome = "complete"
-        result.update(ran=run["status"] != "not_executed", chief=run, woken=woken, pending=pending,
+        result.update(ran=run["status"] not in ("not_executed","review-carried"), review_carried=run["status"]=="review-carried", chief=run, woken=woken, pending=pending,
                       settings_audit=(run.get("audit") or {}).get("status", "unverified"))
         if run.get("pending"):
             result["pending"] = [run["pending"]]

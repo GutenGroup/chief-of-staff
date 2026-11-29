@@ -60,6 +60,18 @@ class HostTest(unittest.TestCase):
         self.assertEqual(row['training']['state'],'gap')
         self.assertFalse(next(r for r in result['access'] if r['role_id']=='Acme')['complete'])
 
+    def test_chief_charter_is_its_mandate_without_taking_a_project_goal(self):
+        (self.root/'Context/Chief_of_Staff/GOALS.md').unlink()
+        result=self.prepare();rows={r['role_id']:r for r in result['plan']['rows']}
+        self.assertEqual(rows['Chief_of_Staff']['mode'],'review_due')
+        self.assertIsNone(rows['Chief_of_Staff']['expected_review']['goal_source_id'])
+        self.assertEqual(rows['Chief_of_Staff']['expected_review']['goal_status'],'unknown')
+        self.assertEqual(rows['Acme']['expected_review']['goal_source_id'],'Context/Acme/GOALS.md')
+        (self.root/'Context/Acme/GOALS.md').unlink()
+        rows={r['role_id']:r for r in self.prepare()['plan']['rows']}
+        self.assertEqual(rows['Chief_of_Staff']['mode'],'review_due')
+        self.assertEqual(rows['Acme']['mode'],'gap')
+
     def test_supplied_rows_alone_do_not_prove_complete_roster(self):
         result=self.prepare(roster_proof=None)
         self.assertFalse(result['plan']['coverage']['complete'])

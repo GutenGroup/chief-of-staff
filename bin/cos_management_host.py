@@ -126,7 +126,8 @@ def prepare_management(*,root,roles,bindings,surface,host_id,now,scheduled_for,
                            source_revisions={_sid(root,paths[n.lower()]):source_rows.get(n.lower(),{}).get('revision') for n in FIVE},
                            observed_at=now))
     config=dict(schema=management.SCHEMA,surface_id=surface,host_id=host_id,scheduled_for=scheduled_for,
-                required_purposes_by_kind={kind:['goals_primary','charter'] for kind in management.ROLE_KINDS},
+                required_purposes_by_kind={kind:(['charter'] if kind in ('chief','vp') else ['goals_primary','charter'])
+                                           for kind in management.ROLE_KINDS},
                 freshness_seconds_by_kind={},recheck_seconds=recheck_seconds,lesson_inputs=lesson_inputs or {},
                 training_inputs=training_inputs or {},learning_read_aliases=learning_read_aliases or {},
                 goal_selection=goal_selection or {},role_consumers=copy.deepcopy(role_consumers or {}),roster_proof=copy.deepcopy(roster_proof))

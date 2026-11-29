@@ -1108,7 +1108,15 @@ def _row(role, roles, snaps, vetted, prior, cfg, at, receipts):
             if sid in snaps and snaps[sid]['read_state'] == 'read' and not any(fact['kind'] == kind for fact in snaps[sid]['facts']):
                 gaps.add('no_normalized_facts:' + sid)
     goal = _goal(role, vetted, snaps, cfg, gaps)
-    if goal is None:
+    # A configured Chief/VP mandate is not ownership of another project's goal.
+    # The host may require its real charter instead of an invented personal goal;
+    # missing project goals remain visible without blocking that separate mandate.
+    charter_direction=(role['kind'] in ('chief','vp')
+        and 'goals_primary' not in cfg['required_purposes_by_kind'][role['kind']]
+        and 'goals_alias' not in cfg['required_purposes_by_kind'][role['kind']]
+        and any(i in snaps and snaps[i]['read_state']=='read' and snaps[i]['body'].strip()
+                for i in smap.get('charter',[])))
+    if goal is None and not charter_direction:
         blocking = True
     # The owner's explicit rank is the order; scope and ID text never reorder it. A shared or missing rank is an
     # honest gap (the ID tiebreak only keeps output deterministic, it is not an owner decision).

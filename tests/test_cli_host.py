@@ -484,6 +484,34 @@ class IntegrationRegressionTest(HostCase):
         self.assertTrue((ctx.state('claude')/'management/current.json').is_file())
         self.assertTrue(all(r['training'].get('consumer') is None for r in result['management']['role_receipts']))
 
+    def test_management_carry_rechecks_sources_without_sliding_gap_check_time(self):
+        ctx=self.make();host.tick(ctx,'auto')
+        _path,registry=host.load_registry(ctx,'claude')
+        prior=host.read_json(ctx.state('claude')/'management/current.json',{})
+        self.clock.now+=60
+        prepared=host.prepare_default_management(ctx,'claude',registry,int(self.clock.now))
+        carried=host.carry_management_review(ctx,'claude',prepared)
+        self.assertIsNotNone(carried)
+        self.assertEqual(carried['review_method'],'source_rechecked_carry')
+        old={r['role_id']:r for r in prior['role_receipts']}
+        for row in carried['role_receipts']:
+            self.assertEqual(row['review_anchor'],old[row['role_id']]['review_anchor'])
+            if row['review_anchor'] is None:self.assertEqual(row['as_of'],old[row['role_id']]['as_of'])
+        self.clock.now+=3601
+        prepared=host.prepare_default_management(ctx,'claude',registry,int(self.clock.now))
+        self.assertIsNone(host.carry_management_review(ctx,'claude',prepared))
+
+    def test_unchanged_standard_review_uses_no_new_chief_provider_call(self):
+        ctx=self.make();host.tick(ctx,'auto')
+        before=sum('MAINTENANCE.' in call['prompt'] for call in self.adapters.calls)
+        self.clock.now+=1801
+        result=host.tick(ctx,'auto')['surfaces']['claude']['maintenance']
+        self.assertTrue(result['review_carried'])
+        self.assertFalse(result['ran'])
+        self.assertFalse(result['chief']['provider_executed'])
+        self.assertTrue(result['release']['accepted'])
+        self.assertEqual(sum('MAINTENANCE.' in call['prompt'] for call in self.adapters.calls),before)
+
     def test_new_owner_charter_during_onboarding_cannot_be_skipped_by_context_fallback(self):
         ctx=self.make();(ctx.root/'Context/Chief_of_Staff/GOALS.md').unlink()
         role={'role':'Chief_of_Staff','title':'Chief of Staff'}
@@ -614,21 +642,22 @@ class SlotTest(HostCase):
         self.clock.now = START + 1800 + 5  # next slot starts at its fixed boundary, whatever the first run took
         third = host.tick(ctx, "auto")
         self.assertEqual(third["surfaces"]["claude"]["maintenance"]["claim"]["scheduled_for"], START + 1800)
-        self.assertTrue(third["maintenance_ran"])
+        self.assertTrue(third['surfaces']['claude']['maintenance']['review_carried'])
+        self.assertFalse(third["maintenance_ran"])  # source recheck is not a new provider execution
 
     def test_failed_slot_is_consumed_and_not_replayed(self):
         ctx = self.make()
         host.tick(ctx, "auto")
         task = host.MAINTENANCE_TASK
         state = json.loads(next((self.t / "coord/tasks").glob("*.json")).read_text()) if False else None
-        self.clock.now = START + 1800 + 1
+        self.clock.now = START + 3660 + 1  # substantive review is due again
         failing = FakeAdapters()
         failing.execute = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("provider down"))
         ctx.adapters = failing
         result = host.tick(ctx, "auto")["surfaces"]["claude"]["maintenance"]
         self.assertTrue(result["claim"]["execute"])
         self.assertEqual(result["release"]["outcome"], "failed")
-        again = ctx.coordinator.acquire(task, "claude", ctx.owner("claude"), recurring_seconds=1800, scheduled_for=START + 1800)
+        again = ctx.coordinator.acquire(task, "claude", ctx.owner("claude"), recurring_seconds=1800, scheduled_for=START + 3600)
         self.assertFalse(again["execute"])
         self.assertEqual(again["status"], "occurrence_consumed")
 
@@ -780,7 +809,7 @@ class RolesAndIsolationTest(HostCase):
         registry = json.loads((self.t / "state/claude/cli-host/claude/role-registry.json").read_text())
         ids = {r["role"]: r["threadId"] for r in registry["roles"]}
         before = len(self.adapters.calls)
-        self.clock.now = START + 1800 + 2
+        self.clock.now = START + 3660 + 2
         host.tick(ctx, "auto")
         new = self.adapters.calls[before:]
         self.assertFalse(any("ONBOARDING." in c["prompt"] for c in new))
