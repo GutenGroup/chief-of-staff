@@ -90,6 +90,13 @@ import unicodedata
 import webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+# Surface must be fixed before config chooses provider-isolated state. The legacy
+# compatibility entrypoint remains Claude even when the preferred front desk is Codex.
+if len(sys.argv) > 1 and sys.argv[1].startswith("codex-"):
+    os.environ["COS_SURFACE"] = "codex"
+elif "/.claude/chief-of-staff/" in os.path.abspath(__file__):
+    os.environ.setdefault("COS_SURFACE", "claude")
+
 import cosconfig as C  # noqa: E402
 
 HOME = os.path.expanduser("~")
