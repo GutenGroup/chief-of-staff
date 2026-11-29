@@ -6,9 +6,9 @@ from pathlib import Path
 
 CAPABILITIES = {
     'codex': {'execute': True, 'select_model': True, 'select_effort': True,
-              'observe_model': True, 'observe_effort': True, 'observe_service_tier': True},
+              'observe_model': True, 'observe_effort': True, 'observe_service_tier': True,'legacy_worker_scope':False},
     'claude': {'execute': True, 'select_model': True, 'select_effort': True,
-               'observe_model': True, 'observe_effort': False},
+               'observe_model': True, 'observe_effort': False,'legacy_worker_scope':False},
     'chatgpt': {'execute': False, 'select_model': False, 'select_effort': False,
                 'reason': 'Requires separately observed native web/cloud adapter'},
     'perplexity': {'execute': False, 'select_model': False, 'select_effort': False,
@@ -17,19 +17,22 @@ CAPABILITIES = {
 }
 
 
-def command(surface, executable, decision, output, session_id=None, tool_policy=None, execution_profile=None):
+def command(surface, executable, decision, output, session_id=None, tool_policy=None, execution_profile=None, additional_directories=None):
     if decision.get('status') != 'selected':
         raise ValueError('A successful policy selection is required')
     model, effort = decision['model'], decision['effort']
+    if tool_policy:
+        raise ValueError('Legacy scoped-worker policy is not enforceable with inherited CLI grants/MCP tools; use a proven scoped host adapter or an explicitly authorized new native profile')
     if surface == 'codex':
-        if tool_policy:
-            raise ValueError('Codex CLI cannot translate Claude worker tool allow/deny policy; use a supported scoped worker adapter')
         if execution_profile not in (None,'user-config','workspace-write','read-only'):
             raise ValueError('Unsupported Codex execution profile')
         args = [executable, 'exec']
         if session_id:
             args += ['resume']
-        args += ['--json', '--model', model, '-c', 'model_reasoning_effort=' + json.dumps(effort)]
+        args += ['--json', '--model', model]
+        if effort is not None:
+            args += ['-c', 'model_reasoning_effort=' + json.dumps(effort)]
+        for directory in additional_directories or []:args += ['--add-dir',str(directory)]
         if execution_profile in ('workspace-write','read-only'):
             args += ['--sandbox',execution_profile]
         args += ['-c', 'service_tier=' + json.dumps(decision.get('service_tier') or 'default')]
@@ -39,26 +42,26 @@ def command(surface, executable, decision, output, session_id=None, tool_policy=
             args += [session_id]
         return args + ['-']
     if surface == 'claude':
-        args = [executable, '-p', '--model', model, '--effort', effort,
-                '--output-format', 'json']
+        args = [executable, '-p', '--model', model, '--output-format', 'json']
+        if effort is not None:
+            args += ['--effort',effort]
         if session_id:
             args += ['--resume', session_id]
-        if tool_policy:
-            available = sorted({rule.split('(',1)[0] for rule in tool_policy['allowed']})
-            args += ['--permission-mode','default','--tools', ','.join(available), '--allowedTools', ','.join(tool_policy['allowed']),
-                     '--disallowedTools', ','.join(tool_policy['denied'])]
+        for directory in additional_directories or []:args += ['--add-dir',str(directory)]
         return args
     raise ValueError('No supported execution adapter for ' + surface)
 
 
 def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
-            lease_check=None, timeout_seconds=900, tool_policy=None, execution_profile=None):
+            lease_check=None, timeout_seconds=900, tool_policy=None, execution_profile=None, additional_directories=None):
     """Preserve installed user auth/config and safety controls; fence only our subprocess."""
-    args = command(surface, executable, decision, output, session_id, tool_policy, execution_profile)
+    if surface=='claude' and os.environ.get('CLAUDECODE'):
+        raise RuntimeError('Claude nesting guard: use the existing external runner or supported native subagent; environment is not stripped')
+    args = command(surface, executable, decision, output, session_id, tool_policy, execution_profile, additional_directories)
     if lease_check is not None and not lease_check():
         raise RuntimeError('Execution lease is not valid before subprocess start')
     env = dict(os.environ, COS_SURFACE=surface)
-    if surface == "claude":
+    if surface == "claude" and decision.get("effort") is not None:
         env["CLAUDE_CODE_EFFORT_LEVEL"] = decision["effort"]
     process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -85,6 +88,7 @@ def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
         raise RuntimeError('Execution lease lost before accepting subprocess result')
     Path(str(output) + '.events').write_text(stdout)
     return {'returncode': process.returncode, 'stdout': stdout, 'stderr': stderr,
+            'event_source':str(Path(str(output)+'.events').resolve()),
             'requested': {'model': decision['model'], 'effort': decision['effort'],
                           'service_tier': decision.get('service_tier')},
             'cli_accepted': process.returncode == 0, 'observed': None,
@@ -133,3 +137,19 @@ def observe(surface, result, not_before):
             except (ValueError, KeyError, TypeError):
                 continue
     return found
+
+
+def identity(surface,result):
+    """Actual CLI session identity, separately from model/effort observations."""
+    if surface=='claude':
+        try:
+            payload=json.loads(result['stdout'])
+            value=payload.get('session_id')
+            return value if isinstance(value,str) and value else None
+        except (ValueError,TypeError):return None
+    for line in result['stdout'].splitlines():
+        try:payload=json.loads(line)
+        except ValueError:continue
+        if payload.get('type')=='thread.started' and isinstance(payload.get('thread_id'),str):
+            return payload['thread_id']
+    return None

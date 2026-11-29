@@ -6,7 +6,7 @@ owner_name: ""            # your first name; the agents call you this ("you" whe
 data_root: ~/ChiefOfStaff  # Context/<Project>/ files, DECISIONS.md and (single mode) fleet/ live here
 
 # One operation, either AI alone or both together. Both surfaces share the records;
-# the primary owns execution coordination. Runtime adapters verify their capabilities.
+# primary is the preferred front desk; every enabled surface is a full delegate. Atomic task leases prevent duplicate execution.
 primary_surface: claude
 enabled_surfaces: [claude]
 # runtime_dir defaults to ~/.config/chief-of-staff/runtime.
@@ -67,3 +67,15 @@ clear_at_coo: 150000
 # codex_model: ""              # a small model keeps scheduled runs cheap
 # codex_max_used_percent: 90   # skip a scheduled run at or over this share of your Codex limit
 # codex_projects_dir: ~/ChiefOfStaff-Codex
+
+# The plugin's own COO evaluates catalog changes and maintains generic improvements.
+# Existing configurations without this field are preserved; an existing matching role is reused.
+plugin_maintenance_role: Chief_of_Staff_Plugin
+# Optional supported host bridge (argv list). Without one, the invoked Chief executes native activation intents.
+# activation_host_command: ["/absolute/path/to/verified-native-host"]
+# workspace_layout: /absolute/path/to/approved-workspaces.json
+# role_registry: /absolute/path/to/existing-canonical-role-registry.json
+# worker_registry_command: ["/absolute/path/to/atomic-worker-registry-driver"]
+# codex_validation_receipts: /absolute/path/to/genuine-codex-quality-receipts.json
+# claude_validation_receipts: /absolute/path/to/genuine-claude-quality-receipts.json
+# claude_catalog_command: ["/absolute/path/to/canonical-model-catalog-adapter"]

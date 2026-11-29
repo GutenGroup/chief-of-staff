@@ -68,6 +68,9 @@ def structural(key):
 
 # --------------------------------------------------------------- real test
 def llm(model, prompt, timeout=240):
+    from cosconfig import SURFACE
+    if SURFACE != "claude":
+        raise RuntimeError("This legacy explicit test engine is Claude-only; the provider-neutral scheduled assessment runs through the native Production VP and selected surface, never an implicit Claude fallback")
     cmd = [CLAUDE, "-p", "--model", model, "--effort", "low", "--no-session-persistence", "--output-format", "text",
            "--disallowedTools", "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch"]
     # a minimal environment: the user's Claude Code login, no inherited overrides or keys

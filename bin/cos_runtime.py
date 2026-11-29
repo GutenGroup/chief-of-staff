@@ -15,7 +15,7 @@ def stamp():
 
 
 def read(path, default=None):
-    return json.loads(Path(path).read_text()) if path else default
+    return json.loads(Path(path).expanduser().read_text()) if path else default
 
 
 def write(path, value):
@@ -56,11 +56,39 @@ def selection(task_class, surface, catalog, policy, reconciliation, owner_pick=N
                     reconciliation=reconciliation)
     result = {'schema': 1, 'selected_at': stamp(), 'surface': surface,
               'task_class': task_class, 'task_id':task_id, 'decision': decision, 'dispatched': False,
-              'observed': None, 'quality_failures': quality_failures}
+              'observed': None, 'quality_failures': quality_failures,'owner_pick_record':owner_pick}
     if decision.get('status') == 'selected':
-        result['native_dispatch'] = ({'model': decision['model'], 'thinking': decision['effort']}
+        result['native_dispatch'] = (dict({'model':decision['model']}, **({'thinking':decision['effort']} if decision.get('effort') is not None else {}))
                                      if surface == 'codex' else None)
     return result
+
+
+def public_receipt(result,path):
+    """Compact control-plane report; full event evidence remains in the durable receipt."""
+    decision=result.get('decision',{})
+    execution=result.get('execution',{})
+    quality=dict(result.get('quality',{}))
+    for key in ('stdout','stderr'):
+        if quality.get(key):quality[key]=quality[key][-4000:]
+    registration=dict(result.get('worker_registration',{}));registration.pop('registry',None)
+    answer=''
+    try:
+        if result.get('surface')=='claude':
+            parsed=json.loads(execution.get('stdout',''))
+            answer=parsed.get('result','') if isinstance(parsed,dict) else ''
+        else:
+            for line in execution.get('stdout','').splitlines():
+                try:event=json.loads(line)
+                except ValueError:continue
+                if event.get('type')=='item.completed' and event.get('item',{}).get('type')=='agent_message':
+                    answer=event['item'].get('text','')
+    except ValueError:answer=execution.get('stdout','')[-8000:]
+    return {'task_id':result.get('task_id'),'surface':result.get('surface'),'task_class':result.get('task_class'),
+            'dispatched':result.get('dispatched',False),'selected':{key:decision.get(key) for key in ('model','effort','service_tier','source','catalog_version')},
+            'runtime_identity':result.get('runtime_identity'),'claim':result.get('claim'),'release':result.get('release'),
+            'execution_returncode':execution.get('returncode'),'answer':str(answer)[-8000:],'quality':quality,'settings_audit':result.get('audit'),
+            'worker_registration':registration or None,'error':result.get('error'),'audit_error':result.get('audit_error'),
+            'full_evidence':str(path)}
 
 
 def main(argv=None):
@@ -76,6 +104,29 @@ def main(argv=None):
     select.add_argument('--failures')
     select.add_argument('--task-id')
     select.add_argument('--output', required=True, help='Durable decision written before dispatch')
+    register = commands.add_parser('register-worker')
+    register.add_argument('--surface',required=True,choices=['claude','codex'])
+    register.add_argument('--registry',required=True)
+    register.add_argument('--observation',required=True)
+    register.add_argument('--approved-roots',required=True)
+    register.add_argument('--archive-manifest')
+    register.add_argument('--output',required=True)
+    prefer = commands.add_parser('prefer')
+    prefer.add_argument('--surface',required=True,choices=['claude','codex'])
+    prefer.add_argument('--basis',required=True,help='Verified owner direction or canonical routing decision source')
+    prefer.add_argument('--output',required=True)
+    maintain = commands.add_parser('maintain')
+    maintain.add_argument('--surface',required=True,choices=['claude','codex'])
+    maintain.add_argument('--snapshot')
+    maintain.add_argument('--registry')
+    maintain.add_argument('--output',required=True)
+    maintain.add_argument('--refresh',action='store_true')
+    activate = commands.add_parser('activate')
+    activate.add_argument('--surface',required=True,choices=['claude','codex'])
+    activate.add_argument('--snapshot')
+    activate.add_argument('--registry')
+    activate.add_argument('--host-command',help='Configured supported native-host argv as JSON')
+    activate.add_argument('--output',required=True)
     pending = commands.add_parser('pending-verification')
     pending.add_argument('--state-dir', required=True)
     pending.add_argument('--output', required=True)
@@ -90,6 +141,8 @@ def main(argv=None):
     candidate.add_argument('--policy')
     candidate.add_argument('--output', required=True)
     candidate.add_argument('--limit',type=int,default=3)
+    candidate.add_argument('--cursor',type=int,default=0)
+    candidate.add_argument('--reconciliation')
     refresh = commands.add_parser('refresh-catalog')
     refresh.add_argument('--surface', required=True, choices=['codex', 'claude'])
     refresh.add_argument('--previous')
@@ -119,7 +172,7 @@ def main(argv=None):
     run.add_argument('--coordination-config', required=True)
     run.add_argument('--task-id', required=True)
     run.add_argument('--owner-id', required=True)
-    run.add_argument('--executable', required=True)
+    run.add_argument('--executable')
     run.add_argument('--prompt-file', required=True)
     run.add_argument('--cwd', required=True)
     run.add_argument('--output', required=True)
@@ -128,8 +181,172 @@ def main(argv=None):
     run.add_argument('--execution-profile',choices=['user-config','workspace-write','read-only'])
     run.add_argument('--verification-command',help='JSON argv, supplied by trusted task owner')
     run.add_argument('--required-artifact',action='append',default=[])
+    run.add_argument('--add-dir',action='append',default=[])
+    run.add_argument('--owner-role')
+    run.add_argument('--worker-registry')
+    run.add_argument('--approved-roots')
+    run.add_argument('--archive-manifest')
+    run.add_argument('--runtime-host-id',default='local')
     run.add_argument('--recurring-seconds', type=int)
     args = parser.parse_args(argv)
+    if args.command == 'register-worker':
+        os.environ['COS_SURFACE']=args.surface
+        import cosconfig as C
+        from cos_worker_runtime import persist
+        result=persist(C.CONFIG,args.registry,read(args.observation),read(args.approved_roots),read(args.archive_manifest),surface=args.surface)
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if result.get('ok') else 2
+    if args.command == 'prefer':
+        import cosconfig as C
+        import cos_install
+        import shutil,uuid
+        if args.surface not in C.ENABLED_SURFACES:
+            parser.error('Preferred front desk must already be enabled')
+        target=Path(C.config_path()).expanduser()
+        if not target.is_file():parser.error('Install shared configuration first')
+        import fcntl
+        lock_path=Path(C.neutral_dir())/'install.lock'
+        lock_path.parent.mkdir(parents=True,exist_ok=True)
+        with lock_path.open('a') as config_lock:
+            fcntl.flock(config_lock,fcntl.LOCK_EX)
+            previous_config=C.load(str(target))
+            previous=target.read_text()
+            updated=cos_install.replace_setting(previous,'primary_surface',args.surface)
+            backup=target.with_name(target.name+'.bak-primary-'+uuid.uuid4().hex[:12])
+            shutil.copy2(target,backup)
+            fd,temporary=tempfile.mkstemp(prefix='.primary-',dir=target.parent)
+            try:
+                with os.fdopen(fd,'w') as handle:handle.write(updated)
+                validated=C.load(temporary)
+                if validated['primary_surface']!=args.surface:raise ValueError('Preferred primary readback mismatch')
+                if target.read_text()!=previous:raise RuntimeError('Configuration changed concurrently; preference not written')
+                os.replace(temporary,target)
+            finally:
+                if os.path.exists(temporary):os.unlink(temporary)
+            result={'type':'runtime-routing-preference','entity':'Chief of Staff','timestamp':stamp(),
+                    'preferred_surface':args.surface,'previous_surface':previous_config['primary_surface'],'basis':args.basis,
+                    'execution_claims_changed':False,'enabled_delegates_changed':False,'config':str(target),'backup':str(backup)}
+            write(args.output,result)
+            print(json.dumps(result,indent=2))
+            return 0
+    if args.command == 'maintain':
+        os.environ['COS_SURFACE']=args.surface
+        import cosconfig as C
+        if args.surface not in C.ENABLED_SURFACES:
+            parser.error('Maintenance surface is not enabled')
+        directory=Path(C.CATALOG_DIR);directory.mkdir(parents=True,exist_ok=True)
+        catalog_path=directory/(args.surface+'.json')
+        policy=policy_core.load_policy(C.TASK_POLICY_FILE if Path(C.TASK_POLICY_FILE).exists() else None)
+        existing=read(catalog_path) if catalog_path.exists() else {}
+        fresh=policy_core._fresh(existing.get('observed_at'),datetime.now(timezone.utc),policy['max_catalog_age_hours']*3600)
+        result={'surface':args.surface,'observed_at':stamp(),'catalog_refreshed':False,'gaps':[],
+                'stable_recurring_task_id':'chief-of-staff:maintenance','requiresSharedClaim':True}
+        if args.refresh or not fresh:
+            validations=Path(C.CONFIG.get(args.surface+'_validation_receipts') or str(directory/(args.surface+'.validations.json'))).expanduser()
+            if not validations.exists():write(validations,[])
+            refresh_args=['refresh-catalog','--surface',args.surface,'--validations',str(validations),
+                          '--output',str(directory/(args.surface+'.refresh.json'))]
+            command=C.CONFIG.get(args.surface+'_catalog_command')
+            if command:refresh_args+=['--catalog-command',json.dumps(command)]
+            try:
+                import contextlib,io
+                with contextlib.redirect_stdout(io.StringIO()):main(refresh_args)
+                result['catalog_refreshed']=True
+            except (Exception,SystemExit) as error:
+                result['gaps'].append({'reason':'supported_catalog_refresh_required','surface':args.surface,'detail':str(error)})
+        result['catalog_reviews']=[str(p) for p in sorted((Path(C.FLEET)/'catalog-reviews').glob('*.json'))
+                                   if read(p).get('status')=='pending']
+        result['assessments']=[str(p) for p in sorted((Path(C.FLEET)/'assessment-tasks').glob('*.json'))
+                              if read(p).get('status')=='pending']
+        if args.snapshot:
+            activation_path=str(Path(args.output).with_suffix('.activation.json'))
+            activation_args=['activate','--surface',args.surface,'--snapshot',args.snapshot,'--output',activation_path]
+            if args.registry:activation_args+=['--registry',args.registry]
+            import contextlib,io
+            with contextlib.redirect_stdout(io.StringIO()):main(activation_args)
+            result['activation']=read(activation_path)
+        result['instruction']='Current Chief executes due work under the accepted shared maintenance lease: route pending catalog reviews to Plugin COO, native assessments to Production VP, apply task-selected native settings/ownership and verify actual outcomes. No extra per-model or idle per-role schedules.'
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if not result['gaps'] else 2
+    if args.command == 'activate':
+        os.environ['COS_SURFACE']=args.surface
+        import cosconfig as C
+        import cos as core
+        import cos_activation
+        if args.surface not in C.ENABLED_SURFACES:
+            parser.error('Activation surface is not enabled')
+        roles=[{'role':folder,'title':title,'task_class':('chief' if folder==core.COS_FOLDER else
+                  'verification' if folder==core.VP_FOLDER else 'judgment' if folder==core.COMMS_FOLDER else 'coo_routine')}
+               for title,folder,_upstream in core.role_rows()]
+        layout_path=C.CONFIG.get(args.surface+'_organization_layout') or C.CONFIG.get('workspace_layout')
+        layout=read(layout_path) if layout_path and Path(layout_path).expanduser().exists() else {}
+        mapping={role:workspace for workspace in layout.get('workspaces',[]) for role in workspace.get('roles',[])}
+        groups=read(C.CONFIG.get('workspace_groups_file'),{})
+        if not isinstance(groups,dict):
+            raise ValueError('workspace_groups_file must contain a role-to-workspace JSON object')
+        project_names={core.project_folder(p):p for p in C.PROJECTS}
+        workspace_base=Path(C.CONFIG.get('workspace_root') or str(Path(C.RUNTIME).parent/'workspaces')).expanduser()
+        for role in roles:
+            workspace=mapping.get(role['role'])
+            if not workspace:
+                default_name=project_names.get(role['role'].removesuffix('_Growth')) if role['role'].endswith('_Growth') else None
+                name=groups.get(role['role']) or default_name or ('Chief of Staff' if role['role'] in (core.COS_FOLDER,core.VP_FOLDER,core.COMMS_FOLDER) else role['title'].removesuffix(' COO'))
+                if name in ('.','..') or '/' in name or '\\' in name:
+                    raise ValueError('Workspace names must be single approved path components')
+                workspace={'name':name,'projectRoot':str(workspace_base/name)}
+            if not workspace.get('projectRoot') and workspace.get('projectId') and args.snapshot:
+                from cos_organization import native_projects,project_roots
+                observed=[p for p in native_projects(read(args.snapshot)) if p['id']==workspace['projectId']]
+                roots=project_roots(observed[0]) if len(observed)==1 else []
+                if len(roots)==1:workspace=dict(workspace,projectRoot=roots[0])
+            if not workspace.get('projectRoot'):
+                raise ValueError('Approved workspace needs an unambiguous canonical root')
+            role['workspace']=workspace
+        cos_activation.prepare_workspaces(roles,C.RUNTIME)
+        host_command=json.loads(args.host_command) if args.host_command else C.CONFIG.get('activation_host_command')
+        if host_command:
+            result=cos_activation.drive(roles,cos_activation.CommandHost(host_command,args.surface,registry_path=args.registry or C.CONFIG.get(args.surface+'_role_registry') or C.CONFIG.get('role_registry')))
+        else:
+            if not args.snapshot:
+                parser.error('Invoked Chief must capture actual native inventory or use a configured supported host adapter')
+            snapshot=read(args.snapshot)
+            if snapshot.get('surface') != args.surface:
+                parser.error('Observed native snapshot surface must match activation surface')
+            registry_path=args.registry or C.CONFIG.get(args.surface+'_role_registry') or C.CONFIG.get('role_registry')
+            if not registry_path:
+                common=Path(C.FLEET)/'state'/(args.surface+'-role-threads.json')
+                known=read(common,{}) if common.exists() else {}
+                entries=list(known.get('roles',[]))+([known['chief']] if known.get('chief') else [])
+                observed_ids={t.get('threadId') or t.get('id') for t in snapshot.get('threads',[])}
+                shares_identity=any(r.get('threadId') in observed_ids for r in entries)
+                registry_path=str(common if shares_identity else Path(C.surface_state_dir(args.surface))/'role-registry.json')
+            reference=Path(C.surface_state_dir(args.surface))/'role-registry-reference.json'
+            write(reference,{'registryPath':str(Path(registry_path).expanduser()),'surface':args.surface,'machine':C.MACHINE})
+            registry=read(registry_path) if Path(registry_path).expanduser().exists() else {}
+            catalog_path=Path(C.CATALOG_DIR)/(args.surface+'.json')
+            active_path=Path(C.CATALOG_DIR)/(args.surface+'.active.json')
+            selections={}
+            if catalog_path.exists() and active_path.exists():
+                catalog,active=read(catalog_path),read(active_path)
+                policy=policy_core.load_policy(C.TASK_POLICY_FILE if Path(C.TASK_POLICY_FILE).exists() else None)
+                for role in roles:
+                    task_class=role['task_class']
+                    selections[task_class]=selection(task_class,args.surface,catalog,policy,active,
+                                                       task_id='chief-of-staff:activate:'+role['role'])
+            if catalog_path.exists(): snapshot['catalogVersion']=read(catalog_path).get('version')
+            result=cos_activation.plan(roles,snapshot,registry,selections)
+            result['registryPath']=str(Path(registry_path).expanduser())
+            result['executor']='invoked-chief-of-staff-native-tools'
+            result['continueAutomatically']=not result['activated']
+            if not catalog_path.exists():
+                result['actions'].insert(0,{'kind':'refresh_catalog','surface':args.surface,
+                     'catalogDirectory':C.CATALOG_DIR,'requiresActualProviderEvidence':True,
+                     'instruction':'Use supported provider catalog API or bounded canonical-alias resolution probe; preserve user auth/config. Persist source/timestamp and supported efforts. Do not approve candidates from catalog support.'})
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if result.get('activated') else 2
     if args.command == 'pending-verification':
         pending = []
         for path in sorted(Path(args.state_dir).expanduser().glob('runtime-jobs/*.result.json')):
@@ -137,7 +354,9 @@ def main(argv=None):
             if (receipt.get('execution',{}).get('returncode') == 0
                     and receipt.get('quality',{}).get('status') != 'failed'
                     and receipt.get('release',{}).get('outcome') == 'complete'
-                    and receipt.get('audit',{}).get('status') != 'verified'):
+                    and (receipt.get('audit',{}).get('status') != 'verified'
+                         or receipt.get('quality',{}).get('status') != 'passed'
+                         or receipt.get('worker_registration',{}).get('pending'))):
                 pending.append({'task_id':receipt.get('task_id'), 'receipt':str(path),
                                 'verification_task_id':str(receipt.get('task_id'))+':settings-audit',
                                 'audit':receipt.get('audit'), 'repeat_execution':False})
@@ -165,6 +384,13 @@ def main(argv=None):
         age = (now-observed).total_seconds()
         if catalog.get('surface') != args.surface or age < -30 or age > policy['max_catalog_age_hours']*3600:
             parser.error('A fresh matching catalog is required')
+        approved=set()
+        reconciled=read(args.reconciliation,{})
+        if (reconciled.get('approval_schema')==3 and reconciled.get('surface')==args.surface
+                and reconciled.get('catalog_version')==catalog['version']
+                and policy_core._fresh(reconciled.get('observed_at'),now,policy['max_catalog_age_hours']*3600)):
+            approved={(row['model'],effort) for row in reconciled.get('active',[])
+                      if row.get('task_class')==args.task_class for effort in row['efforts']}
         preferences = policy['classes'][args.task_class]['preferences'].get(args.surface, [])
         candidates = []
         for preference in preferences:
@@ -175,6 +401,8 @@ def main(argv=None):
             if preference['effort'] in policy['never_default_efforts'] and args.task_class not in policy['max_effort_classes']:
                 continue
             model = policy_core._find(catalog, preference['model'])
+            if (model['id'],preference['effort']) in approved:
+                continue
             candidates.append({'model':model['id'], 'effort':preference['effort'],
                                'native_dispatch':{'model':model['id'], 'thinking':preference['effort']}
                                if args.surface == 'codex' else None})
@@ -182,7 +410,7 @@ def main(argv=None):
         intended_efforts=list(dict.fromkeys(p['effort'] for p in preferences))
         for model in catalog['models']:
             for effort in intended_efforts + ['low','medium','high']:
-                if (model['id'],effort) in known or policy_core._unusable(catalog,model['id'],effort,now):
+                if (model['id'],effort) in known or (model['id'],effort) in approved or policy_core._unusable(catalog,model['id'],effort,now):
                     continue
                 if effort in policy.get('never_automatic_efforts',['ultra']):
                     continue
@@ -193,11 +421,16 @@ def main(argv=None):
                 known.add((model['id'],effort))
                 break
         if not 1 <= args.limit <= 10:
-            parser.error('Candidate limit must be between1and10')
-        candidates=candidates[:args.limit]
+            parser.error('Candidate limit must be between 1 and 10')
+        total=len(candidates)
+        if args.cursor < 0 or args.cursor > total:
+            parser.error('Candidate cursor is outside the current catalog review')
+        next_cursor=args.cursor+args.limit if args.cursor+args.limit < total else None
+        candidates=candidates[args.cursor:args.cursor+args.limit]
         result = {'status':'validation_candidates', 'surface':args.surface, 'task_class':args.task_class,
                   'catalog_version':catalog['version'], 'observed_at':stamp(),
-                  'automatic_dispatch_allowed':False, 'candidates':candidates}
+                  'automatic_dispatch_allowed':False, 'cursor':args.cursor,'next_cursor':next_cursor,
+                  'total_candidates':total,'candidates':candidates}
         write(args.output, result)
         print(json.dumps(result, indent=2))
         return 0 if candidates else 2
@@ -225,33 +458,70 @@ def main(argv=None):
             return receipt.get('accepted') is True and receipt.get('receipt_id') == claim['receipt_id']
         outcome = 'failed'
         try:
-            execution = cos_adapters.execute(surface, args.executable, decision,
+            executable=args.executable
+            if not executable:
+                import cosconfig as C
+                if surface=='codex':
+                    from cos_codex import codex_bin
+                    executable=C.CONFIG.get('codex_binary') or codex_bin()
+                else:executable=C.CONFIG.get('claude_binary') or C.CLAUDE_BIN
+            execution = cos_adapters.execute(surface, executable, decision,
                          Path(args.prompt_file).read_text(), args.cwd, args.output+'.answer',
                          args.session_id, lease_check=renew, tool_policy=read(args.tool_policy),
-                         execution_profile=args.execution_profile)
+                         execution_profile=args.execution_profile,additional_directories=args.add_dir)
             if not renew():
                 raise RuntimeError('Execution claim lost before accepting completed result')
             result['dispatched'] = True
             result['execution'] = execution
             outcome = 'complete' if execution['returncode'] == 0 else 'failed'
+            result['ownerRole']=args.owner_role
+            actual_id=cos_adapters.identity(surface,execution)
+            result['runtime_identity']={'threadId':actual_id,'hostId':args.runtime_host_id,
+                                        'source':execution.get('event_source'),'kind':surface+'-cli'}
+            try:
+                if args.owner_role:
+                    if actual_id and args.worker_registry and args.approved_roots:
+                        from cos_worker_runtime import persist
+                        import cosconfig as C
+                        observation={'threadId':actual_id,'hostId':args.runtime_host_id,'ownerRole':args.owner_role,
+                                     'taskId':args.task_id,'cwd':str(Path(args.cwd).resolve())}
+                        worker_config=dict(C.CONFIG)
+                        local_state=Path(C.surface_state_dir(surface)).resolve()
+                        registry_target=Path(args.worker_registry).expanduser().resolve()
+                        if local_state==registry_target or local_state in registry_target.parents:
+                            worker_config['worker_registry_scope']='local'
+                        result['worker_registration']=persist(worker_config,args.worker_registry,observation,
+                                               read(args.approved_roots),read(args.archive_manifest),surface=surface)
+                        result['worker_registration']['native_filing_verified']=False
+                    else:
+                        result['worker_registration']={'ok':False,'pending':True,
+                                  'gaps':['observed_identity_and_approved_registry_binding_required'],
+                                  'ownerRole':args.owner_role,'taskId':args.task_id,'threadId':actual_id,
+                                  'native_filing_verified':False}
+            except Exception as error:
+                result['worker_registration']={'ok':False,'pending':True,'gaps':['registration_unverified'],'detail':str(error)}
+            outcome = 'complete' if execution['returncode'] == 0 else 'failed'
             quality = {'required_artifacts':{}, 'status':'not_checked'}
-            root = Path(args.cwd).resolve()
-            for artifact in args.required_artifact:
-                target = (root/artifact).resolve()
-                if target != root and root not in target.parents:
-                    raise ValueError('Required artifact must stay inside the task working directory')
-                quality['required_artifacts'][artifact] = target.is_file()
-            if args.verification_command:
-                import subprocess
-                verify_command = json.loads(args.verification_command)
-                if not isinstance(verify_command,list) or not verify_command or not all(isinstance(x,str) for x in verify_command):
-                    raise ValueError('Verification command must be a nonempty argv list')
-                checked = subprocess.run(verify_command,cwd=args.cwd,capture_output=True,text=True,timeout=300)
-                quality.update(returncode=checked.returncode,stdout=checked.stdout,stderr=checked.stderr)
-            if args.required_artifact or args.verification_command:
-                quality['status'] = 'passed' if all(quality['required_artifacts'].values()) and quality.get('returncode',0)==0 else 'failed'
-                if quality['status'] == 'failed':
-                    outcome = 'failed'
+            try:
+                root = Path(args.cwd).resolve()
+                for artifact in args.required_artifact:
+                    target = (root/artifact).resolve()
+                    if target != root and root not in target.parents:
+                        raise ValueError('Required artifact must stay inside the task working directory')
+                    quality['required_artifacts'][artifact] = target.is_file()
+                if args.verification_command:
+                    import subprocess
+                    verify_command = json.loads(args.verification_command)
+                    if not isinstance(verify_command,list) or not verify_command or not all(isinstance(x,str) for x in verify_command):
+                        raise ValueError('Verification command must be a nonempty argv list')
+                    checked = subprocess.run(verify_command,cwd=args.cwd,capture_output=True,text=True,timeout=300)
+                    quality.update(returncode=checked.returncode,stdout=checked.stdout,stderr=checked.stderr)
+                if args.required_artifact or args.verification_command:
+                    quality['status'] = 'passed' if all(quality['required_artifacts'].values()) and quality.get('returncode',0)==0 else 'failed'
+                    if quality['status'] == 'failed':
+                        outcome = 'failed'
+            except Exception as error:
+                quality.update(status='unverified',error=str(error))
             result['quality'] = quality
             if not renew():
                 raise RuntimeError('Execution lease lost during verification')
@@ -265,7 +535,7 @@ def main(argv=None):
                 audit_caps = {kind:{field:caps.get(kind+'_'+field, False)
                               for field in ('model','effort','service_tier')} for kind in ('select','observe')}
                 result['audit'] = policy_core.audit_effective(dict(decision, selected_at=selected['selected_at']),
-                                     result['observed'], audit_caps, not_before=selected['selected_at'])
+                                     result['observed'], audit_caps, owner_pick=selected.get('owner_pick_record'),not_before=selected['selected_at'])
             else:
                 result['audit'] = {'status':'unverified', 'reason':'No actual runtime settings observation'}
         except Exception as error:
@@ -278,8 +548,11 @@ def main(argv=None):
             result['release'] = coordinator.release(args.task_id, surface, args.owner_id,
                                                      claim['receipt_id'], outcome=outcome)
             write(args.output, result)
-        print(json.dumps(result, indent=2))
-        return 0 if outcome == 'complete' and result.get('audit',{}).get('status') == 'verified' else 2
+        print(json.dumps(public_receipt(result,args.output), indent=2))
+        return 0 if (outcome == 'complete' and result.get('audit',{}).get('status') == 'verified'
+                     and result.get('quality',{}).get('status') != 'unverified'
+                     and (not args.owner_role or result.get('quality',{}).get('status')=='passed')
+                     and result.get('release',{}).get('accepted') is True) else 2
     if args.command == 'refresh-catalog':
         if args.catalog_command:
             import subprocess
@@ -313,13 +586,21 @@ def main(argv=None):
         previous = read(prior_path) if Path(prior_path).exists() else None
         state = policy_core.reconcile_catalog(previous, catalog, read(args.validations), policy_core.load_policy(args.policy))
         import cosconfig as C
+        metadata_keys={'id','model','name','alias','aliases','canonical_id','canonicalId','displayName','description',
+                       'supportedReasoningEfforts','supported_efforts','defaultReasoningEffort','serviceTiers',
+                       'upgradeInfo','hidden','available','capabilities'}
+        raw_models=rows if args.surface=='codex' and not args.catalog_command else raw['models']
+        metadata=[{key:value for key,value in model.items() if key in metadata_keys} for model in raw_models]
+        write(str(Path(args.output).parent/(args.surface+'.metadata.json')),
+              {'surface':args.surface,'source':catalog['source'],'observed_at':catalog['observed_at'],'models':metadata})
         review_path = Path(C.FLEET)/'catalog-reviews'/(args.surface+'-'+catalog['version']+'.json')
         if state.get('candidates') and not review_path.exists():
             write(review_path, {'type':'catalog-review','task_id':'plugin:catalog-review:'+args.surface+':'+catalog['version'],
                                'surface':args.surface,'catalog_version':catalog['version'],'status':'pending',
-                               'ownerRole':C.CONFIG.get('plugin_maintenance_role','Chief_of_Staff'),
+                               'entity':'Chief of Staff Plugin','timestamp':stamp(),
+                               'ownerRole':C.CONFIG.get('plugin_maintenance_role') or ('Chief_of_Staff_Plugin' if any(''.join(p.split()).replace('_','').casefold()=='chiefofstaffplugin' for p in C.PROJECTS) else 'Chief_of_Staff'),
                                'source':catalog['source'],'observed_at':catalog['observed_at'],
-                               'catalog':catalog,'changes':state.get('changes',[]),
+                               'catalog':catalog,'provider_metadata':metadata,'changes':state.get('changes',[]),
                                'candidates':state['candidates'],'requires_shared_claim':True,
                                'instructions':'Evaluate new canonical models and efforts including IDs not in current preferences. Use bounded relevant class probes, verify actual quality/settings, preserve approved fallback and explicit owner picks. Adopt only evidenced policy changes; submit generic improvements through the plugin COO upstream PR/release workflow.'})
         result = {'catalog':catalog, 'reconciliation':state,
@@ -349,7 +630,7 @@ def main(argv=None):
         selected = read(args.selection)
         expected = dict(selected['decision'], selected_at=selected['selected_at'])
         result = policy_core.audit_effective(expected, read(args.effective), read(args.capabilities),
-                                             not_before=selected['selected_at'])
+                                             owner_pick=selected.get('owner_pick_record'),not_before=selected['selected_at'])
         write(args.output, result)
         print(json.dumps(result, indent=2))
         return 0 if result.get('status') == 'verified' else 2

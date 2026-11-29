@@ -132,6 +132,31 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(result['candidates'][0]['model'],'new-supported-model')
             self.assertFalse(result['automatic_dispatch_allowed'])
 
+    def test_candidate_skips_approved_preferences_and_pages_new_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog=runtime.policy_core.normalize_catalog('codex',[{'id':m,'supported_efforts':['low']}
+                         for m in ('gpt-6.1-sol','new-a','new-b')],runtime.stamp(),'fixture')
+            state={'approval_schema':3,'surface':'codex','catalog_version':catalog['version'],
+                   'observed_at':catalog['observed_at'],'active':[{'model':'gpt-6.1-sol','efforts':['low'],'task_class':'coding'}]}
+            path=Path(directory)/'catalog.json';active=Path(directory)/'active.json';output=Path(directory)/'out.json'
+            runtime.write(path,catalog);runtime.write(active,state)
+            base=['candidate','--surface','codex','--task-class','coding','--catalog',str(path),
+                  '--reconciliation',str(active),'--limit','1','--output',str(output)]
+            runtime.main(base)
+            first=runtime.read(output)
+            self.assertEqual(first['candidates'][0]['model'],'new-a')
+            self.assertEqual(first['next_cursor'],1)
+            runtime.main(base+['--cursor','1'])
+            self.assertEqual(runtime.read(output)['candidates'][0]['model'],'new-b')
+
+    def test_explicit_model_only_pick_does_not_invent_effort(self):
+        decision={'status':'selected','model':'known','effort':None,'owner_pick':True}
+        codex=adapters.command('codex','codex',decision,'out')
+        claude=adapters.command('claude','claude',decision,'out')
+        self.assertFalse(any('model_reasoning_effort' in arg for arg in codex))
+        self.assertNotIn('--effort',claude)
+        self.assertNotIn(None,claude)
+
     def test_receipt_atomic_write(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'receipt.json'

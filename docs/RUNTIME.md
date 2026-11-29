@@ -21,7 +21,7 @@ Catalog refresh belongs in existing maintenance, before dispatch when stale. It 
 
 ## Capability boundaries
 
-Claude CLI and Codex CLI have distinct adapters. A Claude worker tool allow/deny policy is not portable to Codex CLI; the restricted-worker queue fails closed until a supported scoped adapter is configured. Full role execution retains installed user configuration and safety controls. Normal task execution never adds trust bypasses, ignores user config, strips rules, or disables tools.
+Claude CLI and Codex CLI have distinct adapters. Legacy worker tool allow/deny policies are not enforceable merely by adding CLI flags: inherited grants and MCP tools can escape a builtin inventory. Both restricted-worker routes fail closed until a proven scoped host adapter is configured. New authorized jobs explicitly declare native-user-config, or native-workspace-write for Codex local shell writes; neither claims MCP isolation. Existing queues and ownership are preserved. Full role execution retains installed user configuration and safety controls. Normal task execution never adds trust bypasses, ignores user config, strips rules, or disables tools.
 
 ChatGPT web/cloud and Perplexity are separate surfaces. They must prove their own model selection, effort selection, dispatch, scheduling and observation capabilities; local CLI evidence does not cover them. Botreeve is an inactive extension seam requiring a registered implementation before configuration or execution is supported.
 

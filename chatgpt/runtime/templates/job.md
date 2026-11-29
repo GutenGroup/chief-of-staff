@@ -1,9 +1,15 @@
 type: job
+task_id: canonical-work-item-id
 project: MyProject
 class: code
-repo: ~/code/my-repo
+surface: codex
+execution_profile: native-workspace-write
+repo: /absolute/approved/task-worktree
+verification_command: ["python3", "-m", "unittest", "discover", "-v"]
+required_artifacts: ["result.json"]
 
-<!-- repo must sit under a folder listed in job_repo_roots in ~/.claude/cos-config.yaml. Workers read,
-     edit and commit locally; they cannot push, run code or use the web. Push and test from the COO. -->
-Brief: one paragraph a worker can act on with no other context.
-Say what done looks like and how to verify it.
+Brief: one concrete job linked to the canonical task_id, with source and authorization basis.
+Use the actual enabled surface. New native-user-config profiles preserve authorized user tools;
+native-workspace-write requests Codex local shell workspace writes, not MCP isolation.
+The repository/worktree must be approved for the owning role. State the required artifacts
+and a meaningful done-check. Keep existing restricted jobs unchanged; do not silently convert them.
