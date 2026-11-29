@@ -91,6 +91,19 @@ class RuntimeTests(unittest.TestCase):
                                        'coordination_dir':str(link)})
             self.assertFalse(coordinator.status()['ok'])
 
+    def test_selection_for_other_task_cannot_acquire(self):
+        with tempfile.TemporaryDirectory() as directory:
+            selected = Path(directory)/'selection.json'
+            runtime.write(selected, {'task_id':'A','surface':'codex','selected_at':runtime.stamp(),
+                                     'decision':{'status':'selected'}})
+            with patch('cos_coordination.Coordinator.acquire') as acquire:
+                with self.assertRaises(SystemExit):
+                    runtime.main(['run','--selection',str(selected),'--task-id','B',
+                                  '--coordination-config','unused','--owner-id','owner',
+                                  '--executable','unused','--prompt-file','unused','--cwd','.',
+                                  '--output',str(Path(directory)/'out')])
+                acquire.assert_not_called()
+
     def test_receipt_atomic_write(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'receipt.json'

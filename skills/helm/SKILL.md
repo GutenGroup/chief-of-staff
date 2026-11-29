@@ -3,6 +3,9 @@ name: helm
 description: Helm is the operating model behind the Chief of Staff: the owner sets direction, the Chief of Staff and one COO per project turn it into verified goals and a short daily report. Use when setting or reviewing goals, writing a COO charter, or changing how the Chief of Staff system itself works.
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+
 # Helm
 
 **Version:** 1.8.0

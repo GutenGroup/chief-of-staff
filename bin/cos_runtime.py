@@ -55,7 +55,7 @@ def selection(task_class, surface, catalog, policy, reconciliation, owner_pick=N
                     owner_pick=owner_pick, verification_failures=quality_failures,
                     reconciliation=reconciliation)
     result = {'schema': 1, 'selected_at': stamp(), 'surface': surface,
-              'task_class': task_class, 'decision': decision, 'dispatched': False,
+              'task_class': task_class, 'task_id':task_id, 'decision': decision, 'dispatched': False,
               'observed': None, 'quality_failures': quality_failures}
     if decision.get('status') == 'selected':
         result['native_dispatch'] = ({'model': decision['model'], 'thinking': decision['effort']}
@@ -181,6 +181,8 @@ def main(argv=None):
         import cos_adapters
         from cos_coordination import Coordinator
         selected = read(args.selection)
+        if not selected.get('task_id') or selected['task_id'] != args.task_id:
+            parser.error('Selection task identity must match the execution task before acquiring a claim')
         surface = selected['surface']
         decision = selected['decision']
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(selected['selected_at'].replace('Z','+00:00'))).total_seconds()

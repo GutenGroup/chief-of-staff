@@ -726,6 +726,8 @@ def run_one(path):
         append_report(job.get("project") or "unknown", "%s REJECTED %s" % (now(), name), err)
         return "rejected"
     klass = CLASS_ALIASES.get(job["class"].lower(), job["class"].lower())
+    task_id = "queued-job:" + hashlib.sha256(json.dumps({"name":name, "project":job["project"],
+                  "brief":job["brief"], "repo":job.get("repo", ""), "class":klass}, sort_keys=True).encode()).hexdigest()
     task_class = {"search":"simple_search", "status":"triage", "monitor":"triage",
                   "code":"coding", "multistep":"complex_coding", "design":"pure_design",
                   "verify":"verification"}.get(klass, klass)
@@ -734,15 +736,16 @@ def run_one(path):
     surface = job.get("surface") or C.SURFACE
     if surface not in C.ENABLED_SURFACES:
         return "surface-not-enabled"
-    if surface == "codex":
-        print("queued-worker tool policy needs the supported native scoped-worker adapter; no CLI translation")
+    native_profile = surface == "codex" and job.get("execution_profile") == "native-user-config"
+    if surface == "codex" and not native_profile:
+        print("Legacy worker policy is not portable; new Codex work needs explicit execution_profile: native-user-config")
         return "worker-policy-unavailable"
     catalog_path = os.path.join(C.CATALOG_DIR, surface + ".json")
     active_path = os.path.join(C.CATALOG_DIR, surface + ".active.json")
     try:
         decision = cos_runtime.selection(task_class, surface, cos_runtime.read(catalog_path),
                      cos_task_policy.load_policy(C.TASK_POLICY_FILE if os.path.exists(C.TASK_POLICY_FILE) else None),
-                     cos_runtime.read(active_path))
+                     cos_runtime.read(active_path), task_id=task_id)
     except (OSError, ValueError) as error:
         print("runtime policy unavailable: %s" % error)
         return "policy-unavailable"
@@ -763,8 +766,6 @@ def run_one(path):
     try:
         runtime_dir = os.path.join(FLAGS, "runtime-jobs")
         os.makedirs(runtime_dir, exist_ok=True)
-        task_id = "queued-job:" + hashlib.sha256(json.dumps({"name":name, "project":job["project"],
-                  "brief":job["brief"], "repo":job.get("repo", ""), "class":klass}, sort_keys=True).encode()).hexdigest()
         base = os.path.join(runtime_dir, hashlib.sha256(task_id.encode()).hexdigest())
         cos_runtime.write(base + ".selection.json", decision)
         cos_runtime.write(base + ".coordination.json", C.CONFIG)
@@ -774,11 +775,13 @@ def run_one(path):
         deny = DENY + [action + "(//" + p.strip("/") + "/**)" for action in ("Edit", "Write")
                        for p in (os.path.join(HOME,".claude"), os.path.join(HOME,".ssh"), os.path.join(cwd,".git"))]
         cos_runtime.write(base + ".tools.json", {"allowed":scoped_tools(tools,cwd), "denied":deny})
-        rc = cos_runtime.main(["run", "--selection", base + ".selection.json",
+        run_arguments = ["run", "--selection", base + ".selection.json",
                   "--coordination-config", base + ".coordination.json", "--task-id", task_id,
                   "--owner-id", C.MACHINE + ":job-worker", "--executable", executable,
-                  "--prompt-file", base + ".prompt.txt", "--cwd", cwd, "--output", base + ".result.json",
-                  "--tool-policy", base + ".tools.json"])
+                  "--prompt-file", base + ".prompt.txt", "--cwd", cwd, "--output", base + ".result.json"]
+        if not native_profile:
+            run_arguments += ["--tool-policy", base + ".tools.json"]
+        rc = cos_runtime.main(run_arguments)
         out = open(base + ".result.json").read()
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         rc, out = 1, "runner error: %s" % e

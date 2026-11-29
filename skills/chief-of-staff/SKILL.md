@@ -3,6 +3,9 @@ name: chief-of-staff
 description: The owner's Chief of Staff over every Claude Code session on this computer. Each run it checks which sessions really wait on the owner (and clears false "needs input" flags), works out what each COO and running session is doing, nudges stalled work, routes new work to the right COO, and writes the brief the Workspace panel shows. Use when the session titled "⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐" (older installs: "Chief of Staff") wakes on its loop, or when the owner asks "what's cooking", "who is working on what", "what needs me", "chief of staff".
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+
 # Chief of Staff
 
 **Version:** 1.8.0

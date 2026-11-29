@@ -3,6 +3,9 @@ name: communication-vp
 description: The Communication VP, the standard role that handles all of the owner's communication. COOs queue what they want said; it drafts (its own model, or the owner's plugged-in drafter), routes to the right people on the right channel (Google Chat, botreeve groups, a shared folder), sends where the owner has allowed it and asks where not, reads inbound messages and routes them to the owning COO, and learns send authority from the owner's instructions. Reports to the Chief of Staff, next to the Production VP. Load when a session is titled "Communication VP" (older installs: "CoS · Communication VP").
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+
 # Communication VP
 
 **Version:** 1.8.0

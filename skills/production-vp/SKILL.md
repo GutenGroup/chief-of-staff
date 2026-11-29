@@ -3,6 +3,9 @@ name: production-vp
 description: The Production VP, the standard role between the Chief of Staff and the product COOs. Holds one build standard across every product, supervises the product COOs, holds the quality bar (verified live, pinned to the shipped sha, before "done"), coaches COOs that slip, and reports to the Chief of Staff. Load when a session is titled "Production VP" (older installs: "CoS · Production VP").
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+
 # Production VP
 
 **Version:** 1.8.0

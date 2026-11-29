@@ -3,6 +3,9 @@ name: project-coo
 description: The COO of one project. Coordinates every session in that project, reports up to the Chief of Staff, delegates work down to worker sessions on cheap models, and gets trained through five files (persona, playbook, knowledge, lessons, scorecard). Load when a session is titled "<Project> COO" (older installs: "CoS · <Project> COO") or the owner says "COO".
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+
 # Project COO
 
 **Version:** 1.8.0
