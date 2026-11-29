@@ -224,12 +224,22 @@ class HostUncertaintyTests(HostCase):
         self.assertFalse(runtime.pending_role_uncertainty(ctx.state_base('codex'),'codex','Acme'))
         new_gate=ctx.coordinator.acquire(runtime.role_execution_task('Acme'),'codex','new')
         self.assertTrue(new_gate['execute'])
-        self.assertTrue(ctx.coordinator.acquire('wake-old','codex','new')['execute'])
+        new_task=ctx.coordinator.acquire('wake-old','codex','new')
+        self.assertTrue(new_task['execute'])
         again=runtime.reconcile_execution(config,ctx.state_base('codex'),'codex','Acme',proof)
         self.assertEqual(again['status'],'already-reconciled')
         self.assertTrue(ctx.coordinator.renew(new_gate['task_id'],'codex','new',new_gate['receipt_id'])['accepted'])
         with self.assertRaises(ValueError):
             runtime.reconcile_execution(config,ctx.state_base('codex'),'codex','Acme',dict(proof,surface='claude'))
+        ctx.coordinator.release(new_task['task_id'],'codex','new',new_task['receipt_id'],outcome='failed')
+        ctx.coordinator.release(new_gate['task_id'],'codex','new',new_gate['receipt_id'],outcome='released')
+        with mock.patch.object(ctx.adapters,'execute',side_effect=interrupted()):
+            newer=host.run_provider(ctx,'codex',chosen['decision'],'wake-old','explicitly reconciled retry',self.t,
+                                    str(self.t/'answer-retry'),role='Acme')
+        next_proof=dict(proof,receipt_id=newer['claim']['receipt_id'],observed_at=datetime.now(timezone.utc).isoformat())
+        self.assertEqual(runtime.reconcile_execution(config,ctx.state_base('codex'),'codex','Acme',next_proof)['status'],'reconciled')
+        archives=list(runtime.role_uncertainty_path(ctx.state_base('codex'),'codex','Acme').glob('*.reconciled-*'))
+        self.assertEqual(len(archives),2)
 
 
 if __name__ == '__main__':
