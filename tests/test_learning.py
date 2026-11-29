@@ -1,7 +1,10 @@
 """Pure records only: these tests are not cross-host CAS or live application proof."""
 import copy
+import json
+import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
@@ -177,6 +180,137 @@ class LearningTest(unittest.TestCase):
             delta([event], [dict(read(event), extra=True)])
         with self.assertRaises(ValueError):
             learning.canonical_json({'x': [[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]})
+
+
+class CommandTest(unittest.TestCase):
+    """Scripted authority receipts, not a claim of real CAS or application proof."""
+    def setUp(self):
+        self.event = lesson()
+        self.calls = []
+        self.path = 'Context/Acme/historical/COO_LESSONS.md'
+        self.mutate = lambda response: response
+        self.failure = None
+        self.client = learning.LearningCommand(['python3', '/trusted/learning-authority.py'],
+            {'Acme': self.path}, 'owner-a', 'brain-a', runner=self.run_command, clock=lambda: NOW)
+        self.scope = dict(SCOPE, context_id='actual-thread:resume-1:task-7')
+
+    def run_command(self, argv, **kwargs):
+        self.assertEqual(argv, ['python3', '/trusted/learning-authority.py'])
+        self.assertIs(kwargs['shell'], False)
+        self.assertEqual(kwargs['timeout'], 30)
+        request = json.loads(kwargs['input'])
+        self.calls.append(request)
+        if self.failure:
+            raise self.failure
+        response = {k: request[k] for k in ('protocol', 'op', 'nonce', 'role_id', 'scope', 'event_id', 'event_digest')}
+        response.update(ok=True, atomic=True, status='committed', events=[self.event],
+                        consumed=[request['consumption']] if 'consumption' in request else [],
+                        source='fixture:authoritative-cas', observed_at=NOW)
+        response['projection_readback'] = {
+            name: dict(path=path, revision='revision-' + name, content_sha256='a' * 64,
+                       present=request['event_id'] is not None, event_id=request['event_id'],
+                       event_digest=request['event_digest'])
+            for name, path in (('role_md', self.path), ('bus', 'fleet/lessons.log'))}
+        response = self.mutate(response)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(response))
+
+    def publish(self):
+        return self.client.publish(self.event, self.scope, {'role_md': 'prior-role', 'bus': 'prior-bus'})
+
+    def test_explicit_command_and_existing_alias_projection_complete(self):
+        result = self.publish()
+        self.assertTrue(result['ok'])
+        request = self.calls[0]
+        self.assertEqual(request['op'], 'lesson_publish')
+        self.assertEqual(request['event'], self.event)
+        self.assertEqual(request['expected_revisions'], {'role_md': 'prior-role', 'bus': 'prior-bus'})
+        self.assertNotIn('path', request)
+        self.assertEqual(result['receipt']['projection_readback']['role_md']['path'], self.path)
+
+    def test_timeout_retains_identity_and_only_explicit_same_event_read_recovers(self):
+        self.failure = subprocess.TimeoutExpired('configured authority', 30)
+        uncertain = self.publish()
+        self.assertFalse(uncertain['ok'])
+        self.assertEqual(uncertain['effect_outcome'], 'unknown')
+        self.assertEqual(uncertain['next_action'], 'lesson_read_same_event')
+        self.assertEqual(uncertain['event_id'], self.event['event_id'])
+        self.assertEqual(len(self.calls), 1)  # no automatic retry, file fallback, or replacement event
+        self.failure = None
+        recovered = self.client.read('Acme', self.scope, event=self.event)
+        self.assertTrue(recovered['ok'])
+        self.assertEqual([r['op'] for r in self.calls], ['lesson_publish', 'lesson_read'])
+        self.assertEqual(self.calls[0]['event_id'], self.calls[1]['event_id'])
+        self.assertNotEqual(self.calls[0]['nonce'], self.calls[1]['nonce'])
+
+    def test_both_projections_and_exact_observed_event_required(self):
+        for name in ('role_md', 'bus'):
+            def missing(response):
+                response['projection_readback'][name]['present'] = False
+                return response
+            self.mutate = missing
+            result = self.publish()
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['gap'], 'learning_projection_incomplete')
+        def wrong_event(response):
+            response['events'][0] = lesson('different')
+            return response
+        self.mutate = wrong_event
+        self.assertFalse(self.publish()['ok'])
+
+    def test_strict_echo_atomicity_freshness_and_canonical_paths(self):
+        for key, value in (('nonce', 'wrong'), ('op', 'lesson_consume'), ('role_id', 'Other'),
+                           ('protocol', True), ('atomic', 1), ('atomic', False),
+                           ('observed_at', '2026-11-29T17:58:00Z'), ('observed_at', '2026-11-29T19:00:00Z')):
+            self.mutate = lambda r: dict(r, **{key: value})
+            self.assertFalse(self.publish()['ok'], key)
+        self.mutate = lambda r: dict(r, scope=dict(r['scope'], owner_scope='other'))
+        self.assertFalse(self.publish()['ok'])
+        def wrong_path(r):
+            r['projection_readback']['role_md']['path'] = 'Context/New/COO_LESSONS.md'
+            return r
+        self.mutate = wrong_path
+        self.assertFalse(self.publish()['ok'])
+
+    def test_unavailable_or_unsupported_is_not_fake_atomic_success(self):
+        for status in ('unsupported', 'pending', 'conflict'):
+            self.mutate = lambda r: dict(r, ok=False, atomic=False, status=status, events=['untrusted'])
+            result = self.publish()
+            self.assertFalse(result['ok'])
+            self.assertIs(result['atomic'], False)
+            self.assertEqual(result['status'], status)
+            self.assertIsNone(result['receipt'])  # no unvalidated error payload is forwarded
+
+    def test_read_is_not_consumption_and_consumption_needs_actual_context(self):
+        snapshot = self.client.read('Acme', self.scope)
+        self.assertTrue(snapshot['ok'])
+        self.assertEqual(snapshot['receipt']['consumed'], [])
+        record = read(self.event, context_id=self.scope['context_id'])
+        result = self.client.consume('Acme', self.scope, record)
+        self.assertTrue(result['ok'])
+        self.assertNotIn('applied', result)
+        self.assertEqual(self.calls[-1]['op'], 'lesson_consume')
+        with self.assertRaises(ValueError):
+            self.client.consume('Acme', SCOPE, read(self.event))
+        with self.assertRaises(ValueError):
+            self.client.consume('Acme', self.scope, dict(record, context_id='other-session'))
+
+    def test_foreign_requests_and_bad_config_do_not_spawn(self):
+        with self.assertRaises(ValueError):
+            self.client.read('Acme', dict(self.scope, owner_scope='other'))
+        with self.assertRaises(ValueError):
+            self.client.read('Other', self.scope)
+        with self.assertRaises(ValueError):
+            self.client.publish(lesson(scope='other'), self.scope, {'role_md': None, 'bus': None})
+        self.assertFalse(self.calls)
+        for command, paths in (('shell command', {'Acme': self.path}), (['driver'], {'Acme': '../other'}),
+                               (['driver'], {'Acme': self.path, 'Other': self.path})):
+            with self.assertRaises(ValueError):
+                learning.LearningCommand(command, paths, 'owner-a', 'brain-a')
+
+    def test_duplicate_deep_or_nonobject_response_is_a_gap(self):
+        for raw in ('[]', '{"atomic":true,"atomic":false}', '[' * 2000 + '0' + ']' * 2000):
+            self.client.runner = lambda *a, **k: SimpleNamespace(returncode=0, stdout=raw)
+            self.assertFalse(self.publish()['ok'])
 
 
 if __name__ == '__main__':
