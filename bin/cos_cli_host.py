@@ -1077,10 +1077,14 @@ def maintenance_role(ctx):
 
 
 def role_sources(ctx, role, surface=None):
-    from cos_role_sources import resolve_role_sources
+    from cos_role_sources import resolve_role_sources,load_role_bindings
     folder=ctx.root/'Context'/role['role']
     aliases_path=ctx.cfg.get((surface or '')+'_role_sources') or ctx.cfg.get('role_sources_file')
-    aliases=read_json(Path(aliases_path).expanduser(),{}) if aliases_path else {}
+    cache=getattr(ctx,'_role_binding_cache',{})
+    key=str(aliases_path or '')
+    if key not in cache:cache[key]=load_role_bindings(aliases_path)
+    ctx._role_binding_cache=cache
+    aliases=cache[key]
     if not isinstance(aliases,dict):raise ValueError('Role sources must be a role-to-source binding object')
     typed=resolve_role_sources(ctx.root,role['role'],aliases.get(role['role']))
     result={key:Path(value) for key,value in typed.items()}
@@ -1456,6 +1460,7 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
 
 
 def tick(ctx, surface_arg="auto"):
+    ctx._role_binding_cache={}  # re-observe aliases once per pass, never a paid per-role lookup
     period = interval(ctx.cfg)
     now = ctx.clock()
     slot = fixed_slot(now, period, ctx.cfg.get("maintenance_schedule_anchor", 0))

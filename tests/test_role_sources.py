@@ -13,6 +13,16 @@ import cos_role_sources
 
 
 class SourceTests(unittest.TestCase):
+    def test_explicit_binding_file_cannot_silently_fall_back_or_erase_duplicates(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'bindings.json'
+            for body in (None,'{bad','{"Acme":[],"Acme":["other/GOALS.md"]}'):
+                if body is not None:path.write_text(body)
+                with self.assertRaises(ValueError):cos_role_sources.load_role_bindings(str(path))
+            path.write_text('{"Acme":["Context/Historical/GOALS.md"]}')
+            self.assertEqual(cos_role_sources.load_role_bindings(str(path)),{'Acme':['Context/Historical/GOALS.md']})
+            self.assertEqual(cos_role_sources.load_role_bindings(None),{})
+
     def test_historical_alias_five_files_are_reused_without_writes(self):
         with tempfile.TemporaryDirectory() as root:
             files = ['Context/Historical/coo/' + name + '_Growth.md'

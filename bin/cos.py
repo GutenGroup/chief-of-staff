@@ -247,13 +247,17 @@ VP_SKILLS = {COS_FOLDER: "chief-of-staff", VP_FOLDER: "production-vp", COMMS_FOL
 
 
 def role_rows():
-    """(title, Context folder, reports to) for every role: the one list of who exists."""
+    """Canonical configured roles; historical charter reads share one bounded pass."""
+    from cos_role_sources import load_role_bindings,resolve_role_sources,collect_sources
     rows = [("Chief of Staff", COS_FOLDER, "owner"), ("Production VP", VP_FOLDER, "Chief of Staff"),
             ("Communication VP", COMMS_FOLDER, "Chief of Staff")]
+    aliases=load_role_bindings(C.CONFIG.get(C.SURFACE+'_role_sources') or C.CONFIG.get('role_sources_file'))
+    paths={project_folder(p):resolve_role_sources(C.ROOT,project_folder(p),aliases.get(project_folder(p)))['charter'] for p in C.PROJECTS}
+    snapshots=collect_sources(paths,timeout=5,required=[])['snapshots'] if paths else {}
     for p in C.PROJECTS:
-        ch = os.path.join(C.ROOT, "Context", project_folder(p), "COO_CHARTER.md")
-        txt = open(ch, encoding="utf-8").read() if os.path.exists(ch) else ""
-        rows.append((p + " COO", project_folder(p), "Chief of Staff" if "Chief of Staff, directly" in txt else "Production VP"))
+        folder=project_folder(p);row=snapshots.get(folder,{})
+        text=(row.get('body') or '') if row.get('read_state')=='read' else ''
+        rows.append((p + " COO", folder, "Chief of Staff" if "Chief of Staff, directly" in text else "Production VP"))
     return rows
 
 

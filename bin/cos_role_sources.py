@@ -24,6 +24,26 @@ HISTORICAL = {'GOALS.md': 'goals_primary', 'COO_CHARTER.md': 'charter',
               'DECISIONS.md': 'decisions', '_Decisions.md': 'decisions'}
 
 
+def load_role_bindings(path, *, timeout=3):
+    """Read explicitly configured aliases under the same killable source deadline.
+
+    Missing/malformed configured bindings never fall back to scaffold sources.
+    An absent setting is the only empty/default mapping.
+    """
+    if path is None or path=='':return {}
+    if type(path) is not str or len(path)>4096:raise ValueError('configured role bindings path invalid')
+    result=collect_sources({'role_bindings':str(Path(path).expanduser())},timeout=timeout)
+    row=result['snapshots'].get('role_bindings',{})
+    if row.get('read_state')!='read':raise ValueError('configured role bindings unavailable')
+    def pairs(items):
+        if len({key for key,value in items})!=len(items):raise ValueError('duplicate role binding')
+        return dict(items)
+    try:data=json.loads(row['body'],object_pairs_hook=pairs)
+    except (ValueError,TypeError):raise ValueError('configured role bindings invalid') from None
+    if type(data) is not dict or len(data)>200:raise ValueError('configured role bindings invalid')
+    return data
+
+
 def resolve_role_sources(root, role_id, configured=None):
     """Return named paths without filesystem access or inferred company aliases.
 
