@@ -245,6 +245,26 @@ class Audit(unittest.TestCase):
         self.assertEqual(a["status"], "drift")
         self.assertEqual([c["to"] for c in a["corrections"] if c["field"] == "model"], ["gpt-6.2-astra"])
 
+    def test_model_only_owner_pick_has_no_invented_effort_correction(self):
+        pick = owner("gpt-6.1-sol")
+        expected = sel("coding", owner_pick=pick)
+        checked = audit(expected, self.eff(), self.CAP, owner_pick=pick)
+        self.assertEqual(checked["status"], "unverified")
+        self.assertEqual(checked["fields"]["effort"], "unverified")
+        self.assertEqual(checked["effectiveObserved"]["effort"]["value"], "low")
+        self.assertFalse(any(item["field"] == "effort" for item in checked["corrections"]))
+
+    def test_observed_default_tier_matches_standard_intent_but_absence_is_unverified(self):
+        expected = self.exp()
+        explicit = audit(expected, self.eff(service_tier="default"), self.CAP)
+        self.assertEqual(explicit["status"], "verified")
+        self.assertEqual(explicit["effectiveObserved"]["service_tier"]["value"], "default")
+        absent = self.eff()
+        del absent["service_tier"]
+        checked = audit(expected, absent, self.CAP)
+        self.assertEqual(checked["status"], "unverified")
+        self.assertNotIn("service_tier", checked["effectiveObserved"])
+
 
 class EvidenceGuards(unittest.TestCase):
     def test_catalog_normalization_cannot_launder_missing_source_or_naive_time(self):
