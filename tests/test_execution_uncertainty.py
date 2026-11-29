@@ -1,0 +1,187 @@
+"""Ambiguous subprocess effects retain evidence and ownership instead of replaying."""
+import contextlib
+from datetime import datetime, timezone
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
+import cos_adapters as adapters
+import cos_runtime as runtime
+from cos_coordination import Coordinator
+from test_cli_host import HostCase
+import cos_cli_host as host
+
+
+def interrupted():
+    return adapters.ExecutionUncertain('timeout', {
+        'returncode': -15, 'stdout': '{"type":"thread.started","thread_id":"actual-session"}\n',
+        'stderr': '', 'event_source': 'actual.events', 'argv': ['provider'],
+        'spawned': True, 'cli_accepted': False,'parent_exited':False})
+
+
+class AdapterUncertaintyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.exe = self.root / 'provider'
+        self.decision = {'status': 'selected', 'model': 'fixture', 'effort': 'low'}
+
+    def script(self, body):
+        self.exe.write_text('#!' + sys.executable + '\n' + body)
+        self.exe.chmod(0o755)
+
+    def test_real_child_writes_effect_and_identity_then_times_out(self):
+        self.script('import pathlib,time\npathlib.Path("effect.txt").write_text("actual effect")\n'
+                    'print(\'{"type":"thread.started","thread_id":"actual-session"}\',flush=True)\ntime.sleep(10)\n')
+        with self.assertRaises(adapters.ExecutionUncertain) as caught:
+            adapters.execute('codex', str(self.exe), self.decision, 'fixture', str(self.root),
+                             str(self.root / 'answer'), timeout_seconds=0.3)
+        result = caught.exception.execution
+        self.assertTrue((self.root / 'effect.txt').is_file())
+        self.assertEqual(adapters.identity('codex', result), 'actual-session')
+        self.assertIn('actual-session', Path(result['event_source']).read_text())
+        self.assertTrue(result['spawned'])
+        self.assertTrue(result['parent_exited'])
+
+    def test_post_exit_lease_loss_preserves_completed_output_without_acceptance(self):
+        self.script('print(\'{"type":"thread.started","thread_id":"actual-session"}\',flush=True)\n')
+        checks = iter([True, False])
+        with self.assertRaises(adapters.ExecutionUncertain) as caught:
+            adapters.execute('codex', str(self.exe), self.decision, 'fixture', str(self.root),
+                             str(self.root / 'answer'), lease_check=lambda: next(checks))
+        self.assertEqual(caught.exception.execution['returncode'], 0)
+        self.assertEqual(adapters.identity('codex', caught.exception.execution), 'actual-session')
+
+    def test_pre_spawn_guard_never_starts_a_child(self):
+        with mock.patch.object(adapters.subprocess, 'Popen') as spawn:
+            with self.assertRaises(RuntimeError) as caught:
+                adapters.execute('codex', 'fixture', self.decision, '', str(self.root),
+                                 str(self.root / 'answer'), lease_check=lambda: False)
+        self.assertNotIsInstance(caught.exception, adapters.ExecutionUncertain)
+        spawn.assert_not_called()
+
+    def test_nonzero_exit_after_effect_is_not_proof_of_no_effects(self):
+        self.script('import pathlib,sys\npathlib.Path("effect.txt").write_text("actual effect")\n'
+                    'print(\'{"type":"thread.started","thread_id":"actual-session"}\',flush=True)\nsys.exit(1)\n')
+        with self.assertRaises(adapters.ExecutionUncertain) as caught:
+            adapters.execute('codex',str(self.exe),self.decision,'fixture',str(self.root),str(self.root/'answer'))
+        self.assertTrue((self.root/'effect.txt').exists())
+        self.assertEqual(caught.exception.reason,'provider_nonzero_exit')
+
+
+class RuntimeUncertaintyTests(unittest.TestCase):
+    def test_pre_spawn_refusal_releases_task_and_stable_role_gate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            config={'enabled_surfaces':['codex'],'primary_surface':'codex','coordination_dir':str(root/'coord')}
+            runtime.write(root/'config.json',config)
+            runtime.write(root/'selection.json',{'surface':'codex','task_class':'coding','task_id':'task',
+                'selected_at':datetime.now(timezone.utc).isoformat(),
+                'decision':{'status':'selected','model':'fixture','effort':'low','catalog_version':'actual'}})
+            (root/'prompt').write_text('fixture')
+            cfg=SimpleNamespace(surface_state_dir=lambda _:str(root/'state'))
+            with mock.patch.dict(sys.modules,{'cosconfig':cfg}),mock.patch.object(adapters,'execute',side_effect=ValueError('pre-spawn unsupported profile')),contextlib.redirect_stdout(io.StringIO()):
+                runtime.main(['run','--selection',str(root/'selection.json'),'--coordination-config',str(root/'config.json'),
+                    '--task-id','task','--owner-id','owner','--owner-role','Acme','--executable','fixture',
+                    '--prompt-file',str(root/'prompt'),'--cwd',folder,'--output',str(root/'result.json')])
+            result=runtime.read(root/'result.json')
+            self.assertFalse(result.get('claim_retained',False))
+            self.assertTrue(result['release']['accepted'])
+            self.assertTrue(result['role_release']['accepted'])
+            self.assertTrue(Coordinator(config).acquire('task','codex','new')['execute'])
+            self.assertTrue(Coordinator(config).acquire(runtime.role_execution_task('Acme'),'codex','new')['execute'])
+
+    def test_runtime_retains_claim_and_returns_unknown_not_failed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = {'enabled_surfaces': ['codex'], 'primary_surface': 'codex',
+                      'coordination_dir': str(root / 'coord')}
+            runtime.write(root / 'config.json', config)
+            runtime.write(root / 'selection.json', {'surface': 'codex', 'task_class': 'coding', 'task_id': 'task',
+                'selected_at': datetime.now(timezone.utc).isoformat(),
+                'decision': {'status': 'selected', 'model': 'fixture', 'effort': 'low', 'catalog_version': 'actual'}})
+            (root / 'prompt').write_text('fixture')
+            with mock.patch.object(adapters, 'execute', side_effect=interrupted()), contextlib.redirect_stdout(io.StringIO()):
+                code = runtime.main(['run', '--selection', str(root / 'selection.json'),
+                    '--coordination-config', str(root / 'config.json'), '--task-id', 'task', '--owner-id', 'owner',
+                    '--executable', 'fixture', '--prompt-file', str(root / 'prompt'), '--cwd', folder,
+                    '--output', str(root / 'result.json')])
+            result = runtime.read(root / 'result.json')
+            self.assertEqual(code, 2)
+            self.assertEqual(result['status'], 'outcome-unknown')
+            self.assertEqual(result['effect_outcome'], 'unknown')
+            self.assertTrue(result['claim_retained'])
+            self.assertEqual(result['runtime_identity']['threadId'], 'actual-session')
+            self.assertNotIn('release', result)
+            self.assertFalse(Coordinator(config).acquire('task', 'codex', 'another')['execute'])
+
+
+class HostUncertaintyTests(HostCase):
+    def test_changed_task_and_fingerprint_cannot_bypass_pending_role(self):
+        ctx = self.make(surfaces=('codex',))
+        host.tick(ctx)
+        catalog, active, _ = host.ensure_catalog(ctx, 'codex')
+        selected = host.select(ctx, 'codex', 'coo_routine', 'wake-old', catalog, active)
+        with mock.patch.object(ctx.adapters, 'execute', side_effect=interrupted()) as execute:
+            first = host.run_provider(ctx, 'codex', selected['decision'], 'wake-old', 'work', self.t,
+                                      str(self.t / 'answer'), role='Acme')
+            second = host.run_provider(ctx, 'codex', selected['decision'], 'wake-new', 'changed work', self.t,
+                                       str(self.t / 'answer-new'), role='Acme')
+        self.assertEqual(first['status'], 'outcome-unknown')
+        self.assertTrue(first['claim_retained'])
+        self.assertEqual(second['status'], 'not_executed')
+        self.assertTrue(runtime.pending_role_uncertainty(ctx.state_base('codex'), 'codex', 'Acme'))
+        self.assertEqual(execute.call_count, 1)
+        self.assertFalse(ctx.coordinator.acquire('wake-old', 'codex', 'another')['execute'])
+
+    def test_shared_role_gate_blocks_other_surface_even_without_local_marker(self):
+        ctx = self.make(surfaces=('codex','claude'))
+        host.tick(ctx)
+        catalog, active, _ = host.ensure_catalog(ctx, 'codex')
+        chosen = host.select(ctx,'codex','coo_routine','wake-old',catalog,active)
+        with mock.patch.object(ctx.adapters,'execute',side_effect=interrupted()):
+            first=host.run_provider(ctx,'codex',chosen['decision'],'wake-old','work',self.t,
+                                    str(self.t/'answer'),role='Acme')
+        Path(first['uncertainty_source']).unlink()  # another host has no local marker
+        other=ctx.coordinator.acquire(runtime.role_execution_task('Acme'),'claude','different-host')
+        self.assertFalse(other['execute'])
+
+    def test_only_matching_fresh_readback_can_release_task_and_role_gate(self):
+        ctx=self.make(surfaces=('codex',))
+        host.tick(ctx)
+        catalog,active,_=host.ensure_catalog(ctx,'codex')
+        chosen=host.select(ctx,'codex','coo_routine','wake-old',catalog,active)
+        with mock.patch.object(ctx.adapters,'execute',side_effect=interrupted()):
+            first=host.run_provider(ctx,'codex',chosen['decision'],'wake-old','work',self.t,
+                                    str(self.t/'answer'),role='Acme')
+        proof={'task_id':'wake-old','surface':'codex','role':'Acme','receipt_id':first['claim']['receipt_id'],
+               'evidence_kind':'execution_effects_readback','verified':True,'execution_stopped':True,'source':'fixture:independent-readback',
+               'check_id':'actual-check','observed_at':datetime.now(timezone.utc).isoformat(),'resolution':'no_effects'}
+        for patch in ({'verified':False},{'execution_stopped':False},{'execution_stopped':None},
+                      {'receipt_id':'different'},{'surface':'claude'},
+                      {'observed_at':'2000-01-01T00:00:00Z'},{'source':''}):
+            with self.assertRaises(ValueError):
+                runtime.reconcile_execution(ctx.cfg,ctx.state_base('codex'),'codex','Acme',dict(proof,**patch))
+        config=dict(ctx.cfg,coordination_dir=str(self.t/'coord'))
+        result=runtime.reconcile_execution(config,ctx.state_base('codex'),'codex','Acme',proof)
+        self.assertEqual(result['status'],'reconciled')
+        self.assertFalse(runtime.pending_role_uncertainty(ctx.state_base('codex'),'codex','Acme'))
+        new_gate=ctx.coordinator.acquire(runtime.role_execution_task('Acme'),'codex','new')
+        self.assertTrue(new_gate['execute'])
+        self.assertTrue(ctx.coordinator.acquire('wake-old','codex','new')['execute'])
+        again=runtime.reconcile_execution(config,ctx.state_base('codex'),'codex','Acme',proof)
+        self.assertEqual(again['status'],'already-reconciled')
+        self.assertTrue(ctx.coordinator.renew(new_gate['task_id'],'codex','new',new_gate['receipt_id'])['accepted'])
+        with self.assertRaises(ValueError):
+            runtime.reconcile_execution(config,ctx.state_base('codex'),'codex','Acme',dict(proof,surface='claude'))
+
+
+if __name__ == '__main__':
+    unittest.main()

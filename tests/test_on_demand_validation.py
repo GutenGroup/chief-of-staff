@@ -1,0 +1,99 @@
+"""Requested-only validation; no unrequested model calls or implicit dispatch."""
+import sys
+import importlib.util
+from unittest import mock
+import unittest
+from pathlib import Path
+from test_cli_host import HostCase
+import cos_cli_host as host
+
+HAS_PROBES=bool(importlib.util.find_spec('cos_class_probes') and importlib.util.find_spec('test_class_probes'))
+
+
+class OnDemandValidationTests(HostCase):
+    @unittest.skipUnless(HAS_PROBES,'Companion pure probe helper is pending integration')
+    def test_three_requested_classes_use_real_graders_then_normal_dispatch(self):
+        # Scripted provider output is not live model evidence. The actual pure
+        # graders independently inspect artifacts/citations before selection.
+        import cos_class_probes as probes
+        from test_class_probes import REF,good_search,good_research
+        ctx=self.make(surfaces=('codex',))
+        original_prepare=probes.prepare
+        original_answer=self.adapters.answer
+        prepared=[]
+        def prepare(*args):
+            case=original_prepare(*args)
+            prepared.append((args[0],case['metadata']))
+            return case
+        def answer(prompt):
+            if probes.FIXTURE_LABEL not in prompt:return original_answer(prompt)
+            task_class,meta=prepared[-1]
+            if task_class=='coding':
+                directory=Path(meta['workspace']['realpath'])/meta['probe_rel']
+                (directory/probes.ARTIFACT_NAME).write_text(REF)
+                return {'artifact':probes.ARTIFACT_NAME}
+            return good_search(meta) if task_class=='simple_search' else good_research(meta)
+        with mock.patch.object(probes,'prepare',side_effect=prepare),mock.patch.object(self.adapters,'answer',side_effect=answer):
+            for task_class in ('coding','simple_search','advanced_research'):
+                result=host.ensure_validated_class(ctx,'codex',task_class,'request:'+task_class)
+                self.assertEqual(result['status'],'selected',result)
+                self.assertTrue(result['validation']['test_passed'])
+                work=host.run_provider(ctx,'codex',result['selection']['decision'],'request:'+task_class,
+                                       'Normal requested work',self.t,str(self.t/(task_class+'.answer')),role='Acme')
+                self.assertIn(work['status'],('complete','executed-unverified'))
+        self.assertEqual(len(prepared),3)
+        self.assertEqual(len({meta['workspace']['realpath'] for _,meta in prepared}),3)
+        self.assertEqual(sum(not call['normal'] for call in self.adapters.calls),3)
+
+    def test_zero_approval_requested_class_reaches_normal_task_bound_dispatch(self):
+        ctx=self.make(surfaces=('codex',))
+        result=host.ensure_validated_class(ctx,'codex','chief','actual-request')
+        self.assertEqual(result['status'],'selected')
+        self.assertEqual(result['selection']['task_id'],'actual-request')
+        self.assertTrue(result['validation']['test_passed'])
+        self.assertEqual(len(self.adapters.calls),1)
+        self.assertFalse(self.adapters.calls[0]['normal'])
+        state=host.read_json(host.catalog_paths(ctx,'codex')[1])
+        self.assertEqual({row['task_class'] for row in state['active']},{'chief'})
+        work=host.run_provider(ctx,'codex',result['selection']['decision'],'actual-request','Actual requested work',
+                               self.t,str(self.t/'answer'),role='Chief_of_Staff')
+        self.assertIn(work['status'],('complete','executed-unverified'))
+        self.assertTrue(self.adapters.calls[-1]['normal'])
+        self.assertTrue(work['release']['accepted'])
+
+    def test_missing_new_class_adapter_stays_pending_without_provider_call(self):
+        ctx=self.make(surfaces=('codex',))
+        with mock.patch.dict(sys.modules,{'cos_class_probes':None}):
+            result=host.ensure_validated_class(ctx,'codex','coding','actual-request')
+        self.assertEqual(result['status'],'pending')
+        self.assertFalse(self.adapters.calls)
+        self.assertTrue(any(g['reason']=='class_probe_adapter_unavailable' for g in result['pending']))
+
+    def test_already_approved_request_does_not_repeat_probe(self):
+        ctx=self.make(surfaces=('codex',))
+        host.ensure_validated_class(ctx,'codex','chief','first')
+        before=len(self.adapters.calls)
+        again=host.ensure_validated_class(ctx,'codex','chief','second')
+        self.assertEqual(again['selection']['task_id'],'second')
+        self.assertEqual(again['status'],'selected')
+        self.assertEqual(len(self.adapters.calls),before)
+
+    @unittest.skipUnless(HAS_PROBES,'Companion pure probe helper is pending integration')
+    def test_grader_infrastructure_unknown_does_not_spend_quality_failure_budget(self):
+        import cos_class_probes as probes
+        ctx=self.make(surfaces=('codex',))
+        unknown={'passed':False,'quality_measured':False,'failure_kind':'infrastructure',
+                 'checks':[],'gaps':['whole filesystem deadline']}
+        with mock.patch.object(probes,'grade',return_value=unknown):
+            first=host.ensure_validated_class(ctx,'codex','coding','request:first')
+            second=host.ensure_validated_class(ctx,'codex','coding','request:second')
+        self.assertEqual(first['status'],'pending')
+        self.assertEqual(second['status'],'pending')
+        self.assertEqual(first['validation']['failure_kind'],'infrastructure')
+        catalog,active,_=host.ensure_catalog(ctx,'codex')
+        remaining=host.candidate_pairs(ctx,'codex','coding',catalog,active,host.validation_receipts(ctx,'codex'))
+        self.assertEqual(remaining[0],(first['validation']['model'],first['validation']['effort']))
+        self.assertNotEqual(first['validation']['attempt_key'],second['validation']['attempt_key'])
+
+
+if __name__=='__main__':unittest.main()
