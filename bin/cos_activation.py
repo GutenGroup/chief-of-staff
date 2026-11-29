@@ -61,6 +61,9 @@ def plan(roles, snapshot, registry, selections, now=None,pauses=None):
     caps=snapshot.get('capabilities',{})
     paused=resolve_role_pauses(roles,{} if pauses is None else pauses,snapshot['surface'])
     result['owner_paused']=paused
+    if (pauses is not None and not isinstance(pauses,dict)) or any(v.get('state_unreadable') for v in paused.values()):
+        result['gaps'].append({'reason':'pause_state_unreadable'})
+        return result
     active={str(t.get('threadId') or t.get('id')):t for t in snapshot.get('threads',[])
             if not t.get('archived')}
     registered=list(registry.get('roles',[]))
