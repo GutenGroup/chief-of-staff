@@ -483,6 +483,10 @@ class IntegrationRegressionTest(HostCase):
         self.assertNotIn('expected_review',prompt)
         self.assertTrue((ctx.state('claude')/'management/current.json').is_file())
         self.assertTrue(all(r['training'].get('consumer') is None for r in result['management']['role_receipts']))
+        self.assertEqual(result['management_publication']['status'],'published')
+        self.assertEqual(result['management_publication']['role_ids'],sorted(FOLDERS))
+        self.assertFalse(result['management_publication']['remote_atomicity_observed'])
+        self.assertTrue(any((ctx.fleet/'management-reviews').rglob('*.manifest.json')))
 
     def test_role_consumer_needs_explicit_account_and_its_own_observed_session(self):
         ctx=self.make();host.tick(ctx,'auto')
@@ -526,6 +530,32 @@ class IntegrationRegressionTest(HostCase):
         self.assertFalse(result['chief']['provider_executed'])
         self.assertTrue(result['release']['accepted'])
         self.assertEqual(sum('MAINTENANCE.' in call['prompt'] for call in self.adapters.calls),before)
+
+    def test_projection_unknown_holds_corrective_wakes_and_is_not_operational_proof(self):
+        from unittest.mock import patch
+        ctx=self.make(ppid=1);host.install(ctx,'claude');host.tick(ctx,'auto')
+        path,registry=host.load_registry(ctx,'claude')
+        row=next(r for r in registry['roles'] if r['role']=='Acme');row['openWork']=True
+        host.write_json(path,registry);self.clock.now=START+10831
+        before=len(self.adapters.calls)
+        with patch('cos_management_publication.publish_management',return_value={'status':'pending'}):
+            result=host.tick(ctx,'auto')['surfaces']['claude']['maintenance']
+        self.assertEqual(result['woken'],[])
+        self.assertTrue(any(g['reason']=='management_canonical_projection_pending' for g in result['pending']))
+        self.assertFalse(any('WAKE.' in c['prompt'] for c in self.adapters.calls[before:]))
+        self.assertFalse(host.status(ctx)['operational'])
+
+    def test_carry_publication_unknown_cannot_inherit_an_old_green_status(self):
+        from unittest.mock import patch
+        ctx=self.make(ppid=1);host.install(ctx,'claude');host.tick(ctx,'auto')
+        self.clock.now+=1801
+        with patch('cos_management_publication.publish_management',return_value={'status':'pending'}):
+            result=host.tick(ctx,'auto')['surfaces']['claude']['maintenance']
+        self.assertTrue(result['review_carried']);self.assertFalse(result['ran'])
+        status=host.status(ctx)
+        self.assertFalse(status['operational'])
+        self.assertEqual(status['surfaces']['claude']['management']['publication']['status'],'pending')
+        self.assertFalse(status['surfaces']['claude']['last_tick']['maintenance_ran'])
 
     def test_new_owner_charter_during_onboarding_cannot_be_skipped_by_context_fallback(self):
         ctx=self.make();(ctx.root/'Context/Chief_of_Staff/GOALS.md').unlink()

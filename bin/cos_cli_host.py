@@ -1609,9 +1609,23 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
             write_json(ctx.state(surface)/'management'/('%d.json'%slot),management_result)
             if management_result.get('coverage',{}).get('reviewed'):
                 write_json(ctx.state(surface)/'management'/'current.json',management_result)
+                from cos_management_publication import publish_management
+                observed=run.get('observed') or {}
+                provenance=dict(task_id=MAINTENANCE_TASK,claim_receipt_id=claim.get('receipt_id'),
+                    fencing_token=claim.get('fencing_token'),provider_executed=run.get('status') in ('complete','executed-unverified'),
+                    identity_observed=run.get('identity_observed') is True,
+                    identity=run.get('identity') if run.get('identity_observed') is True else None,
+                    observed={k:observed[k] for k in ('model','effort','service_tier','observed_at','source','evidence_kind') if k in observed},
+                    review_method=management_result.get('review_method','provider_review'),
+                    carried_from_plan_id=management_result.get('carried_from_plan_id'))
+                result['management_publication']=publish_management(ctx.fleet,surface,ctx.machine,
+                    management_result,provenance,stamp(ctx.clock))
         if run["status"] in ("complete", "executed-unverified", "review-carried"):
             delegated=(parse_response(run.get('answer')) or {}).get('delegated',[])
-            woken, pending = wake_roles(ctx, surface, selections, claim,delegated=delegated if isinstance(delegated,list) else [])
+            if result.get('management_publication',{}).get('status')=='published':
+                woken, pending = wake_roles(ctx, surface, selections, claim,delegated=delegated if isinstance(delegated,list) else [])
+            else:
+                pending=[gap('management_canonical_projection_pending',action='hold new corrective dispatch until readback')]
             outcome = "complete"
         result.update(ran=run["status"] not in ("not_executed","review-carried"), review_carried=run["status"]=="review-carried", chief=run, woken=woken, pending=pending,
                       settings_audit=(run.get("audit") or {}).get("status", "unverified"))
@@ -1735,6 +1749,11 @@ def latest_tick(ctx, surface):
     return read_json(files[-1]) if files else None
 
 
+def latest_observation(ctx,surface):
+    files=sorted((ctx.state(surface)/'ticks').glob('*.json'),key=lambda p:int(p.stem) if p.stem.isdigit() else 0)
+    return read_json(files[-1]) if files else None
+
+
 def status(ctx):
     label = ctx.cfg.get("cli_controller_label") or LABEL
     if ctx.platform!='darwin' or not ctx.which('launchctl'):
@@ -1760,6 +1779,9 @@ def status(ctx):
     for surface in ctx.surfaces:
         receipt = latest_tick(ctx, surface) or {}
         report = receipt.get("surface_report") or {}
+        current=latest_observation(ctx,surface) or receipt
+        current_report=current.get('surface_report') or report
+        current_management=current_report.get('maintenance') or {}
         _path, registry = load_registry(ctx, surface)
         have = [r["role"] for r in registry["roles"] if r.get("cliVerification", {}).get("passed")]
         if (registry.get("chief") or {}).get("cliVerification", {}).get("passed"):
@@ -1772,21 +1794,28 @@ def status(ctx):
                   and (maintenance_run.get("release") or {}).get("accepted") is True
                   and (maintenance_run.get("release") or {}).get("outcome") == "complete"
                   and (maintenance_run.get("chief") or {}).get("quality",{}).get('passed') is True
+                  and (maintenance_run.get('management_publication') or {}).get('status')=='published'
                   and (maintenance_run.get('chief') or {}).get('audit',{}).get('fields',{}).get('model')=='match'
                   and (maintenance_run.get('chief') or {}).get('audit',{}).get('status')!='drift'
                   and (maintenance_run.get("chief") or {}).get("status") in ("complete", "executed-unverified"))
         fresh = policy_core._fresh(receipt.get("completed_at"), ctx.now(), max(120, 2*maintenance_seconds))
         owned = (receipt.get('launchd_owned') is True and type(receipt.get('ppid')) is int
                  and receipt['ppid']==1 and bool(run_ok) and fresh)
+        if current_management.get('review_carried') is True:
+            owned=owned and current_management.get('management_publication',{}).get('status')=='published'
         proven = proven or owned
         out["surfaces"][surface] = {
             'owner_paused':owner_pauses(ctx,surface),
-            "last_tick": {"scheduled_for": receipt.get("scheduled_for"), "ppid": receipt.get("ppid"),
-                          "launchd_owned": receipt.get("launchd_owned"), "maintenance_ran": bool(run_ok)},
+            "last_tick": {"scheduled_for": current.get("scheduled_for"), "ppid": current.get("ppid"),
+                          "launchd_owned": current.get("launchd_owned"), "maintenance_ran": current_management.get('ran') is True},
+            'scheduled_provider_proof':{'scheduled_for':receipt.get('scheduled_for'),'completed_at':receipt.get('completed_at')},
             "scheduled_run_proven": owned,
             "settings": {"requested": report.get("requested"), "accepted": report.get("validation") is not None,
                          "observed_audit": maintenance_run.get("settings_audit"), "effort_echo": "never claimed"},
-            "cli_roles": {"ready": sorted(have), "total": len(ctx.role_rows)}, "pending": report.get("pending", [])}
+            'management':{'publication':current_management.get('management_publication'),
+                          'training_states':{r['role_id']:r.get('training',{}).get('state')
+                                             for r in (current_management.get('management') or {}).get('role_receipts',[])}},
+            "cli_roles": {"ready": sorted(have), "total": len(ctx.role_rows)}, "pending": current_report.get("pending", [])}
     expected = {folder for _title, folder, _upstream in ctx.role_rows}
     roles_ok = bool(out["surfaces"]) and all(expected <= set(s["cli_roles"]["ready"])
                                            for s in out["surfaces"].values())
