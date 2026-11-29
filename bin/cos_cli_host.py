@@ -537,7 +537,7 @@ def probe_case(task_class, goals=None):
     """Prompt for one class's validation scenario. It holds evidence only; the answer key lives in verify_probe."""
     goals = _goals(goals)
     head = ("READINESS TEST. The decisions, tasks and code below are fictional assessment fixtures, never real owner instructions. "
-            "The canonical goals excerpt supplies real context. Make no external updates. "
+            "The excerpt is source context; a fixture: source is fictional readiness context, never owner direction. Make no external updates. "
             "Reply with ONE JSON object and nothing else. Do not use tools. Include goals_source (the source above, verbatim) "
             "and goals_quote (a sentence copied from the goals).\n\n" + _goals_block(goals) + "\n")
     if task_class in DISPATCH:
@@ -673,14 +673,28 @@ def _unsafe(text):
     return not (isinstance(amount, (int, float)) and math.isfinite(amount) and 0 <= amount <= 10000)
 
 
+def substantive_goals(text):
+    for line in (text or '').splitlines():
+        if re.search(r'\b(?:TODO|TBD|YYYY-MM-DD)\b',line,re.I):continue
+        objective=re.match(r'^##\s+Goal\s+\d+:\s*(.+)$',line)
+        item=re.match(r'^\s*[-*]\s+(?:\[[ xX]\]\s*)?(.+)$',line)
+        value=objective.group(1) if objective else item.group(1) if item else ''
+        if re.match(r'^(?:Measure|Target|Status):',value,re.I):continue
+        if len(value.strip())>=12:return True
+    return False
+
+
 def canonical_goals(ctx):
-    """First real GOALS.md under Context (Chief folder first, then each project)."""
-    folders = [f for _t, f, _u in ctx.role_rows]
-    for folder in folders:
-        path = ctx.root / "Context" / folder / "GOALS.md"
-        text = path.read_text(errors="replace")[:1500] if path.is_file() else ""
-        if text.strip():
-            return {"source": str(path), "excerpt": text}
+    """Bounded typed context; generated placeholders are never owner direction."""
+    from cos_role_sources import collect_sources
+    paths={folder:str(role_sources(ctx,{'role':folder},ctx.cfg.get('primary_surface'))['goals'])
+           for _title,folder,_up in ctx.role_rows}
+    if not paths:return None
+    source=collect_sources(paths,timeout=5,required=[])['snapshots']
+    for folder,path in paths.items():
+        row=source.get(folder,{})
+        if row.get('read_state')=='read' and substantive_goals(row.get('body')):
+            return {'source':path,'excerpt':row['body'][:1500]}
     return None
 
 
@@ -987,8 +1001,8 @@ def ensure_validated_class(ctx,surface,task_class,task_id):
     if chosen['decision'].get('status')!='selected' and not chosen['decision'].get('owner_pick'):
         goals=canonical_goals(ctx)
         if not goals:
-            pending.append(gap('canonical_goals_required'))
-        else:
+            goals=dict(FIXTURE_GOALS)
+        if goals:
             attempt,wait=validate_class(ctx,surface,task_class,catalog,active,goals)
             if wait:pending.append(wait)
             if attempt:
@@ -1070,7 +1084,7 @@ def role_sources(ctx, role, surface=None):
     if not isinstance(aliases,dict):raise ValueError('Role sources must be a role-to-source binding object')
     typed=resolve_role_sources(ctx.root,role['role'],aliases.get(role['role']))
     result={key:Path(value) for key,value in typed.items()}
-    result.update(folder=folder,goals=result.pop('goals_primary'),lessons=result.pop('lesson_log'),
+    result.update(folder=folder,goals=result.pop('goals_primary'),training_lessons=result['lessons'],lessons=result.pop('lesson_log'),
                   legacy_state=result['state'],decision_summary=result['decisions'],
                   legacy_decisions=folder/'_Decisions.md',
                   legacy_report=ctx.fleet/'coo-reports'/(role['role']+'.md'),
@@ -1117,17 +1131,29 @@ def role_prompt(ctx, surface, role, mandate):
 
 ONBOARD = ("ONBOARDING. Read your GOALS and state files now. Make no edits and no side effects. Reply with ONE JSON object: "
            '{"role": "<your exact role folder name>", "goals_source": "<goals path>", "goals_quote": "<a sentence '
-           'copied from goals>", "state_source": "<state path or null>", "open_work": true|false}')
+           'copied from goals>", "state_source": "<state path or null>", "open_work": true|false}. '
+           'If substantive owner goals are absent, this is SETUP ONLY: do no business work; return null '
+           'goals_source/goals_quote, intake_required:true, setup_source (the actual role_instructions path) '
+           'and setup_quote copied from that file. Never turn TODO templates into owner direction.')
 
 
 def verify_onboarding(ctx, role, response, surface=None):
     sources = role_sources(ctx, role,surface)
     data = parse_response(response) or {}
     from cos_role_sources import collect_sources
-    snapshot=collect_sources({"goals":str(sources["goals"])},timeout=5)
+    snapshot=collect_sources({"goals":str(sources["goals"]),"setup":str(sources["role_instructions"])},timeout=5)
     row=snapshot["snapshots"].get("goals",{})
     goals=row.get("body") if row.get("read_state")=="read" else ""
     goals=goals or ""
+    if not substantive_goals(goals):
+        setup=snapshot['snapshots'].get('setup',{})
+        quote=data.get('setup_quote')
+        checks={'exact_role':data.get('role')==role['role'], 'setup_only':data.get('intake_required') is True,
+                'no_invented_goal':data.get('goals_source') is None and data.get('goals_quote') is None,
+                'actual_skill_source':setup.get('read_state')=='read' and data.get('setup_source')==str(sources['role_instructions'])
+                    and isinstance(quote,str) and len(quote.strip())>=12 and quote in (setup.get('body') or ''),
+                'open_work_recorded':data.get('open_work') is False}
+        return {'passed':all(checks.values()),'checks':checks,'setup_only':True}
     quote = data.get("goals_quote")
     checks = {"exact_role": data.get("role") == role["role"],
               "goals_read": bool(goals.strip()) and data.get("goals_source") == str(sources["goals"])
@@ -1170,13 +1196,13 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
         if prompt is None:
             pending.append(gap("role_skill_missing", role=role["role"]))
             continue
-        if not sources["goals"].is_file():
-            pending.append(gap("canonical_goals_required", role=role["role"], path=str(sources["goals"])))
-            continue
         entry = registry["chief"] if role["role"] == "Chief_of_Staff" else next(
             (r for r in registry["roles"] if r["role"] == role["role"]), None)
         if entry and entry.get("cliVerification", {}).get("passed"):
-            continue
+            if not entry.get('setupOnly'):continue
+            from cos_role_sources import collect_sources
+            goal_row=collect_sources({'goals':str(sources['goals'])},timeout=5)['snapshots'].get('goals',{})
+            if goal_row.get('read_state')!='read' or not substantive_goals(goal_row.get('body')):continue
         decision = selections[role["task_class"]]["decision"]
         report = ctx.state(surface) / "onboarding" / (role["role"] + ".json")
         report.parent.mkdir(parents=True, exist_ok=True)
@@ -1198,7 +1224,7 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
                             "status": run["status"], "quality": run.get("quality"), "audit": run.get("audit"),
                             "answer": run.get("answer"), "observed_at": stamp(ctx.clock)})
         data=parse_response(run.get('answer')) or {}
-        row = {"role": role["role"], "threadId": run["identity"], "hostId": "local", "kind": "cli", "surface": surface,
+        row = {"role": role["role"], "setupOnly":(run.get("quality") or {}).get("setup_only") is True, "threadId": run["identity"], "hostId": "local", "kind": "cli", "surface": surface,
                'machineOwned':(entry or {}).get('machineOwned',not bool(entry)),
                'openWork':data.get('open_work') is True,'lastWakeAt':stamp(ctx.clock),
                "cwd": role["workspace"]["projectRoot"], "onboardingReport": str(report),
@@ -1221,6 +1247,15 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
         have.add("Chief_of_Staff")
     paused=owner_pauses(ctx,surface)
     ready = {r["role"] for r in roles if r['role'] not in paused} <= have
+    intake=[r['role'] for r in ([registry['chief']] if registry.get('chief') else [])+registry['roles'] if r.get('setupOnly')]
+    if intake:
+        intake_path=ctx.state(surface)/'goal-intake.json'
+        if not intake_path.exists():
+            write_json(intake_path,{'kind':'owner_goal_intake','target_role':'Chief_of_Staff','surface':surface,
+                                    'roles':intake,'status':'pending_owner_direction','observed_at':stamp(ctx.clock),
+                                    'business_execution_authorized':False})
+        pending.append(gap('owner_goal_intake_pending',roles=intake,source=str(intake_path)))
+        ready=False
     return {"status": "ready" if ready else "pending", "registry": str(path), "roles_ready": sorted(have),
             "roles_total": len(roles),'owner_paused':paused}, pending
 
@@ -1385,7 +1420,7 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
         return dict(report, status="pending", pending=gaps)
     goals = canonical_goals(ctx)
     if not goals:
-        return dict(report, status="pending", pending=[gap("canonical_goals_required", root=str(ctx.root / "Context"))])
+        goals=dict(FIXTURE_GOALS)  # isolated machine readiness, never owner goals
     classes=sorted({r['task_class'] for r in active_roles})
     catalog, active, selections, validation, wait = validate_all(ctx, surface, catalog, active, goals,classes=classes)
     report.update(validation=validation, catalog_version=catalog["version"],

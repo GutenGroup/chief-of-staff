@@ -465,6 +465,33 @@ class IntegrationRegressionTest(HostCase):
         self.clock.now+=7200
         self.assertFalse(any(v['scheduled_run_proven'] for v in host.status(ctx)['surfaces'].values()))
 
+    def test_generated_goal_scaffold_is_not_owner_direction(self):
+        template=(Path(__file__).resolve().parents[1]/'templates/GOALS.md').read_text().replace('{{PROJECT}}','Acme')
+        self.assertFalse(host.substantive_goals(template))
+        self.assertTrue(host.substantive_goals('# Goals\n- Ship the measured export this month.\n'))
+
+    def test_missing_owner_goals_preserves_setup_identities_without_paid_idle_repeats(self):
+        ctx=self.make()
+        for path in (ctx.root/'Context').glob('*/GOALS.md'):path.unlink()
+        original=self.adapters.answer
+        def answer(prompt):
+            if 'ONBOARDING.' not in prompt:return original(prompt)
+            fields=dict(re.findall(r'^- (\w+): (.*)$',prompt,re.M))
+            return {'role':Path(fields['folder']).name,'goals_source':None,'goals_quote':None,
+                    'state_source':fields.get('state'),'open_work':False,'intake_required':True,
+                    'setup_source':fields['role_instructions'],'setup_quote':Path(fields['role_instructions']).read_text().strip()}
+        self.adapters.answer=answer
+        first=host.tick(ctx,'auto')
+        _path,registry=host.load_registry(ctx,'claude')
+        ids=[registry['chief']['threadId']]+[r['threadId'] for r in registry['roles']]
+        self.assertEqual(len(ids),len(FOLDERS))
+        self.assertTrue(all(r.get('setupOnly') for r in [registry['chief']]+registry['roles']))
+        self.assertFalse(host.status(ctx)['operational'])
+        calls=len(self.adapters.calls)
+        self.clock.now+=1801;host.tick(ctx,'auto')
+        self.assertEqual(len(self.adapters.calls),calls)
+        self.assertTrue((ctx.state('claude')/'goal-intake.json').is_file())
+
     def test_historical_sources_are_typed_in_normal_host(self):
         ctx=self.make()
         mapping=ctx.root/'sources.json'
@@ -728,12 +755,14 @@ class RolesAndIsolationTest(HostCase):
         self.assertEqual(hashlib.sha256(claude_registry.read_bytes()).hexdigest(), before)
         self.assertNotEqual(json.loads(claude_registry.read_text())["surface"], json.loads(codex_registry.read_text())["surface"])
 
-    def test_missing_goals_or_skill_fail_closed(self):
+    def test_missing_goals_cannot_be_fabricated_by_onboarding_reply(self):
         ctx = self.make()
         for folder in FOLDERS:
             (self.t / "data/Context" / folder / "GOALS.md").unlink()
-        self.assertEqual(host.tick(ctx, "auto")["surfaces"]["claude"]["pending"][0]["reason"], "canonical_goals_required")
-        self.assertEqual(self.adapters.calls, [])
+        result=host.tick(ctx,"auto")["surfaces"]["claude"]
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["pending"][0]["reason"],"onboarding_unverified")
+        self.assertFalse(host.status(ctx)["operational"])
 
 
 class StatusTest(HostCase):
