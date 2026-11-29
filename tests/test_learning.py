@@ -90,6 +90,19 @@ class LearningTest(unittest.TestCase):
             record = read(event, **{key: 'different'})
             self.assertEqual(delta([event], [record])['reload_ids'], [event['event_id']], key)
 
+    def test_new_activation_or_worker_context_reloads_without_rewriting_history(self):
+        event = lesson()
+        old = read(event, context_id='actual-session-a:resume-1')
+        legacy = read(event)
+        scope = dict(context_id='actual-session-b:task-2')
+        self.assertEqual(delta([event], [old, legacy], **scope)['reload_ids'], [event['event_id']])
+        current = read(event, **scope)
+        result = delta([event], [old, legacy, current], **scope)
+        self.assertFalse(result['reload_ids'])
+        self.assertEqual(result['already_consumed_ids'], [event['event_id']])
+        self.assertEqual(delta([event], [current], context_id='actual-session-b:task-3')['reload_ids'], [event['event_id']])
+        self.assertEqual(delta([event], [old])['already_consumed_ids'], [event['event_id']])
+
     def test_stale_digest_and_future_or_old_reads_cannot_suppress(self):
         event = lesson()
         for changes in ({'event_digest': '0' * 64}, {'consumed_at': '2026-11-29T19:00:00Z'},

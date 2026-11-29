@@ -86,6 +86,13 @@ def _shape(value, keys, name):
         raise ValueError('invalid ' + name + ' fields')
 
 
+def _context_shape(value, keys, name):
+    if type(value) is not dict or set(value) not in (keys, keys | {'context_id'}):
+        raise ValueError('invalid ' + name + ' fields')
+    if 'context_id' in value:
+        _token(value['context_id'], 'context_id')
+
+
 def _event(value):
     _shape(value, EVENT_KEYS, 'event')
     if type(value['schema']) is not int or value['schema'] != 1:
@@ -120,9 +127,11 @@ def lesson_delta(*, role_id, events, consumed, now, scope):
     supersede owner or unknown authority. Competing branches never pick a winner.
     The aggregate digest binds immutable history; consumption binds each event's
     exact bytes and this particular provider/account/host, not a global cursor.
+    Optional scope/consumption context_id binds an actual activation or affected
+    worker task: contextless or other-context access cannot suppress that reload.
     """
     _token(role_id, 'role_id')
-    _shape(scope, SCOPE_KEYS, 'scope')
+    _context_shape(scope, SCOPE_KEYS, 'scope')
     for key, value in scope.items():
         _token(value, key)
     at = _time(now)
@@ -201,7 +210,7 @@ def lesson_delta(*, role_id, events, consumed, now, scope):
     effective = set(usable) - blocked - superseded
     seen = set()
     for row in consumed:
-        _shape(row, CONSUMED_KEYS, 'consumption')
+        _context_shape(row, CONSUMED_KEYS, 'consumption')
         for key in CONSUMED_KEYS - {'consumed_at', 'application_evidence_id'}:
             _token(row[key], key)
         if not HEX.fullmatch(row['event_id']) or not HEX.fullmatch(row['event_digest']):
@@ -210,6 +219,9 @@ def lesson_delta(*, role_id, events, consumed, now, scope):
             _token(row['application_evidence_id'], 'application evidence', 512)
         read_at = _time(row['consumed_at'])
         if row['role_id'] != role_id or any(row[key] != scope[key] for key in ('owner_scope', 'brain_scope', 'surface_id', 'account_id', 'host_id')):
+            continue
+        # A prior session/worker's access is historical, not proof this activation reloaded.
+        if 'context_id' in scope and row.get('context_id') != scope['context_id']:
             continue
         eid = row['event_id']
         if eid not in effective:
