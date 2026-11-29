@@ -22,15 +22,36 @@ class CosTest(unittest.TestCase):
         with open(fake, "w") as f:
             f.write("#!/bin/sh\ncat >/dev/null\necho \"fake run: $* pwd=$(pwd -P)\"\n")
         os.chmod(fake, 0o755)
+        # No test may open a browser: COS_NO_OPEN=1 on every run, and the opener is a stub that logs each call.
+        self.open_log = os.path.join(self.home, "opener-calls.log")
+        self.opener = os.path.join(self.home, "fake-open")
+        with open(self.opener, "w") as f:
+            f.write('#!/bin/sh\necho "$@" >> "%s"\nexit 0\n' % self.open_log)
+        os.chmod(self.opener, 0o755)
+        # Nor touch this computer's clipboard or browser through PATH: stubs that log every call, checked in tearDown.
+        self.shims = os.path.join(self.home, "shims")
+        self.shim_log = os.path.join(self.home, "shim-calls.log")
+        os.makedirs(self.shims)
+        for name in ("pbcopy", "pbpaste", "open", "xdg-open", "xclip", "xsel", "wl-copy", "wl-paste"):
+            with open(os.path.join(self.shims, name), "w") as f:
+                f.write('#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' % (name, self.shim_log))
+            os.chmod(os.path.join(self.shims, name), 0o755)
         with open(self.cfg, "w") as f:
             f.write('owner_name: "Alex"\ndata_root: %s/data\nprojects:\n  - Acme\nfleet_mode: single\n'
                     'machine_id: box1\nclaude_bin: %s\n' % (self.home, fake))
 
     def tearDown(self):
+        calls = open(self.open_log).read() if os.path.exists(self.open_log) else ""
+        shim_calls = open(self.shim_log).read() if os.path.exists(self.shim_log) else ""
         self.tmp.cleanup()
+        self.assertEqual(calls, "", "a test called the browser opener")
+        self.assertEqual(shim_calls, "", "a test called the clipboard or a browser through PATH")
 
-    def run_cos(self, *args, ok=True):
-        env = dict(os.environ, HOME=self.home)
+    def run_cos(self, *args, ok=True, allow_open=False):
+        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_OPEN_CMD=self.opener,
+                   PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
+        if allow_open:
+            env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
         env.pop("COS_DATA_ROOT", None)
         r = subprocess.run([sys.executable, COS] + list(args), capture_output=True, text=True, env=env)
@@ -72,15 +93,15 @@ class CosTest(unittest.TestCase):
                            'A & "B" see https://example.com/x?a=1&b=2.', "--decision", "Go <now>?",
                            "--option", '"><img src=x onerror=1>', "--option", "No", "--decision", "Notes?",
                            "--no-open").stdout
-        self.assertNotIn("opened", out)
-        path = out.split("page: ", 1)[1].strip()
+        self.assertIn("not opened: opening is off", out)
+        path = out.split("page: ", 1)[1].splitlines()[0].strip()
         self.assertTrue(path.startswith(self.p(".claude", "needs-input", "pages")))
         page = open(path, encoding="utf-8").read()
         for raw in ("<script>alert", "<img", "Go <now>"):
             self.assertNotIn(raw, page)
         self.assertIn("A &amp; &quot;B&quot; see <a href=\"https://example.com/x?a=1&amp;b=2\"", page)
         self.assertEqual(page.count("<fieldset>"), 2)
-        self.assertEqual(page.count('type="checkbox"'), 2)
+        self.assertEqual(page.count('type="radio" name="q1"'), 2)
         self.assertEqual(page.count("<textarea aria-label=\"Your answer\""), 2)
         for needed in ('id="copy"', "navigator.clipboard", 'execCommand("copy")', 'join("\\n")'):
             self.assertIn(needed, page)
@@ -89,7 +110,7 @@ class CosTest(unittest.TestCase):
         again = self.run_cos("page", "--title", "T", "--fact", "x", "--no-open").stdout
         third = self.run_cos("page", "--title", "T", "--fact", "x", "--no-open").stdout
         self.assertNotEqual(again, third)
-        self.assertNotIn("<button", open(again.split("page: ", 1)[1].strip()).read())
+        self.assertNotIn("<button", open(again.split("page: ", 1)[1].splitlines()[0].strip()).read())
 
     def test_page_out_and_bad_arguments(self):
         target = self.p("answer.html")
@@ -98,6 +119,142 @@ class CosTest(unittest.TestCase):
         for bad in (["--title", "T"], ["--fact", "x"], ["--title", "T", "--option", "a", "--fact", "x"],
                     ["--title", "T", "--fact"], ["--title", "T", "--bogus", "x"]):
             self.assertEqual(self.run_cos("page", *bad, "--no-open", ok=False).returncode, 2, bad)
+
+    def page_text(self, *args, ok=True):
+        r = self.run_cos("page", *args, "--no-open", ok=ok)
+        if not ok:
+            return r
+        self.assertIn("not opened: opening is off", r.stdout)
+        return r.stdout, open(r.stdout.split("page: ", 1)[1].splitlines()[0].strip(), encoding="utf-8").read()
+
+    def test_page_tables_and_charts(self):
+        out, page = self.page_text(
+            "--title", "Q", "--answer", "Yes <b>now</b>.",
+            "--table", "Name | Cost <x>", "--row", "A & B | 1,200", "--row", "C | 300",
+            "--bar-chart", "By <team>", "--unit", "h", "--point", "Ops <1> = 9.5", "--point", "Dev = 3",
+            "--line-chart", "Trend", "--point", "Mon = 10", "--point", "Tue = 12", "--point", "Wed = 11")
+        self.assertIn("theme: default", out)
+        self.assertIn('<p class="lead">Yes &lt;b&gt;now&lt;/b&gt;.</p>', page)
+        self.assertIn("<th scope=\"col\">Name</th>", page)
+        self.assertIn('<th scope="col" class="num">Cost &lt;x&gt;</th>', page)
+        self.assertIn('<td class="num">1,200</td>', page)
+        self.assertIn("A &amp; B", page)
+        self.assertIn('<span class="lbl">Ops &lt;1&gt;</span>', page)
+        self.assertIn('<span class="val">9.5 h</span>', page)
+        self.assertEqual(page.count('<svg class="line"'), 1)
+        self.assertEqual(page.count("Show as a table"), 2)
+        self.assertIn('class="endv"', page)
+        for raw in ("<b>now", "<team>", "<1>", "<x>"):
+            self.assertNotIn(raw, page)
+        self.assertNotIn("<button", page)           # nothing to answer, so no copy button
+        self.assertNotIn("<link", page)
+        self.assertNotRegex(page, r'(src|href)="(?!data:)[a-z]+:')
+        self.assertIn("default-src 'none'", page)
+
+    def test_page_bad_tables_and_charts(self):
+        for bad in (["--title", "T", "--point", "a = 1"], ["--title", "T", "--row", "a | b"],
+                    ["--title", "T", "--table", "a | b"], ["--title", "T", "--bar-chart", "C", "--point", "a = -1"],
+                    ["--title", "T", "--line-chart", "C", "--point", "a = 1"],
+                    ["--title", "T", "--bar-chart", "C", "--point", "no number"],
+                    ["--title", "T", "--bar-chart", "C"], ["--title", "T", "--unit", "h", "--fact", "x"],
+                    ["--title", "T", "--spec", self.p("missing.json")]):
+            self.assertEqual(self.page_text(*bad, ok=False).returncode, 2, bad)
+
+    def test_page_spec_file(self):
+        spec = self.p("page.json")
+        with open(spec, "w") as f:
+            json.dump({"title": "From spec", "answer": "A.", "facts": ["f1"],
+                       "tables": [{"caption": "T", "columns": ["a", "b"], "rows": [["1", "2"]]}],
+                       "charts": [{"type": "line", "title": "L", "unit": "$", "points": [["w1", 1000], ["w2", "1,500"]]}],
+                       "decisions": [{"question": "Pick?", "options": ["x", "y"]},
+                                     {"question": "All that apply?", "many": True, "options": ["p", "q", "r"]}]}, f)
+        _, page = self.page_text("--spec", spec, "--fact", "f2")
+        self.assertIn("<h1>From spec</h1>", page)
+        self.assertLess(page.index("<li>f1"), page.index("<li>f2"))
+        self.assertIn("$1,500", page)
+        self.assertEqual(page.count('type="radio"'), 2)
+        self.assertIn('id="copy"', page)
+        with open(spec, "w") as f:
+            json.dump({"title": "X", "charts": [{"type": "pie", "title": "P", "points": [["a", 1]]}]}, f)
+        self.assertEqual(self.page_text("--spec", spec, ok=False).returncode, 2)
+
+    def test_page_pick_one_and_pick_many(self):
+        _, page = self.page_text("--title", "T", "--decision", "One?", "--option", "a", "--option", "b",
+                                 "--decision-many", "Many?", "--option", "c", "--option", "d", "--decision", "Why?")
+        self.assertEqual(page.count('type="radio" name="q1"'), 2)
+        self.assertEqual(page.count('type="checkbox" name="q2"'), 2)
+        self.assertEqual(page.count("<fieldset>"), 3)
+        self.assertIn('picked.join("; ")', page)
+
+    def test_page_opens_only_for_a_question_and_never_when_off(self):
+        out = self.run_cos("page", "--title", "Facts only", "--fact", "x", allow_open=True).stdout
+        self.assertIn("not opened: the page asks the owner nothing", out)
+        self.assertFalse(os.path.exists(self.open_log))
+        out = self.run_cos("page", "--title", "Q", "--decision", "Go?", "--no-open", allow_open=True).stdout
+        self.assertIn("not opened: opening is off", out)
+        self.assertFalse(os.path.exists(self.open_log))
+        out = self.run_cos("page", "--title", "Q", "--decision", "Go?").stdout   # COS_NO_OPEN=1 from the harness
+        self.assertIn("not opened: opening is off", out)
+        self.assertFalse(os.path.exists(self.open_log))
+        out = self.run_cos("page", "--title", "Pick a plan: the numbers need a page", "--decision", "Go?",
+                           allow_open=True).stdout
+        self.assertIn("opened in the default browser", out)
+        path = out.split("page: ", 1)[1].splitlines()[0].strip()
+        self.assertEqual(open(self.open_log).read().strip(), path)   # the stub, never a real browser
+        os.remove(self.open_log)
+
+    def test_clipboard_and_opener_shims_catch_a_call(self):
+        # The guard itself: a call through PATH lands in the log that tearDown checks.
+        env = dict(os.environ, PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
+        subprocess.run(["pbpaste"], env=env, capture_output=True)
+        self.assertIn("pbpaste", open(self.shim_log).read())
+        os.remove(self.shim_log)
+        # Every page path (spec, charts, decisions, theme) runs without touching the clipboard.
+        self.page_text("--title", "T", "--answer", "a", "--decision-many", "Q?", "--option", "x",
+                       "--bar-chart", "C", "--point", "a = 1")
+        self.assertFalse(os.path.exists(self.shim_log))
+
+    def write_theme(self, css=None, logo=None, meta=None):
+        d = self.p("overlay", "page-theme")
+        os.makedirs(d, exist_ok=True)
+        for name, text in (("theme.css", css), ("logo.svg", logo), ("theme.json", meta)):
+            path = os.path.join(d, name)
+            if text is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, "w") as f:
+                    f.write(text)
+        with open(self.cfg, "a") as f:
+            f.write("overlay_dir: %s\n" % self.p("overlay"))
+
+    def test_page_overlay_theme(self):
+        logo = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+        css = ":root{--accent:#123456}\n@font-face{font-family:X;src:url(data:font/woff2;base64,AAAA)}\n"
+        self.write_theme(css, logo, '{"logo_alt": "Acme <Co>"}')
+        out, page = self.page_text("--title", "T", "--fact", "x")
+        self.assertIn("theme: overlay", out)
+        self.assertIn("--accent:#123456", page)
+        self.assertLess(page.index("@layer cos-default"), page.index("--accent:#123456"))
+        self.assertIn('<img class="logo" src="data:image/svg+xml;base64,', page)
+        self.assertIn('alt="Acme &lt;Co&gt;"', page)
+        refused = {"url(https://x.test/f.woff2)": ("p{background:url(https://x.test/f.woff2)}", None, None),
+                   "style breakout": ("p{}</style><script>alert(1)</script>", None, None),
+                   "@import": ("@import 'x.css';", None, None),
+                   "escape": ("p{content:'\\3c'}", None, None),
+                   "no theme.css": (None, logo, None),
+                   "bad json": (":root{}", None, "[1, 2"),
+                   "logo not svg": (":root{}", "<html></html>", None),
+                   "too big": (":root{}" + "x" * (600 * 1024), None, None)}
+        for why, (c, l, m) in refused.items():
+            self.write_theme(c, l, m)
+            out, page = self.page_text("--title", "T", "--fact", "x")
+            self.assertIn("theme: default (overlay theme", out, why)
+            self.assertIn("refused", out, why)
+            self.assertNotIn('class="logo"', page, why)
+            self.assertNotIn("alert(1)", page, why)
+            self.assertNotIn("x.test", page, why)
+            self.assertEqual(page.count("<style>"), 1, why)
 
     def test_owner_reply_config(self):
         self.assertIn("owner reply: text", self.run_cos("status").stdout)
