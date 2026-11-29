@@ -161,8 +161,53 @@ def configuration(args, target):
     return status
 
 
+def managed_cache_root(path):
+    """Recognize the exact legacy plugin-cache layout, never an arbitrary checkout."""
+    try:
+        resolved = path.resolve(strict=True)
+        cache = (Path.home() / '.claude/plugins/cache').resolve()
+        parts = resolved.relative_to(cache).parts
+        if len(parts) != 3 or parts[1] != 'chief-of-staff':
+            return False
+        manifest = json.loads((resolved / '.claude-plugin/plugin.json').read_text())
+        return (type(manifest) is dict and manifest.get('name') == 'chief-of-staff' and manifest.get('version') == parts[2]
+                and (resolved / 'bin/cos.py').is_file())
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def entrypoint(link, target, legacy=False):
+    """Atomically replace only an identified managed symlink; preserve custom entries."""
+    status = 'preserved_custom'
+    if not os.path.lexists(link):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+        status = 'created'
+    elif link.is_symlink():
+        original = os.readlink(link)
+        before = link.lstat()
+        resolved = link.resolve()
+        if resolved == target.resolve():
+            status = 'current'
+        elif legacy and (managed_cache_root(resolved) or
+                         (resolved.name == 'cos.py' and resolved.parent.name == 'bin'
+                          and managed_cache_root(resolved.parent.parent))):
+            temporary = link.with_name('.' + link.name + '.migrate-' + uuid.uuid4().hex)
+            try:
+                temporary.symlink_to(target)
+                after = link.lstat()
+                if (before.st_dev, before.st_ino, original) != (after.st_dev, after.st_ino, os.readlink(link)):
+                    raise ValueError('entrypoint changed concurrently and was preserved: ' + str(link))
+                os.replace(temporary, link)
+                status = 'migrated_managed_legacy'
+            finally:
+                if os.path.lexists(temporary):
+                    temporary.unlink()
+    return {'path': str(link), 'effectivePath': str(link.resolve()), 'status': status}
+
+
 def provider_links(surface, runtime):
-    """The explicit Claude install can expose its native entrypoints, never replace them."""
+    """Expose native entrypoints, migrating only the validated managed legacy root."""
     if surface != "claude":
         return []
     claude = Path.home() / ".claude"
@@ -171,9 +216,8 @@ def provider_links(surface, runtime):
         for name in ("chief-of-staff", "project-coo", "helm", "production-vp", "communication-vp")]
     added = []
     for link, target in links:
-        if not os.path.lexists(link):
-            link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(target)
+        result = entrypoint(link, target, legacy=link == claude / 'chief-of-staff')
+        if result['status'] in ('created', 'migrated_managed_legacy'):
             added.append(str(link))
     return added
 
@@ -273,8 +317,7 @@ def main(argv=None):
             return result.returncode
         command = Path.home() / ".local/bin/cos"
         command.parent.mkdir(parents=True, exist_ok=True)
-        if not os.path.lexists(command):
-            command.symlink_to(runtime / "bin/cos.py")
+        launcher = entrypoint(command, runtime / 'bin/cos.py', legacy=True)
         # The invoked role owns activation: hand it an executable native-host request,
         # not a manual setup checklist for the owner. Re-running reuses canonical identities.
         activation_dir = Path(os.path.expanduser(cfg.get(args.surface + "_state_dir") or cfg.get("state_dir") or
@@ -301,6 +344,7 @@ def main(argv=None):
         receipt = {"surface": args.surface, "config": str(config), "configuration": status,
                    "runtime": str(runtime), "runtimeInitialized": True,
                    "nativeEntrypointLinksAdded": links,
+                   "commandEntrypoint": launcher,
                    "settingsChanged": False, "hooksEnabled": False, "permissionsChanged": False,
                    "nativeChatsStarted": False, "nativeScheduleStarted": False,
                    "activationRequest":str(activation_request), "activationMode":activation_mode,
