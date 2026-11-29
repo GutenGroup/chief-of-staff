@@ -19,6 +19,10 @@ python3 bin/cos.py codex-sync --dry-run  # show what would change
   `projects`. Project count = role count.
 - Each project is a folder `<codex_projects_dir>/<role folder>` holding one generated `AGENTS.md`: load the role's
   skill, read `Context/<folder>/` (charter, goals, state, lessons, training files), write back to the same files.
+- The mirror names the skill file by its full path and tells Codex to read it first, so the role loads also when skill
+  or plugin discovery is off (`codex exec --ignore-user-config`). It is the newest `SKILL.md` among the copies Codex
+  installed (`~/.codex/plugins/cache`) and the one shipped beside `cos.py`. Run `codex-sync` after every update so the
+  path follows the new version.
 - Limits written into every mirror: it acts only while you work in it, never schedules, sends, merges or deploys.
 - Projects are registered through Codex's app server (`codex app-server`, `project/create`, `project/list`,
   `project/delete`; experimental API, tested with codex-cli 0.164 and 0.171). They carry the metadata
@@ -57,8 +61,8 @@ One line per run, newest on top (the newest 500 are kept), in `<fleet dir>/coo-r
 - 2030-01-01T00:07:00Z | status: green | done: ... | next: ... | needs-owner: none
 ```
 
-A run that fails writes one `status: red` line saying why. The Claude Chief of Staff's tick guard ignores `Codex*`
-report files, so these lines do not wake it.
+A run that fails writes one `status: red` line saying why. The Claude Chief of Staff's tick guard ignores this file (`codex_report_file`) and
+each `<Role>.Codex.md`, so these lines do not wake it.
 
 ## Cost
 

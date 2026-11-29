@@ -525,6 +525,9 @@ def cmd_status():
 # ---------------------------------------------------------------- tick guard
 def tick_inputs(include_reports=True):
     rows = []
+    reports = os.path.join(C.FLEET, "coo-reports")
+    codex = os.path.abspath(os.path.expanduser(str(C.CONFIG.get("codex_report_file")
+                                                    or os.path.join(reports, "Codex.md"))))
     # Anything that can write this folder can queue work here: only share fleet_dir with machines you trust.
     inbox = os.path.join(C.FLEET, "inbox", safe_name(C.MACHINE))
 
@@ -540,12 +543,13 @@ def tick_inputs(include_reports=True):
                     continue
                 rows.append((e.path, "dir"))
                 walk(e.path, depth + 1)
-            elif not (depth == 0 and root != inbox and e.name.startswith("Codex")):   # the report-only Codex run
+            # Codex output does not wake the pass: the report-only run's file and each role's <Role>.Codex.md.
+            elif not (root == reports and (e.name.endswith(".Codex.md") or os.path.abspath(e.path) == codex)):
                 st = e.stat(follow_symlinks=False)
                 rows.append((e.path, st.st_mtime_ns, st.st_size))
     walk(inbox)
     if include_reports:
-        walk(os.path.join(C.FLEET, "coo-reports"))
+        walk(reports)
     p = os.path.join(FLAGS, "index.json")
     try:
         with open(p, "rb") as f:
