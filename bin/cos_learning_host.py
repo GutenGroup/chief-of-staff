@@ -172,7 +172,8 @@ class LearningHost:
             self.gaps = ['learning_factory_configuration_or_namespace_pending']
 
     def _base(self, role):
-        return dict(status='pending', requested_role_id=role, canonical_role_id=self.aliases.get(role, role),
+        requested = role if type(role) is str else None
+        return dict(status='pending', requested_role_id=requested, canonical_role_id=self.aliases.get(requested, requested),
                     gaps=list(self.gaps), events=[], source_receipts=[])
 
     def _scope(self, work_scope):
@@ -187,7 +188,12 @@ class LearningHost:
         out = self._base(role_id)
         if self.backend is None:
             return out
-        role, scope = out['canonical_role_id'], self._scope(work_scope)
+        try:
+            learning._token(role_id, 'actual requested role')
+            scope = self._scope(work_scope)
+        except ValueError:
+            return dict(out, gaps=['actual_learning_role_and_work_scope_required'])
+        role = out['canonical_role_id']
         if role not in self.paths:
             return dict(out, gaps=['unconfigured_learning_role'])
         try:
