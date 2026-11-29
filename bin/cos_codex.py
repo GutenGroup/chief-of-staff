@@ -10,6 +10,7 @@ The data root stays the only copy of what a role knows: a project holds one gene
 import datetime
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import plistlib
@@ -333,33 +334,77 @@ def skill_name(folder, vps):
     return vps.get(folder, "project-coo")
 
 
+def source_files(folder, skill):
+    ctx = os.path.join(C.ROOT, "Context", folder)
+    files = ["COO_CHARTER.md", "GOALS.md", "DECISIONS.md", "_COO_STATE.md", "COO_LESSONS.md"] + [
+        "coo/%s.md" % n for n in ("PERSONA", "PLAYBOOK", "KNOWLEDGE", "LESSONS", "SCORECARD")]
+    paths = [os.path.join(ctx, f) for f in files] + [os.path.join(C.OVERLAY, skill + ".md"),
+                                                    os.path.join(C.FLEET, "coo-reports", folder + ".md"), os.path.join(C.ROOT, "DECISIONS.md")]
+    extra_path = C.CONFIG.get("codex_role_sources")
+    if extra_path:
+        with open(os.path.expanduser(str(extra_path)), encoding="utf-8") as f:
+            extra = json.load(f)
+        if not isinstance(extra, dict) or any(not isinstance(k, str) or not isinstance(v, list)
+                                             or any(not isinstance(p, str) for p in v) for k, v in extra.items()):
+            raise ValueError("codex_role_sources must map role folders to lists of source paths")
+        paths += [os.path.abspath(os.path.expanduser(p)) for p in extra.get(folder, [])]
+    return list(dict.fromkeys(paths))
+
+
+def cmd_roster(rows, vps, rest):
+    if rest:
+        print("usage: cos.py codex-roster")
+        return 0 if rest in (["--help"], ["-h"]) else 2
+    roles = []
+    for title, folder, upstream in rows:
+        skill = skill_name(folder, vps)
+        paths = source_files(folder, skill)
+        digest = hashlib.sha256()
+        for path in paths:
+            digest.update(path.encode("utf-8") + b"\0")
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except FileNotFoundError:
+                digest.update(b"missing\0")
+            else:
+                digest.update(b"present\0" + hashlib.sha256(data).digest())
+        roles.append({"role": folder, "title": title, "reportsTo": upstream, "skill": skill,
+                      "sourceFiles": paths, "sourceFingerprint": digest.hexdigest()})
+    print(json.dumps({"schemaVersion": 1, "roles": roles}, indent=2))
+    return 0
+
+
 def agents_md(title, folder, skill):
     ctx = os.path.join(C.ROOT, "Context", folder)
-    files = ["COO_CHARTER.md", "GOALS.md", "_COO_STATE.md", "COO_LESSONS.md"] + [
-        "coo/%s.md" % n for n in ("PERSONA", "PLAYBOOK", "KNOWLEDGE", "LESSONS", "SCORECARD")]
+    files = source_files(folder, skill) + [os.path.join(ctx, "_COO_STATE.Codex.md"),
+                                                  os.path.join(C.FLEET, "coo-reports", folder + ".Codex.md")]
     overlay = os.path.join(C.OVERLAY, skill + ".md")
-    report = os.path.join(C.FLEET, "coo-reports", folder + ".md")
+    report = os.path.join(C.FLEET, "coo-reports", folder + ".Codex.md")
     lines = [
         MARKER, "# %s (Codex mirror)" % title, "",
-        "You are the %s inside Codex: a mirror of the same role that runs in the lead assistant (Claude)." % title, "",
+        "You are the %s inside Codex: the same role identity that runs on the other authorized AI surfaces." % title, "",
         "## Start of every task",
         "1. Load the `chief-of-staff:%s` skill and follow it, within the limits below." % skill]
     if os.path.isfile(overlay):
         lines.append("   Then read the owner's own rules, which win over the skill: `%s`" % overlay)
     lines += ["2. Read these files before you answer (skip one that does not exist). They are the only copy of what this "
-              "role knows; never keep your own copy or rely on Codex memory:"]
-    lines += ["   - `%s`" % os.path.join(ctx, f) for f in files]
+              "role knows; read any dated decision files in the role context before acting, and follow the configured global decision journal pointer from the owner overlay. Never keep your own copy or rely on Codex memory:"]
+    lines += ["   - `%s`" % f for f in files]
     lines += [
-        "", "## Limits (they override the skill)",
-        "- Act only while the owner is working with you here, on what the owner asks.",
-        "- Only the lead (Claude) %s runs scheduled work, sends or merges. You never send a message, email or post, "
-        "never merge, push to the default branch or deploy, never pay or sign, and never start or nudge a session." % title,
-        "- Never create an automation, schedule, loop or background job.",
-        "- When one of those is needed, prepare it and write it as `next:` in your report line for the lead to do.",
+        "", "## One identity, several execution surfaces",
+        "- You are the same role across AI providers, with the same goals, decisions, persona and lessons; this is not a lesser role.",
+        "- Follow the owner's current authorization and standing rules, not a provider-specific authority hierarchy.",
+        "- Read the current record and execution owner before acting. One owner executes each work item; the other surfaces coordinate and verify.",
+        "- Claim execution through the configured atomic work-board or fleet coordinator and verify its accepted receipt before starting work. A synced local file or directory is not a cross-machine lock.",
+        "- If no supported claim mechanism is available, read and coordinate, then route execution to the recorded owner; never invent a claim or assume a stale owner is gone.",
+        "- Use the surface's native authorized chats, tools and schedules. A project folder alone is not a running role, a live chat or a schedule; verify each separately.",
+        "- Preserve legal and money hard stops: never sign, accept terms, pay, buy or move money for the owner.",
+        "- Do not duplicate a live job or schedule on another surface. Re-read shared files before a write and preserve concurrent changes; never overwrite another surface's runtime state or report.",
         "", "## Write to the same record",
         "- A correction from the owner: `python3 \"%s\" lesson \"%s\" \"<lesson>\"` (it writes `%s`)." % (
             os.path.join(HERE, "cos.py"), folder, os.path.join(ctx, "COO_LESSONS.md")),
-        "- A change in facts, decisions or open work: update `%s` with the date and source." % os.path.join(ctx, "_COO_STATE.md"),
+        "- Shared facts, goals, decisions and lessons stay in the canonical role files above. Execution state for this surface goes in `%s`, with date and source; do not replace the lead state file." % os.path.join(ctx, "_COO_STATE.Codex.md"),
         "- After work that changed something, add one line, newest on top, to `%s`:" % report,
         "  `- <ISO UTC> | status: green|amber|red | done: <what, say \"via Codex\"> | next: <..> | needs-owner: none`",
         "  Tag `needs-owner[legal]:` or `needs-owner[money]:` only for a real signature or payment.", ""]
@@ -368,10 +413,40 @@ def agents_md(title, folder, skill):
 
 def desired(rows, vps):
     base = projects_dir()
+    map_path = C.CONFIG.get("codex_workspace_map")
+    mapping = {}
+    if map_path:
+        with open(os.path.expanduser(str(map_path)), encoding="utf-8") as f:
+            mapping = json.load(f)
+        if not isinstance(mapping, dict) or any(not isinstance(k, str) or not isinstance(v, str) or not v.strip()
+                                                for k, v in mapping.items()):
+            raise ValueError("codex_workspace_map must be a JSON object of role folders to workspace names")
+        unknown = set(mapping) - {folder for _title, folder, _up in rows}
+        if unknown:
+            raise ValueError("workspace map has unknown role(s): %s" % ", ".join(sorted(unknown)))
     out = {}
     for title, folder, _up in rows:
-        out[folder] = {"name": title, "root": os.path.join(base, folder),
-                       "agents": agents_md(title, folder, skill_name(folder, vps))}
+        name = mapping.get(folder)
+        key = "workspace-" + str(uuid.uuid5(uuid.NAMESPACE_URL, name)) if name else folder
+        if key not in out:
+            out[key] = {"name": name or title, "root": os.path.join(base, key), "agents": ""}
+        text = agents_md(title, folder, skill_name(folder, vps))
+        if name:
+            text = text.removeprefix(MARKER + "\n")
+            start = text.index("## Start of every task")
+            text = ("## Role: %s (%s)\n\n" % (title, folder)
+                    + "Apply this section only when this chat is explicitly assigned the canonical role `%s`. " % folder
+                    + "Otherwise do not load or follow this section.\n\n"
+                    + text[start:].replace("\n## ", "\n### "))
+        if out[key]["agents"]:
+            text = text.removeprefix(MARKER + "\n")
+        out[key]["agents"] += text + "\n"
+    for key, value in out.items():
+        if key.startswith("workspace-"):
+            value["agents"] = (MARKER + "\n# Shared workspace: %s\n\n" % value["name"]
+                               + "This project is a container. Keep a separate standing chat for each role below. Select exactly one canonical role from the chat assignment before following any role section; "
+                               + "if the chat has no assigned role, only describe this index and do not execute a role. Load only that role's records. Sharing a project does not combine role identity or execution ownership.\n\n"
+                               + value["agents"].removeprefix(MARKER + "\n"))
     return out
 
 
@@ -436,12 +511,19 @@ def remove_folder(project):
 
 
 def cmd_sync(rows, vps, rest):
+    if "--help" in rest or "-h" in rest:
+        print("usage: cos.py codex-sync [--check|--dry-run]")
+        return 0
+    unknown = set(rest) - {"--check", "--dry-run"}
+    if unknown:
+        print("unknown codex-sync option: %s" % ", ".join(sorted(unknown)))
+        return 2
     check, dry = "--check" in rest, "--dry-run" in rest
     if not os.path.isfile(C.config_path()) or not os.path.isdir(os.path.join(C.ROOT, "Context")):
         print("codex-sync: no config or no data root (%s, %s): nothing changed" % (C.config_path(), C.ROOT))
         return 2
-    want = desired(rows, vps)
     try:
+        want = desired(rows, vps)
         with AppServer() as s:
             actions, mine = plan(want, s.projects())
             if not (check or dry):

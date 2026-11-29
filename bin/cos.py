@@ -38,8 +38,9 @@ Setup and housekeeping
 ChatGPT / Codex (docs/CODEX.md)
   cos.py codex-report [--dry-run]   one report-only Chief of Staff pass on Codex with every tool off; the wrapper adds
                                     one line to coo-reports/Codex.md (a failed run: one red line)
+  cos.py codex-roster                JSON role roster and canonical source fingerprints; read-only, no model call
   cos.py codex-sync [--check|--dry-run]
-                                    one Codex project per role, each with a generated AGENTS.md; removes only projects
+                                    Codex workspace containers (optional role grouping), each with generated AGENTS.md; removes only projects
                                     it made; --check changes nothing and exits 1 when the set does not match
   cos.py codex-schedule [--install|--remove] [--minutes 7,37] [--python PATH]
                                     the macOS launchd job for codex-report (without --install: print it)
@@ -1339,8 +1340,10 @@ def main(argv):
         return cmd_savings(rest)
     if cmd == "list-coos":
         return cmd_list_coos()
-    if cmd in ("codex-report", "codex-sync", "codex-schedule"):
+    if cmd in ("codex-report", "codex-sync", "codex-schedule", "codex-roster"):
         import cos_codex
+        if cmd == "codex-roster":
+            return cos_codex.cmd_roster(role_rows(), VP_SKILLS, rest)
         if cmd == "codex-report":
             return cos_codex.cmd_report(rest)
         if cmd == "codex-schedule":
