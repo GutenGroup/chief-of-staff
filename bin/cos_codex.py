@@ -620,6 +620,36 @@ def cmd_clean_registry(rest):
             return any(os.path.commonpath([path, native_root]) in (path, native_root) for native_root in protected_roots)
         removed, blocked, candidates = [], [], []
         with AppServer() as server:
+            # Attached threads are hidden from ordinary listings. includeAttachedThreads is
+            # search-only, so enumerate every persisted parent's attached children instead.
+            sources = ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview",
+                       "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]
+            def thread_rows(extra):
+                rows = []
+                for archived in (False, True):
+                    cursor, seen_cursors = None, set()
+                    while True:
+                        page = server.call("thread/list", dict(extra, archived=archived, sourceKinds=sources,
+                                           useStateDbOnly=True, limit=100, cursor=cursor))
+                        rows += page["data"]
+                        cursor = page.get("nextCursor")
+                        if not cursor:
+                            break
+                        if cursor in seen_cursors:
+                            raise RuntimeError("thread/list repeated a pagination cursor")
+                        seen_cursors.add(cursor)
+                return rows
+            all_threads = {}
+            pending = thread_rows({})
+            while pending:
+                thread = pending.pop()
+                if "id" not in thread or "projectId" not in thread:
+                    raise RuntimeError("thread/list omitted identity or project ownership")
+                if thread["id"] in all_threads:
+                    continue
+                all_threads[thread["id"]] = thread
+                pending.extend(thread_rows({"attachedToThreadId": thread["id"]}))
+            occupied_projects = {t["projectId"] for t in all_threads.values() if t["projectId"] is not None}
             for project in server.projects():
                 if (project.get("metadata") or {}).get("managedBy") != MANAGED or project["id"] in protected:
                     continue
@@ -634,19 +664,7 @@ def cmd_clean_registry(rest):
                 if not roots or any(not os.path.realpath(r["path"]).startswith(base) for r in roots):
                     blocked.append(project["id"])
                     continue
-                occupied = False
-                for archived in (False, True):
-                    cursor = None
-                    while True:
-                        page = server.call("thread/list", {"projectId": project["id"], "archived": archived,
-                            "includeAttachedThreads": True, "useStateDbOnly": True, "limit": 100, "cursor": cursor,
-                            "sourceKinds": ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview",
-                                            "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]})
-                        if page["data"]:
-                            occupied = True
-                        cursor = page.get("nextCursor")
-                        if not cursor:
-                            break
+                occupied = project["id"] in occupied_projects or bool(thread_rows({"projectId": project["id"]}))
                 if occupied:
                     blocked.append(project["id"])
                     continue
@@ -659,7 +677,8 @@ def cmd_clean_registry(rest):
             if set(removed) & remaining:
                 raise RuntimeError("Registry delete readback did not match")
         print(json.dumps({"candidates": candidates, "removed": removed, "blocked": blocked,
-                          "protectedNativeIds": sorted(protected), "protectedNativeRoots": sorted(protected_roots), "sourceFoldersChanged": False}, indent=2))
+                          "protectedNativeIds": sorted(protected), "protectedNativeRoots": sorted(protected_roots),
+                          "threadInventoryCount": len(all_threads), "sourceFoldersChanged": False}, indent=2))
         return 1 if blocked else 0
     except (OSError, ValueError, KeyError, RuntimeError) as e:
         print(json.dumps({"error": str(e)}))

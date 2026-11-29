@@ -38,7 +38,21 @@ elif args[0] == "app-server":
         elif meth == "project/read":
             r = {"project": next(x for x in rows if x["id"] == p["projectId"])}
         elif meth == "thread/list":
-            r = {"data": [{"id": "occupied"}] if mode == "occupied" else [], "nextCursor": None}
+            if p.get("includeAttachedThreads"):
+                print(json.dumps({"id": m["id"], "error": {"message": "includeAttachedThreads requires a non-empty searchTerm"}}), flush=True)
+                continue
+            listed = [{"id": "occupied", "projectId": None}] if mode == "occupied" else []
+            if mode == "attached":
+                acme = next(x for x in rows if x["name"] == "Acme COO")
+                if "projectId" in p:
+                    listed = []  # ordinary project lists hide the attached member
+                elif p.get("attachedToThreadId") == "parent" and p.get("archived"):
+                    listed = [{"id": "attached-child", "projectId": acme["id"]}]
+                elif "attachedToThreadId" not in p and not p.get("archived"):
+                    listed = [{"id": "parent", "projectId": None}]
+                else:
+                    listed = []
+            r = {"data": listed, "nextCursor": None}
         elif meth == "project/delete":
             rows = [x for x in rows if x["id"] != p["projectId"]]
         elif meth == "project/update":
@@ -228,6 +242,20 @@ class CodexTest(unittest.TestCase):
         with open(self.p(".claude", "cos-config.yaml"), "a") as f:
             f.write("codex_organization_mode: native\n")
         self.run_cos("codex-clean-registry", "--apply", "--native-snapshot", snapshot)
+        self.assertEqual(self.projects(), [acme])
+        self.assertTrue(os.path.exists(self.p("mirrors", "Acme", "AGENTS.md")))
+
+    def test_cleanup_preserves_project_with_hidden_archived_attached_member(self):
+        self.run_cos("codex-sync")
+        acme = next(p for p in self.projects() if p["name"] == "Acme COO")
+        snapshot = self.p("native.json")
+        with open(snapshot, "w") as f:
+            json.dump({"capturedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(), "complete": True,
+                       "projects": []}, f)
+        with open(self.p(".claude", "cos-config.yaml"), "a") as f:
+            f.write("codex_organization_mode: native\n")
+        self.mode("attached")
+        self.run_cos("codex-clean-registry", "--apply", "--native-snapshot", snapshot, rc=1)
         self.assertEqual(self.projects(), [acme])
         self.assertTrue(os.path.exists(self.p("mirrors", "Acme", "AGENTS.md")))
 
