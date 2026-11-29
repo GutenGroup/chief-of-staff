@@ -353,8 +353,11 @@ def audit_effective(expected, effective, capabilities, owner_pick=None, now=None
             continue
         got = eff[f]
         observed[f] = {"value": got, "source": eff["source"], "observed_at": eff["observed_at"]}
+        if f == "effort" and exp is None:
+            fields[f] = "unverified"
+            continue  # No effort target was selected; never invent a corrective set(None).
         same = (str(got).lower() in {str(exp).lower(), *(str(a).lower() for a in want.get("aliases", []))}) if f == "model" \
-            else got == exp
+            else (got is None or got == "default") if f == "service_tier" and exp is None else got == exp
         fields[f] = "match" if same else "drift"
         if not same:
             intents.append({"field": f, "action": "set" if can_sel.get(f) else "route_intent_only", "to": exp,
