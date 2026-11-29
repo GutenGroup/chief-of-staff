@@ -340,6 +340,7 @@ def source_files(folder, skill):
         "coo/%s.md" % n for n in ("PERSONA", "PLAYBOOK", "KNOWLEDGE", "LESSONS", "SCORECARD")]
     paths = [os.path.join(ctx, f) for f in files] + [os.path.join(C.OVERLAY, skill + ".md"),
                                                     os.path.join(C.FLEET, "coo-reports", folder + ".md"), os.path.join(C.ROOT, "DECISIONS.md")]
+    paths += sorted(p for p in glob.glob(os.path.join(ctx, "decisions", "**", "*.md"), recursive=True) if os.path.isfile(p))
     extra_path = C.CONFIG.get("codex_role_sources")
     if extra_path:
         with open(os.path.expanduser(str(extra_path)), encoding="utf-8") as f:

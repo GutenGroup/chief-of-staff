@@ -178,6 +178,16 @@ class CodexTest(unittest.TestCase):
         self.assertNotEqual(acme["sourceFingerprint"], changed["sourceFingerprint"])
         self.assertFalse(os.path.exists(self.p("projects.json")))
 
+    def test_new_dated_decision_changes_role_fingerprint(self):
+        def fingerprint():
+            return next(r for r in json.loads(self.run_cos("codex-roster"))["roles"] if r["role"] == "Acme")["sourceFingerprint"]
+        before = fingerprint()
+        directory = self.p("data", "Context", "Acme", "decisions")
+        os.makedirs(directory)
+        with open(os.path.join(directory, "2030-01-01.md"), "w") as f:
+            f.write("New owner decision\n")
+        self.assertNotEqual(before, fingerprint())
+
     def test_sync_help_has_no_side_effects(self):
         text = self.run_cos("codex-sync", "--help")
         self.assertIn("usage:", text)
