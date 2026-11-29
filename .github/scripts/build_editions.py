@@ -160,6 +160,14 @@ GPT_RULES = """
   one next step.
 - Done means verified: a check that was run, a link that opens, a result someone can see. Not "should work".
 
+## Role projects and scheduled runs
+
+- Inside a role project (its AGENTS.md says "Codex mirror"), that file's limits win over this skill: you act only while
+  the owner works with you there; the lead assistant alone runs scheduled work, sends and merges; you read and write
+  the same role files and keep no copy of your own.
+- A scheduled report-only run reads and reports. It nudges nobody, changes nothing and asks nothing; the script that
+  started it writes the report line.
+
 ## Tools
 
 The `chief-of-staff` app has three read-only tools: `explain_chief_of_staff` (what a role does), `show_demo_brief` (an
@@ -222,6 +230,9 @@ GPT_README = """# Chief of Staff (ChatGPT edition)
 Role skills for running many work streams like a small company: a Chief of Staff, a Production VP, a Communication VP,
 one COO per project and the Helm operating model. The `chief-of-staff` app ({mcp}) adds three read-only tools: explain
 a role, show a demo brief, and point to the open source install. It holds no user data.
+
+With the full install (a clone of the source repository) the same roles also run on Codex: `cos.py codex-sync` makes
+one project per role, and `cos.py codex-schedule` runs a report-only Chief of Staff pass: {repo}/blob/main/docs/CODEX.md
 
 Version {v}. License: MIT. Made by Guten Group, {home}. Source: {repo}
 """

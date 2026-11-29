@@ -26,6 +26,15 @@ Setup and housekeeping
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
 
+ChatGPT / Codex (docs/CODEX.md)
+  cos.py codex-report [--dry-run]   one report-only Chief of Staff pass on Codex with every tool off; the wrapper adds
+                                    one line to coo-reports/Codex.md (a failed run: one red line)
+  cos.py codex-sync [--check|--dry-run]
+                                    one Codex project per role, each with a generated AGENTS.md; removes only projects
+                                    it made; --check changes nothing and exits 1 when the set does not match
+  cos.py codex-schedule [--install|--remove] [--minutes 7,37] [--python PATH]
+                                    the macOS launchd job for codex-report (without --install: print it)
+
 Learning (every role: the Chief of Staff, the Production VP, each COO)
   cos.py lesson <Role> "<text>" [--check <id> "<regex>"]
                                     record a correction the same turn: a dated lesson in Context/<Role>/COO_LESSONS.md,
@@ -177,14 +186,22 @@ def onboard(folder):
     subprocess.run([sys.executable, os.path.join(here, "coo_onboard.py"), folder], capture_output=True, text=True)
 
 
-def cmd_list_coos():
+VP_SKILLS = {COS_FOLDER: "chief-of-staff", VP_FOLDER: "production-vp", COMMS_FOLDER: "communication-vp"}
+
+
+def role_rows():
+    """(title, Context folder, reports to) for every role: the one list of who exists."""
     rows = [("Chief of Staff", COS_FOLDER, "owner"), ("Production VP", VP_FOLDER, "Chief of Staff"),
             ("Communication VP", COMMS_FOLDER, "Chief of Staff")]
     for p in C.PROJECTS:
         ch = os.path.join(C.ROOT, "Context", project_folder(p), "COO_CHARTER.md")
         txt = open(ch, encoding="utf-8").read() if os.path.exists(ch) else ""
         rows.append((p + " COO", project_folder(p), "Chief of Staff" if "Chief of Staff, directly" in txt else "Production VP"))
-    for title, folder, up in rows:
+    return rows
+
+
+def cmd_list_coos():
+    for title, folder, up in role_rows():
         coo = os.path.join(C.ROOT, "Context", folder, "coo")
         n = len([f for f in ("PERSONA", "PLAYBOOK", "KNOWLEDGE", "LESSONS", "SCORECARD") if os.path.exists(os.path.join(coo, f + ".md"))])
         print("%-28s reports to %-15s five files %d/5   session title: %s" % (title, up, n, C.COS_TITLE if title == "Chief of Staff" else title))
@@ -511,7 +528,7 @@ def tick_inputs(include_reports=True):
                     continue
                 rows.append((e.path, "dir"))
                 walk(e.path, depth + 1)
-            else:
+            elif not (depth == 0 and root != inbox and e.name.startswith("Codex")):   # the report-only Codex run
                 st = e.stat(follow_symlinks=False)
                 rows.append((e.path, st.st_mtime_ns, st.st_size))
     walk(inbox)
@@ -1209,6 +1226,13 @@ def main(argv):
         return cmd_savings(rest)
     if cmd == "list-coos":
         return cmd_list_coos()
+    if cmd in ("codex-report", "codex-sync", "codex-schedule"):
+        import cos_codex
+        if cmd == "codex-report":
+            return cos_codex.cmd_report(rest)
+        if cmd == "codex-schedule":
+            return cos_codex.cmd_schedule(rest)
+        return cos_codex.cmd_sync(role_rows(), VP_SKILLS, rest)
     if cmd == "layout":
         return cmd_layout()
     if cmd == "sidebar":
