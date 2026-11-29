@@ -20,12 +20,19 @@ def texts(q):
 
 
 def precheck_fresh(session):
+    """A receipt counts only when it says complete:true and its own timestamp and file time are both fresh."""
     for v in A.id_variants(session):
+        path = A.ni("precheck", v + ".json")
         try:
-            if time.time() - os.path.getmtime(A.ni("precheck", v + ".json")) <= A.PRECHECK_MAX_AGE:
-                return True
+            age = time.time() - os.path.getmtime(path)
         except OSError:
             continue
+        rec = A.read_json(path, {})
+        if not isinstance(rec, dict) or rec.get("complete") is not True or age > A.PRECHECK_MAX_AGE:
+            continue
+        at = rec.get("atEpoch")
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at <= A.PRECHECK_MAX_AGE:
+            return True
     return False
 
 

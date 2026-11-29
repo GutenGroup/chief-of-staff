@@ -30,17 +30,19 @@ class HookTest(unittest.TestCase):
         with open(os.path.join(self.ni, name), "w") as f:
             f.write(json.dumps(obj) if not isinstance(obj, str) else obj)
 
-    def precheck(self, age=0, name="sess1"):
+    def precheck(self, age=0, name="sess1", **rec):
         d = os.path.join(self.ni, "precheck")
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, name + ".json")
-        open(p, "w").write("{}")
         t = time.time() - age
+        body = dict({"complete": True, "atEpoch": int(t)}, **rec)
+        open(p, "w").write(json.dumps(body))
         os.utime(p, (t, t))
 
     def call(self, script, payload, raw=None):
         env = dict(os.environ, HOME=self.home)
         env.pop("COS_CONFIG", None)
+        env.pop("XDG_CONFIG_HOME", None)
         env.pop("CLAUDE_CODE_HOST_SESSION_ID", None)
         if getattr(self, "host_id", None):
             env["CLAUDE_CODE_HOST_SESSION_ID"] = self.host_id
@@ -136,6 +138,18 @@ class HookTest(unittest.TestCase):
     def test_stale_precheck_denied(self):
         self.precheck(age=16 * 60)
         self.assertEqual(self.decision(self.ask([{"question": FULL, "options": []}])), "deny")
+
+    def test_incomplete_or_legacy_receipt_denied_even_when_fresh(self):
+        ask = [{"question": FULL, "options": []}]
+        self.precheck(complete=False, reasons=["knowledge: time budget spent"])
+        self.assertEqual(self.decision(self.ask(ask)), "deny")
+        p = os.path.join(self.ni, "precheck", "sess1.json")
+        open(p, "w").write("{}")  # a receipt with only a fresh file time (the old shape) is not a pass
+        self.assertEqual(self.decision(self.ask(ask)), "deny")
+        open(p, "w").write(json.dumps({"complete": "true", "atEpoch": int(time.time())}))
+        self.assertEqual(self.decision(self.ask(ask)), "deny")
+        self.precheck(atEpoch=int(time.time()) - 3600)  # fresh file, old receipt stamp
+        self.assertEqual(self.decision(self.ask(ask)), "deny")
 
     def test_precheck_file_with_local_prefix_counts(self):
         self.precheck(name=SID)
@@ -283,6 +297,121 @@ class HookTest(unittest.TestCase):
                 for h in g["hooks"]:
                     self.assertEqual(h["timeout"] <= 30, True)
                     self.assertTrue(all(a.startswith("${CLAUDE_PLUGIN_ROOT}/") for a in h["args"]))
+
+
+class NeutralStateTest(unittest.TestCase):
+    """The native Claude hooks read the Claude state folder the neutral config names, whichever surface is preferred or
+    inherited. Every check runs the real ask-gate and asserts what it allows or denies, not just where it looked."""
+    ask, decision = HookTest.ask, HookTest.decision
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = self.tmp.name
+        self.ni = os.path.join(self.home, ".claude", "needs-input")  # the legacy folder starts empty
+        os.makedirs(self.ni)
+        self.neutral = os.path.join(self.home, ".config", "chief-of-staff")
+        self.iso = os.path.join(self.home, "isolated", "claude-state")
+        self.extra_env = {}
+
+    def call(self, script, payload, raw=None):
+        env = dict(os.environ, HOME=self.home)
+        for k in ("COS_CONFIG", "COS_SURFACE", "CLAUDE_CODE_HOST_SESSION_ID", "XDG_CONFIG_HOME"):
+            env.pop(k, None)
+        env.update(self.extra_env or {})
+        r = subprocess.run([sys.executable, os.path.join(HOOKS, script)], input=raw if raw is not None else json.dumps(payload),
+                           capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+
+    def config(self, text, path=None):
+        path = path or os.path.join(self.neutral, "config.yaml")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def state(self, folder, roles=True, setup=True):
+        os.makedirs(folder, exist_ok=True)
+        if setup:
+            with open(os.path.join(folder, "cos-state.json"), "w") as f:
+                json.dump({"setupDoneAt": "2026-01-01T00:00Z"}, f)
+        if roles:
+            with open(os.path.join(folder, "roles.json"), "w") as f:
+                json.dump({"sessions": {"sess1": "Chief of Staff"}}, f)
+        return folder
+
+    def routine(self):
+        return self.ask([{"question": "Which login should I use?", "options": []}])
+
+    def packet_with_receipt(self, folder):
+        os.makedirs(os.path.join(folder, "precheck"), exist_ok=True)
+        path = os.path.join(folder, "precheck", "sess1.json")
+        with open(path, "w") as f:
+            json.dump({"complete": True, "atEpoch": int(time.time())}, f)
+        return self.ask([{"question": FULL, "header": "[money]", "options": []}])
+
+    def last_ledger(self, folder):
+        rows = [json.loads(l) for l in open(os.path.join(folder, "ask-ledger.jsonl"))]
+        return rows[-1]
+
+    def test_primary_codex_with_an_isolated_claude_state_enforces_the_gate_there(self):
+        self.config("primary_surface: codex\nenabled_surfaces: [claude, codex]\nclaude_state_dir: %s\n" % self.iso)
+        self.state(self.iso)
+        for env in ({}, {"COS_SURFACE": "codex"}, {"COS_SURFACE": "claude"}, {"COS_SURFACE": "not-a-surface"}):
+            self.extra_env = env
+            out = self.routine()
+            self.assertEqual(self.decision(out), "deny", env)  # the untagged routine ask is refused
+            self.assertEqual(self.last_ledger(self.iso)["reason"], "untagged", env)
+        self.assertIsNone(self.packet_with_receipt(self.iso))  # and a complete packet with its receipt passes
+        self.assertEqual(self.last_ledger(self.iso)["reason"], "packet")
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "needs-input", "ask-ledger.jsonl")))
+
+    def test_primary_claude_without_an_override_uses_the_neutral_claude_folder(self):
+        self.config("primary_surface: claude\nenabled_surfaces: [claude, codex]\n")
+        folder = self.state(os.path.join(self.neutral, "state", "claude"))
+        for env in ({}, {"COS_SURFACE": "codex"}):
+            self.extra_env = env
+            self.assertEqual(self.decision(self.routine()), "deny", env)
+        self.assertEqual(self.last_ledger(folder)["reason"], "untagged")
+        self.assertIsNone(self.packet_with_receipt(folder))
+
+    def test_the_codex_state_folder_never_decides_for_the_claude_hooks(self):
+        other = self.state(os.path.join(self.home, "isolated", "codex-state"))
+        self.config("primary_surface: codex\nenabled_surfaces: [claude, codex]\ncodex_state_dir: %s\nclaude_state_dir: %s\n"
+                    % (other, self.iso))
+        self.state(self.iso, roles=False)  # Claude's own roles.json is absent: out of scope, the codex one is not read
+        self.extra_env = {"COS_SURFACE": "codex"}
+        self.assertIsNone(self.routine())
+        self.assertFalse(os.path.exists(os.path.join(other, "ask-ledger.jsonl")))
+
+    def test_scope_all_and_config_precedence_come_from_the_resolved_config(self):
+        self.config("primary_surface: codex\nenabled_surfaces: [claude, codex]\nclaude_state_dir: %s\nautonomy_scope: all\n" % self.iso)
+        self.state(self.iso, roles=False)  # no roles.json: only scope all puts this session under the gate
+        self.assertEqual(self.decision(self.routine()), "deny")
+        explicit = os.path.join(self.home, "explicit.yaml")
+        self.config("claude_state_dir: %s\nautonomy_scope: roles\n" % os.path.join(self.home, "elsewhere"), explicit)
+        self.extra_env = {"COS_CONFIG": explicit}  # $COS_CONFIG outranks the neutral file
+        self.assertIsNone(self.routine())  # its own (empty) state folder: setup was never done there, so the ask passes
+
+    def test_legacy_config_and_no_config_keep_the_legacy_folder(self):
+        self.state(self.ni)
+        self.assertEqual(self.decision(self.routine()), "deny")  # no config at all: the legacy folder, as before
+        self.assertEqual(self.last_ledger(self.ni)["reason"], "untagged")
+        self.config("autonomy_scope: roles\n", os.path.join(self.home, ".claude", "cos-config.yaml"))
+        self.extra_env = {"COS_SURFACE": "codex"}
+        self.assertEqual(self.decision(self.routine()), "deny")  # a legacy config still means ~/.claude/needs-input
+        self.assertTrue(os.path.exists(os.path.join(self.ni, "ask-ledger.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(self.neutral, "state")))
+
+    def test_an_unusable_config_fails_back_to_the_legacy_folder_and_the_kill_switch_still_stops_everything(self):
+        self.state(self.ni)
+        self.config("primary_surface: nonsense\n")  # cosconfig refuses it: the hook must still gate, from the legacy folder
+        self.assertEqual(self.decision(self.routine()), "deny")
+        self.config("primary_surface: claude\nclaude_state_dir: %s\n" % self.iso)
+        self.state(self.iso)
+        self.assertEqual(self.decision(self.routine()), "deny")
+        open(os.path.join(self.home, ".claude", "cos-autonomy-off"), "w").close()
+        self.assertIsNone(self.routine())
 
 
 if __name__ == "__main__":

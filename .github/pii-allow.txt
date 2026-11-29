@@ -16,6 +16,7 @@ guten.group/demo/chief-of-staff-chatgpt-review.mp4
 "cloudstorage"
 'cloudstorage'
 'Dropbox'
+"Dropbox"
 'Dropbox/registry.json'
 "/Users/x/Library/CloudStorage/Dropbox-A/coord"
 local Dropbox mirror
