@@ -3,7 +3,9 @@ import copy
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -279,6 +281,51 @@ class CommandTest(unittest.TestCase):
             self.assertIs(result['atomic'], False)
             self.assertEqual(result['status'], status)
             self.assertIsNone(result['receipt'])  # no unvalidated error payload is forwarded
+        self.mutate = lambda r: dict(r, ok=True, atomic=False, status='pending')
+        self.assertEqual(self.publish()['gap'], 'learning_command_invalid_or_unavailable')
+
+    def test_real_stdout_and_stderr_floods_are_bounded_before_capture(self):
+        for fd in (1, 2):
+            code = 'import os\nwhile True: os.write(%d,b"x"*65536)\n' % fd
+            client = learning.LearningCommand([sys.executable, '-I', '-c', code], {'Acme': self.path},
+                'owner-a', 'brain-a', timeout_seconds=2, clock=lambda: NOW)
+            with mock.patch.object(learning, 'MAX_COMMAND_OUTPUT', 32768):
+                result = client.publish(self.event, self.scope, {'role_md': None, 'bus': None})
+            self.assertEqual(result['gap'], 'learning_command_output_limit')
+            self.assertEqual(result['effect_outcome'], 'unknown')
+            self.assertEqual(result['event_id'], self.event['event_id'])
+
+    def test_real_timeout_after_effect_retains_the_same_event_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = str(Path(directory) / 'effect')
+            code = ('import json,pathlib,sys,time\nr=json.load(sys.stdin)\n'
+                    'pathlib.Path(sys.argv[1]).write_text(r["event_id"])\ntime.sleep(10)\n')
+            client = learning.LearningCommand([sys.executable, '-I', '-c', code, marker], {'Acme': self.path},
+                'owner-a', 'brain-a', timeout_seconds=0.2, clock=lambda: NOW)
+            result = client.publish(self.event, self.scope, {'role_md': None, 'bus': None})
+            self.assertEqual(result['gap'], 'learning_command_timeout')
+            self.assertEqual(Path(marker).read_text(), self.event['event_id'])
+            self.assertEqual(result['effect_outcome'], 'unknown')
+
+    def test_real_owned_group_is_signalled_only_before_our_leader_is_reaped(self):
+        original_popen, original_kill = subprocess.Popen, learning.os.killpg
+        owned, signals = [], []
+        def spawn(*args, **kwargs):
+            proc = original_popen(*args, **kwargs)
+            owned.append(proc)
+            return proc
+        def kill(pid, sig):
+            self.assertIsNone(owned[0].returncode)
+            signals.append(pid)
+            return original_kill(pid, sig)
+        with mock.patch.object(learning.subprocess, 'Popen', side_effect=spawn), mock.patch.object(learning.os, 'killpg', side_effect=kill):
+            with mock.patch.object(learning, 'MAX_COMMAND_OUTPUT', 1024):
+                with self.assertRaises(learning.CommandOutputLimit):
+                    learning._bounded_command([sys.executable, '-I', '-c', 'print("x"*10000)'], input='{}', timeout=2)
+        self.assertEqual(signals, [owned[0].pid])
+        self.assertIsNotNone(owned[0].returncode)
+        with mock.patch.object(learning.os, 'killpg', side_effect=AssertionError('signal after normal reap')):
+            self.assertEqual(learning._bounded_command([sys.executable, '-I', '-c', 'print("ok")'], input='{}', timeout=2).returncode, 0)
 
     def test_read_is_not_consumption_and_consumption_needs_actual_context(self):
         snapshot = self.client.read('Acme', self.scope)
@@ -311,6 +358,228 @@ class CommandTest(unittest.TestCase):
         for raw in ('[]', '{"atomic":true,"atomic":false}', '[' * 2000 + '0' + ']' * 2000):
             self.client.runner = lambda *a, **k: SimpleNamespace(returncode=0, stdout=raw)
             self.assertFalse(self.publish()['ok'])
+
+
+class LocalTest(unittest.TestCase):
+    """Actual isolated files/locks; no provider, production brain, or cross-host proof."""
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        self.logical = 'Context/Acme/historical/COO_LESSONS.md'
+        self.role = self.root / self.logical
+        self.role.parent.mkdir(parents=True)
+        self.owner_bytes = b'# Lessons\n- 2026-11-20: Preserve this exact owner wording.\n'
+        self.role.write_bytes(self.owner_bytes)
+        (self.root / 'fleet').mkdir()
+        self.scope = dict(SCOPE, context_id='actual-session:task-a')
+        self.client = self.make()
+
+    def make(self, **changes):
+        return learning.LearningLocal(self.root, {'Acme': self.logical}, 'owner-a', 'brain-a', clock=lambda: NOW, **changes)
+
+    def revisions(self, client=None):
+        result = (client or self.client).read('Acme', self.scope)
+        self.assertTrue(result['ok'], result)
+        return {key: row['revision'] for key, row in result['receipt']['projection_readback'].items()}
+
+    def publish(self, event=None, client=None):
+        client = client or self.client
+        return client.publish(event or lesson(), self.scope, self.revisions(client))
+
+    def test_real_local_publication_replay_readback_and_no_second_fact_store(self):
+        event = lesson()
+        revisions = self.revisions()
+        result = self.client.publish(event, self.scope, revisions)
+        self.assertTrue(result['ok'], result)
+        self.assertTrue(self.client.publish(event, self.scope, revisions)['ok'])
+        bus = self.client.bus_file.read_text()
+        self.assertEqual(bus.count('"event_id":'), 1)
+        self.assertTrue(self.role.read_bytes().startswith(self.owner_bytes))
+        self.assertEqual(self.role.read_text().count('cos-learning:' + event['event_id']), 1)
+        metadata = self.client.metadata.read_text()
+        self.assertNotIn(event['lesson_ref']['quote'], metadata)
+        self.assertNotIn('lesson_ref', metadata)
+        self.assertEqual(result['receipt']['projection_readback']['role_md']['path'], self.logical)
+        self.assertIn('legacy_lesson_provenance_unknown', result['receipt']['gaps'])
+
+    def test_interrupted_between_files_repairs_only_same_immutable_event(self):
+        event = lesson()
+        append = self.client._append
+        def fail_role(path, wire):
+            if path == self.role:
+                raise OSError('injected interruption before role projection')
+            append(path, wire)
+        self.client._append = fail_role
+        result = self.publish(event)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['effect_outcome'], 'unknown')
+        self.assertEqual(self.client.bus_file.read_text().count('"event_id":'), 1)
+        self.assertEqual(self.role.read_bytes(), self.owner_bytes)
+        self.client._append = append
+        changed = copy.deepcopy(event)
+        changed['lesson_ref']['quote'] = 'Different payload cannot repair the old event.'
+        self.assertEqual(self.publish(changed)['status'], 'conflict')
+        recovered = self.client.read('Acme', self.scope, event=event)
+        self.assertTrue(recovered['ok'], recovered)
+        self.assertEqual(self.client.bus_file.read_text().count('"event_id":'), 1)
+
+    def test_completed_projection_removed_or_edited_by_owner_is_not_recreated(self):
+        event = lesson()
+        self.assertTrue(self.publish(event)['ok'])
+        self.role.write_bytes(self.owner_bytes + b'Owner deliberately removed the managed projection.\n')
+        before = self.role.read_bytes()
+        result = self.client.read('Acme', self.scope, event=event)
+        self.assertFalse(result['ok'])
+        self.assertEqual(self.role.read_bytes(), before)
+
+    def test_completed_bus_event_deleted_by_owner_is_not_republished(self):
+        event = lesson()
+        self.assertTrue(self.publish(event)['ok'])
+        self.client.bus_file.write_text('Owner deliberately removed the event.\n')
+        before = self.client.bus_file.read_bytes()
+        self.assertFalse(self.client.read('Acme', self.scope, event=event)['ok'])
+        self.assertEqual(self.client.bus_file.read_bytes(), before)
+
+    def test_pending_projection_replaced_by_owner_stays_unknown(self):
+        event = lesson()
+        append = self.client._append
+        def fail_role(path, wire):
+            if path == self.role:
+                raise OSError('injected interruption')
+            append(path, wire)
+        self.client._append = fail_role
+        self.assertFalse(self.publish(event)['ok'])
+        replacement = self.role.with_name('replacement.md')
+        replacement.write_text('Owner replaced the whole source.\n')
+        replacement.replace(self.role)
+        self.client._append = append
+        self.assertFalse(self.client.read('Acme', self.scope, event=event)['ok'])
+        self.assertEqual(self.role.read_text(), 'Owner replaced the whole source.\n')
+
+    def test_torn_canonical_record_is_unknown_and_never_overwritten(self):
+        self.client.bus_file.write_text('{"brain_scope":"brain-a","event_id":')
+        before = self.client.bus_file.read_bytes()
+        self.assertFalse(self.client.read('Acme', self.scope)['ok'])
+        self.assertEqual(self.client.bus_file.read_bytes(), before)
+
+    def test_external_owner_append_is_preserved(self):
+        append = self.client._append
+        extra = b'\nOwner added another sentence concurrently.\n'
+        def concurrent(path, wire):
+            if path == self.role:
+                with open(path, 'ab') as handle:
+                    handle.write(extra)
+            append(path, wire)
+        self.client._append = concurrent
+        self.assertTrue(self.publish()['ok'])
+        self.assertIn(extra, self.role.read_bytes())
+        self.assertTrue(self.role.read_bytes().startswith(self.owner_bytes))
+
+    def test_same_physical_bus_is_bound_to_one_owner_and_brain(self):
+        self.assertTrue(self.publish()['ok'])
+        for owner, brain in (('other-owner', 'brain-a'), ('owner-a', 'other-brain')):
+            client = learning.LearningLocal(self.root, {'Acme': self.logical}, owner, brain, clock=lambda: NOW)
+            result = client.read('Acme', dict(self.scope, owner_scope=owner, brain_scope=brain))
+            self.assertFalse(result['ok'])
+            self.assertIsNone(result['receipt'])
+        result = self.client.read('Acme', dict(self.scope, host_id='another-physical-host'))
+        self.assertFalse(result['ok'])
+        self.assertIsNone(result['receipt'])
+
+    def test_context_specific_consumption_replays_once_and_is_not_application(self):
+        event = lesson()
+        self.assertTrue(self.publish(event)['ok'])
+        record = read(event, context_id=self.scope['context_id'])
+        self.assertTrue(self.client.consume('Acme', self.scope, record)['ok'])
+        self.assertTrue(self.client.consume('Acme', self.scope, record)['ok'])
+        snapshot = self.client.read('Acme', self.scope)['receipt']
+        self.assertEqual(len(snapshot['consumed']), 1)
+        old = learning.lesson_delta(role_id='Acme', events=snapshot['events'], consumed=snapshot['consumed'], now=NOW, scope=self.scope)
+        new = learning.lesson_delta(role_id='Acme', events=snapshot['events'], consumed=snapshot['consumed'], now=NOW,
+                                    scope=dict(self.scope, context_id='actual-session:task-b'))
+        self.assertFalse(old['reload_ids'])
+        self.assertEqual(new['reload_ids'], [event['event_id']])
+        self.assertIsNone(snapshot['consumed'][0]['application_evidence_id'])
+
+    def test_origin_protection_and_immutable_payload_conflict(self):
+        owner = lesson(origin_kind='owner')
+        self.assertEqual(self.publish(owner)['status'], 'unsupported')
+        trusted = self.make(owner_origin_validator=lambda event: event['lesson_ref']['revision'] == 'rev-a')
+        self.assertTrue(self.publish(owner, trusted)['ok'])
+        correction = lesson('machine-correction', kind='correction', supersedes=owner['event_id'])
+        self.assertEqual(self.publish(correction)['status'], 'conflict')
+        altered = copy.deepcopy(owner)
+        altered['lesson_ref']['quote'] = 'Altered original owner text.'
+        self.assertEqual(self.publish(altered)['status'], 'conflict')
+        self.assertIn(owner['lesson_ref']['quote'], self.role.read_text())
+
+    def test_crosshost_cloud_symlink_hardlink_and_alias_collisions_refused(self):
+        with self.assertRaises(ValueError):
+            self.make(storage_scope='cross-host')
+        cloud = self.root / 'CloudStorage'
+        cloud.mkdir()
+        with self.assertRaises(ValueError):
+            learning.LearningLocal(cloud, {'Acme': 'COO_LESSONS.md'}, 'owner-a', 'brain-a')
+        link = self.root / 'linked.md'
+        link.symlink_to(self.role)
+        with self.assertRaises(ValueError):
+            learning.LearningLocal(self.root, {'Acme': 'linked.md'}, 'owner-a', 'brain-a')
+        with self.assertRaises(ValueError):
+            learning.LearningLocal(self.root, {'Acme': self.logical, 'Other': self.logical}, 'owner-a', 'brain-a')
+        link.unlink()
+        learning.os.link(self.role, link)
+        with self.assertRaises(ValueError):
+            self.make()
+
+    def test_fifo_and_corrupt_metadata_fail_without_blocking_or_replacement(self):
+        self.client.read('Acme', self.scope)
+        self.client.metadata.write_text('{"schema":true}')
+        self.assertFalse(self.client.read('Acme', self.scope)['ok'])
+        self.assertEqual(self.client.metadata.read_text(), '{"schema":true}')
+        self.client.metadata.unlink()
+        self.role.unlink()
+        learning.os.mkfifo(self.role)
+        with self.assertRaises(ValueError):
+            self.make()
+
+    def test_two_actual_publishers_serialize_and_retry_revision_conflict(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def worker(index):
+            client = self.make()
+            event = lesson('parallel-' + str(index))
+            for _ in range(5):
+                result = client.publish(event, self.scope, self.revisions(client))
+                if result['ok']:
+                    return event
+                self.assertEqual(result['gap'], 'learning_revision_conflict')
+            self.fail('bounded concurrent publication did not converge')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            events = list(pool.map(worker, range(2)))
+        snapshot = self.client.read('Acme', self.scope)['receipt']
+        self.assertEqual({row['event_id'] for row in snapshot['events']}, {row['event_id'] for row in events})
+        self.assertEqual(self.client.bus_file.read_text().count('"event_id":'), 2)
+
+    def test_storage_is_provider_neutral_for_four_install_modes(self):
+        for mode, providers in (('claude-only', ('claude',)), ('codex-only', ('codex',)),
+                                ('claude-primary', ('claude', 'codex')), ('codex-primary', ('codex', 'claude'))):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                target = root / self.logical
+                target.parent.mkdir(parents=True)
+                target.write_text('# Canonical lessons\n')
+                with mock.patch.dict(learning.os.environ, {'HOME': str(root / 'no-provider-home')}):
+                    client = learning.LearningLocal(root, {'Acme': self.logical}, 'owner-a', 'brain-a', clock=lambda: NOW)
+                    event = lesson('mode-' + mode)
+                    snapshot = client.read('Acme', self.scope)
+                    self.assertEqual(snapshot['receipt']['events'], [])
+                    revisions = {key: row['revision'] for key, row in snapshot['receipt']['projection_readback'].items()}
+                    self.assertTrue(client.publish(event, self.scope, revisions)['ok'])
+                    for provider in providers:
+                        scope = dict(self.scope, surface_id=provider, context_id=mode + ':' + provider)
+                        record = read(event, surface_id=provider, context_id=scope['context_id'])
+                        self.assertTrue(client.consume('Acme', scope, record)['ok'])
+                self.assertFalse((root / 'no-provider-home').exists())
 
 
 if __name__ == '__main__':
