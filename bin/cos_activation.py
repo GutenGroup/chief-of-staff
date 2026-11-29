@@ -15,6 +15,8 @@ def resolve_role_pauses(roles, pauses, surface=None):
         value=re.sub(r'^\s*cos\s*[·:|]\s*','',value,flags=re.I)
         return ' '.join(re.findall(r'[a-z0-9]+',value.casefold().replace('&',' and ')))
     rows=[row if isinstance(row,dict) else {'title':row[0],'role':row[1]} for row in roles]
+    if not any(r['role']=='Chief_of_Staff' for r in rows):
+        rows.append({'role':'Chief_of_Staff','title':'Chief of Staff'})  # schedule authority, never a create intent
     if not isinstance(pauses,dict):
         return {r['role']:{'reason':'Local pause state unreadable','state_unreadable':True} for r in rows}
     resolved={}
