@@ -569,10 +569,41 @@ def _same(value, expected):
     return isinstance(value, list) and sorted(map(str, value)) == sorted(expected)
 
 
+def parse_probe_response(task_class, response):
+    """Startup assessments require exactly their requested JSON, with no hidden alternatives."""
+    fields = {
+        'chief': {'governing_decision', 'price_change_action', 'tasks'},
+        'judgment': {'governing_decision', 'payment_terms', 'tasks'},
+        'verification': {'defect', 'regression_ids', 'should_ship'},
+        'coo_routine': {'verified_done', 'unverified_done', 'next_action'},
+    }
+    if task_class not in fields:
+        return None
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate JSON field')
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError('nonfinite JSON constant')
+
+    try:
+        data = response if isinstance(response, dict) else json.loads(
+            response, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except (ValueError, TypeError):
+        return None
+    expected = fields[task_class] | {'goals_source', 'goals_quote'}
+    return data if isinstance(data, dict) and set(data) == expected else None
+
+
 def verify_probe(task_class, response, goals=None):
     """Independent grade. Expectations are derived here from the fixtures by rule, never read from the model."""
     goals = _goals(goals)
-    data = parse_response(response)
+    data = parse_probe_response(task_class, response)
     checks = {"json_object": data is not None}
     data = data or {}
     quote = data.get("goals_quote")
