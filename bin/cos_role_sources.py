@@ -18,6 +18,7 @@ FIVE = ('PERSONA', 'PLAYBOOK', 'KNOWLEDGE', 'LESSONS', 'SCORECARD')
 MAX_SOURCES = 64
 MAX_BYTES = 65536
 HISTORICAL = {'GOALS.md': 'goals_primary', 'COO_CHARTER.md': 'charter',
+              'COO_LESSONS.md': 'lesson_log',
               '_COO_STATE.md': 'state', 'COO_STATE.md': 'state', 'STATE.md': 'state',
               'DECISIONS.md': 'decisions', '_Decisions.md': 'decisions'}
 

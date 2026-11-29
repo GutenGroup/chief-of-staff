@@ -39,6 +39,12 @@ class SourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_role_sources('/work', 'Wellbeing', ['Context/A/GOALS.md', 'Context/B/GOALS.md'])
 
+    def test_historical_raw_lesson_projection_is_reused_not_shadowed(self):
+        paths = resolve_role_sources('/work', 'Acme_Growth', [
+            'Context/Historical/growth/COO_LESSONS.md', 'Context/Historical/coo/LESSONS_Growth.md'])
+        self.assertEqual(paths['lesson_log'], '/work/Context/Historical/growth/COO_LESSONS.md')
+        self.assertEqual(paths['lessons'], '/work/Context/Historical/coo/LESSONS_Growth.md')
+
     def test_optional_missing_decisions_is_not_required_source_failure(self):
         with tempfile.TemporaryDirectory() as root:
             goals = Path(root) / 'GOALS.md'; goals.write_text('Real current objective.\n')
