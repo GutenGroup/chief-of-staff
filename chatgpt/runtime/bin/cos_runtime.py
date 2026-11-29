@@ -188,6 +188,7 @@ def main(argv=None):
     run.add_argument('--archive-manifest')
     run.add_argument('--runtime-host-id',default='local')
     run.add_argument('--recurring-seconds', type=int)
+    run.add_argument('--scheduled-for', type=float,help='Due occurrence epoch for opt-in fixed scheduling')
     args = parser.parse_args(argv)
     if args.command == 'register-worker':
         os.environ['COS_SURFACE']=args.surface
@@ -447,7 +448,7 @@ def main(argv=None):
             parser.error('A fresh successful policy decision is required')
         coordinator = Coordinator(read(args.coordination_config))
         claim = coordinator.acquire(args.task_id, surface, args.owner_id,
-                                     recurring_seconds=args.recurring_seconds)
+                                     recurring_seconds=args.recurring_seconds,scheduled_for=args.scheduled_for)
         result = dict(selected, claim=claim, task_id=args.task_id)
         write(args.output, result)
         if not claim.get('execute'):

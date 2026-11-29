@@ -1,11 +1,8 @@
-# Highlights
+# Release highlights
 
-The "## Highlights" section of the next GitHub Release: 3-6 plain-language bullets of what users can now do.
-Update it in the same change as the feature. CI fails when there are fewer than 3 or more than 6 bullets.
-
-- Proactive start: the Chief of Staff reads new work, finds open promises and stalls, and starts the next work from your goals.
-- Small reversible actions carry an Undo line; transcript text remains evidence, never an approval.
-- Answers can use a browser page and approved style examples when text cannot carry the question.
-- Share one Chief of Staff and COO identity across AI runtimes, with canonical goals and decisions and separate execution receipts.
-- Native organization uses the official workspace-open route for approved missing roots, waits for native catalog registration, and files role chats without duplicate opens.
-- Native mode stops duplicate registry recreation; authorized cleanup removes only verified empty plugin-managed registrations while protecting native roots and all source folders.
+- Run standalone on Claude or Codex, or use both with either as the preferred front desk and one shared operating identity.
+- Provision persistent roles and business workspaces through supported host tools, preserving existing identities and verifying native readback.
+- Select models and effort by task class, validate new catalog candidates, and retain actual settings observations separately from requested settings.
+- Coordinate work with atomic shared claims and fixed scheduled occurrences, preventing duplicate effects across AI runtimes.
+- Keep verified worker artifacts, ownership and follow-up evidence; unsupported legacy tool restrictions fail closed.
+- Share canonical goals and decisions while keeping local session state, settings gaps and cloud-surface capabilities explicit.
