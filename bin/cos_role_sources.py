@@ -4,6 +4,7 @@ Explicit historical paths outrank defaults. Reading a source proves access only;
 knowledge answers, practical application and source authority need separate checks.
 """
 import hashlib
+import codecs
 import json
 import os
 import re
@@ -16,6 +17,9 @@ from cos_learning import _bounded_command
 FIVE = ('PERSONA', 'PLAYBOOK', 'KNOWLEDGE', 'LESSONS', 'SCORECARD')
 MAX_SOURCES = 64
 MAX_BYTES = 65536
+HISTORICAL = {'GOALS.md': 'goals_primary', 'COO_CHARTER.md': 'charter',
+              '_COO_STATE.md': 'state', 'COO_STATE.md': 'state', 'STATE.md': 'state',
+              'DECISIONS.md': 'decisions', '_Decisions.md': 'decisions'}
 
 
 def resolve_role_sources(root, role_id, configured=None):
@@ -44,7 +48,8 @@ Other list entries remain separately visible instead of replacing canonical fact
                 raise ValueError('source paths must be text')
             match = re.fullmatch(r'(PERSONA|PLAYBOOK|KNOWLEDGE|LESSONS|SCORECARD)(?:_Growth)?\.md',
                                  Path(value).name)
-            key = match.group(1).lower() if match else 'configured_source_' + str(index)
+            key = (match.group(1).lower() if match else
+                   HISTORICAL.get(Path(value).name, 'configured_source_' + str(index)))
             if key in named:
                 raise ValueError('ambiguous historical training binding')
             named[key] = value
@@ -63,11 +68,13 @@ Other list entries remain separately visible instead of replacing canonical fact
     return {key: str(value) for key, value in paths.items()}
 
 
-def collect_sources(paths, *, timeout=5, runner=None):
+def collect_sources(paths, *, timeout=5, required=None, runner=None):
     """Read fixed paths under one child deadline. No parent filesystem discovery.
 
 All child errors/timeouts remain unavailable; access never implies training or
 verified source authority. No source is written or recursively enumerated.
+    complete means every source was fully read; required_complete covers only the
+    explicit obligations. Optional absence/partial excerpts remain visible gaps.
 """
     if not isinstance(paths, dict) or not paths or len(paths) > MAX_SOURCES:
         raise ValueError('bounded source object required')
@@ -76,6 +83,9 @@ verified source authority. No source is written or recursively enumerated.
         raise ValueError('invalid source bindings')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
         raise ValueError('bounded deadline required')
+    required = set(paths) if required is None else set(required)
+    if not required <= set(paths):
+        raise ValueError('required sources must have explicit bindings')
     request = json.dumps(paths)
     try:
         result = (runner or _bounded_command)([sys.executable, __file__, '--collect'],
@@ -84,35 +94,63 @@ verified source authority. No source is written or recursively enumerated.
         if result.returncode or not isinstance(data, dict) or set(data) != set(paths):
             raise ValueError('invalid source snapshot result')
         return {'complete': all(row.get('read_state') == 'read' for row in data.values()),
+                'required_complete': all(data[key].get('read_state') == 'read' for key in required),
+                'required_sources': sorted(required),
                 'snapshots': data, 'gaps': [key + ':' + row['read_state'] for key, row in data.items()
-                                          if row.get('read_state') != 'read']}
+                                          if row.get('read_state') != 'read'],
+                'required_gaps': [key + ':' + data[key]['read_state'] for key in sorted(required)
+                                  if data[key].get('read_state') != 'read']}
     except Exception:
-        return {'complete': False, 'snapshots': {}, 'gaps': ['source_read_unavailable_or_deadline']}
+        return {'complete': False, 'required_complete': False, 'required_sources': sorted(required),
+                'snapshots': {}, 'gaps': ['source_read_unavailable_or_deadline'],
+                'required_gaps': ['source_read_unavailable_or_deadline']}
 
 
 def _collect(paths):
     result = {}
     for purpose, path in paths.items():
-        row = {'source_id': path, 'read_state': 'unavailable', 'revision': None, 'body': None}
+        row = {'source_id': path, 'read_state': 'unavailable', 'revision': None, 'body': None,
+               'excerpts': [], 'source_size': None}
         try:
             with open(path, 'rb') as stream:
                 before = os.fstat(stream.fileno())
                 if not stat.S_ISREG(before.st_mode):
                     raise ValueError('not a regular source')
                 raw = stream.read(MAX_BYTES + 1)
+                excerpts = []
+                if len(raw) > MAX_BYTES:
+                    half = MAX_BYTES // 2
+                    excerpts.append((0, raw[:half]))
+                    start = max(half, before.st_size - half)
+                    stream.seek(start)
+                    excerpts.append((start, stream.read(half)))
                 after = os.fstat(stream.fileno())
-            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+            named = os.stat(path)
+            identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+            if identity(before) != identity(after) or identity(after) != identity(named):
                 row['read_state'] = 'changed'
             elif len(raw) > MAX_BYTES:
-                row['read_state'] = 'partial'
+                row.update(read_state='partial', source_size=after.st_size,
+                           excerpts=[_excerpt(start, chunk) for start, chunk in excerpts])
             else:
-                row.update(read_state='read', revision=hashlib.sha256(raw).hexdigest(), body=raw.decode('utf-8'))
+                row.update(read_state='read', revision=hashlib.sha256(raw).hexdigest(), body=raw.decode('utf-8'),
+                           source_size=len(raw))
         except FileNotFoundError:
             row['read_state'] = 'missing'
         except (OSError, ValueError, UnicodeError):
             pass
         result[purpose] = row
     return result
+
+
+def _excerpt(start, chunk):
+    # Trim only split UTF-8 boundary characters; never manufacture quote bytes.
+    while chunk and chunk[0] & 0xc0 == 0x80:
+        chunk, start = chunk[1:], start + 1
+    body = codecs.getincrementaldecoder('utf-8')('strict').decode(chunk, final=False)
+    exact = body.encode('utf-8')
+    return {'byte_start': start, 'byte_end': start + len(exact),
+            'digest': hashlib.sha256(exact).hexdigest(), 'body': body}
 
 
 if __name__ == '__main__':

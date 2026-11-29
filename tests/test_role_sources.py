@@ -5,9 +5,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
 from cos_role_sources import collect_sources, resolve_role_sources
+import cos_role_sources
 
 
 class SourceTests(unittest.TestCase):
@@ -29,6 +31,24 @@ class SourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_role_sources('/work', '../Acme')
 
+    def test_unique_historical_goals_and_state_override_unfinished_default(self):
+        paths = resolve_role_sources('/work', 'Wellbeing', [
+            'Context/Personal/Wellbeing/GOALS.md', 'Context/Personal/Wellbeing/_COO_STATE.md'])
+        self.assertEqual(paths['goals_primary'], '/work/Context/Personal/Wellbeing/GOALS.md')
+        self.assertEqual(paths['state'], '/work/Context/Personal/Wellbeing/_COO_STATE.md')
+        with self.assertRaises(ValueError):
+            resolve_role_sources('/work', 'Wellbeing', ['Context/A/GOALS.md', 'Context/B/GOALS.md'])
+
+    def test_optional_missing_decisions_is_not_required_source_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            goals = Path(root) / 'GOALS.md'; goals.write_text('Real current objective.\n')
+            out = collect_sources({'goals_primary': str(goals), 'decisions': root + '/DECISIONS.md'},
+                                  required=['goals_primary'])
+            self.assertTrue(out['required_complete'])
+            self.assertFalse(out['complete'])  # optional absence is still not a full-source read
+            self.assertEqual(out['required_gaps'], [])
+            self.assertIn('decisions:missing', out['gaps'])
+
     def test_exact_access_digest_and_missing_partial_are_separate(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'lesson.md'
@@ -43,7 +63,43 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(out['snapshots']['missing']['read_state'], 'missing')
             self.assertEqual(out['snapshots']['large']['read_state'], 'partial')
             self.assertIsNone(out['snapshots']['large']['body'])
+            self.assertEqual(len(out['snapshots']['large']['excerpts']), 2)
             self.assertEqual(path.read_bytes(), content)
+
+    def test_large_state_excerpts_retain_exact_unicode_byte_provenance(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'state.md'
+            raw = ('a' + '\U0001f642' * 20000 + '\nLatest checked result.').encode()
+            path.write_bytes(raw)
+            row = collect_sources({'state': str(path)})['snapshots']['state']
+            self.assertEqual(row['read_state'], 'partial')
+            self.assertIsNone(row['revision'])
+            for excerpt in row['excerpts']:
+                exact = raw[excerpt['byte_start']:excerpt['byte_end']]
+                self.assertEqual(exact.decode(), excerpt['body'])
+                self.assertEqual(hashlib.sha256(exact).hexdigest(), excerpt['digest'])
+            self.assertIn('Latest checked result.', row['excerpts'][-1]['body'])
+
+    def test_atomic_named_path_replacement_does_not_certify_old_rule(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'lesson.md'; path.write_text('Old owner rule.')
+            real_open = open
+
+            class ReplacedRead:
+                def __enter__(self):
+                    self.stream = real_open(path, 'rb'); return self
+                def __exit__(self, *_): self.stream.close()
+                def fileno(self): return self.stream.fileno()
+                def read(self, size):
+                    body = self.stream.read(size)
+                    replacement = Path(root) / 'replacement'; replacement.write_text('New owner rule.')
+                    os.replace(replacement, path)
+                    return body
+            with mock.patch('builtins.open', return_value=ReplacedRead()):
+                row = cos_role_sources._collect({'lessons': str(path)})['lessons']
+            self.assertEqual(row['read_state'], 'changed')
+            self.assertIsNone(row['body'])
+            self.assertEqual(path.read_text(), 'New owner rule.')
 
     @unittest.skipUnless(os.name == 'posix', 'FIFO child deadline requires POSIX')
     def test_blocked_open_has_total_deadline_and_no_false_access(self):
