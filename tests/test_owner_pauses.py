@@ -29,6 +29,10 @@ class PausePlanTests(unittest.TestCase):
                 driven=activation.drive(roles,fixture,pauses=invalid)
                 self.assertFalse(driven['activated'])
                 self.assertFalse(fixture.calls)
+        for partial_roles in ([],[dict(roles[0],role='Acme',title='Acme COO',task_class='coo_routine')]):
+            fixture=SyntheticHost('claude')
+            result=activation.plan(partial_roles,fixture.inventory(),{}, {},pauses=[])
+            self.assertFalse(result['actions'])
 
     def test_driver_continues_unpaused_roles_without_selecting_paused_chief(self):
         from test_activation import SyntheticHost
