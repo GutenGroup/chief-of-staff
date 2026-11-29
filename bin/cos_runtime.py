@@ -200,7 +200,9 @@ def reconcile_execution(config, state_dir, surface, role, evidence, now=None, re
             return dict(completed['reconciliation'],status='already-reconciled')
         coordinator = Coordinator(config)
         outcome = 'complete' if evidence['resolution'] == 'complete' else 'failed'
-        journal_path=str(path)+'.task-release'
+        import hashlib
+        receipt_key=hashlib.sha256(claim['receipt_id'].encode()).hexdigest()
+        journal_path=str(path)+'.task-release-'+receipt_key
         journal=read(journal_path) if Path(journal_path).exists() else None
         if journal and (journal.get('receipt_id')!=claim['receipt_id'] or journal.get('outcome')!=outcome):
             raise ValueError('Existing reconciliation release belongs to another resolution')
@@ -218,6 +220,9 @@ def reconcile_execution(config, state_dir, surface, role, evidence, now=None, re
         if path.read_bytes() != original:
             return dict(result, reason='uncertainty_record_changed')
         result.update(status='reconciled',retry_authorized=evidence['resolution']=='no_effects')
+        archive=str(path)+'.reconciled-'+receipt_key
+        if not Path(archive).exists():
+            write(archive,dict(record,reconciliation=result))
         write(str(path) + '.reconciled', dict(record, reconciliation=result))
         if execution_kind in ('role','worker'):path.unlink()
         return result
