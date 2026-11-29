@@ -39,6 +39,7 @@ you
 - **Short answers.** A role answers only what you asked. With `owner_reply: html` the answer is a one-screen page in
   your browser with a box for each decision and a copy button
   ([Reference](docs/REFERENCE.md#replies-to-the-owner)).
+- **Your style.** Point `owner_style_examples` at messages you approved and the roles answer you the same way.
 - **Delegate first.** When you ask for something, the Chief of Staff routes it to the right COO or worker. It does no
   work itself.
 - **Cheap workers.** Each job goes to the cheapest model that can do it: Haiku for search, Sonnet for code, Opus only
