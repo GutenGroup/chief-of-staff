@@ -1,0 +1,334 @@
+"""cos_coordination.py - per-task claim coordination for Chief of Staff surfaces (Claude, Codex).
+
+Coordinator(config).status/acquire/renew/release/assign. Standard library only.
+
+Flat config keys: primary_surface, enabled_surfaces, coordination_dir (default
+~/.config/chief-of-staff/coordination), coordination_backend (local|command),
+coordination_scope (local|cross-host), coordination_command (argv list),
+coordination_timeout_seconds (default 30).
+
+local backend: same host only. One JSON state file per task (name = sha256 of the task id), guarded by
+fcntl.flock, replaced atomically on the same filesystem. Never used for cross-host or synced folders.
+command backend: the configured argv owns atomicity; it gets one JSON request on stdin and must answer
+one JSON object with atomic:true and matching identities. Anything else is a denial.
+
+Rules: any enabled surface may acquire an unassigned task (primary_surface is front-desk routing, never a
+claim rank). An assigned task admits only its assigned surface+owner. An expired lease is never taken over:
+the old process may still run, so it reads "expired_unreconciled" until the holder releases it or a
+fencing-aware command backend proves the barrier. Every denial carries execute:false.
+"""
+import hashlib
+import json
+import os
+import subprocess
+import time
+import uuid
+
+try:
+    import fcntl
+except ImportError:  # not POSIX: the local backend then refuses to run
+    fcntl = None
+
+SUPPORTED = ("claude", "codex")  # botreeve is a future extension seam, INACTIVE
+DEFAULT_DIR = "~/.config/chief-of-staff/coordination"
+SYNCED_MARKERS = ("dropbox", "cloudstorage", "google drive", "onedrive", "icloud")
+
+
+def _task_key(task_id):
+    return hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:40]
+
+
+class Coordinator:
+    def __init__(self, config, clock=time.time):
+        c = dict(config or {})
+        self.clock = clock
+        self.primary = c.get("primary_surface")
+        enabled = c.get("enabled_surfaces")
+        if isinstance(enabled, str):
+            enabled = [s.strip() for s in enabled.split(",") if s.strip()]
+        self.enabled = list(enabled or [])
+        self.dir = os.path.expanduser(c.get("coordination_dir") or DEFAULT_DIR)
+        self.backend = c.get("coordination_backend") or "local"
+        self.scope = c.get("coordination_scope") or ("local" if self.backend == "local" else "cross-host")
+        self.command = c.get("coordination_command")
+        try:
+            self.timeout = float(c.get("coordination_timeout_seconds") or 30)
+        except (TypeError, ValueError):
+            self.timeout = 30.0
+        self.errors = self._validate()
+
+    # -- config -------------------------------------------------------------
+    def _validate(self):
+        errs = []
+        if not self.enabled:
+            errs.append("enabled_surfaces is empty")
+        for s in self.enabled:
+            if s not in SUPPORTED:
+                errs.append("surface %r is not an active provider (supported: %s)" % (s, ", ".join(SUPPORTED)))
+        if self.primary not in self.enabled:
+            errs.append("primary_surface %r is not an enabled surface" % (self.primary,))
+        if self.backend not in ("local", "command"):
+            errs.append("coordination_backend %r unsupported" % (self.backend,))
+        if self.scope not in ("local", "cross-host"):
+            errs.append("coordination_scope %r unsupported" % (self.scope,))
+        if self.backend == "local":
+            if self.scope != "local":
+                errs.append("unsupported: the local backend cannot coordinate across hosts (needs a command driver)")
+            if fcntl is None:
+                errs.append("unsupported: local backend needs fcntl")
+            if any(m in os.path.abspath(self.dir).lower() for m in SYNCED_MARKERS):
+                errs.append("unsupported: coordination_dir is a synced folder; local claims are same-host only")
+        elif self.backend == "command":
+            if not (isinstance(self.command, list) and self.command and all(isinstance(a, str) and a for a in self.command)):
+                errs.append("coordination_command must be a non-empty argv list")
+        return errs
+
+    def status(self):
+        return {
+            "ok": not self.errors,
+            "errors": list(self.errors),
+            "backend": self.backend,
+            "scope": self.scope,
+            "primary_surface": self.primary,
+            "enabled_surfaces": list(self.enabled),
+            "supported_surfaces": list(SUPPORTED),
+            "cross_host": self.backend == "command" and self.scope == "cross-host" and not self.errors,
+            "fencing_aware_expiry": False if self.backend == "local" else None,
+        }
+
+    # -- shared helpers -----------------------------------------------------
+    def _deny(self, task_id, surface, owner_id, status, reason, **extra):
+        r = {"task_id": task_id, "surface": surface, "owner_id": owner_id, "receipt_id": None,
+             "fencing_token": None, "expires_at": None, "accepted": False, "execute": False,
+             "owner": extra.pop("owner", None), "status": status, "reason": reason}
+        r.update(extra)
+        return r
+
+    def _precheck(self, task_id, surface, owner_id, **ids):
+        if self.errors:
+            return self._deny(task_id, surface, owner_id, "config_invalid", "; ".join(self.errors))
+        for name, v in (("task_id", task_id), ("surface", surface), ("owner_id", owner_id)):
+            if not isinstance(v, str) or not v or "\x00" in v or len(v) > 512:
+                return self._deny(task_id, surface, owner_id, "invalid_argument", "%s must be a non-empty string" % name)
+        if surface not in self.enabled:
+            return self._deny(task_id, surface, owner_id, "surface_not_enabled", "surface %r is not enabled" % surface)
+        return None
+
+    @staticmethod
+    def _positive(v, name, optional=False):
+        if v is None and optional:
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise ValueError("%s must be a positive number" % name)
+        return v
+
+    # -- public API ---------------------------------------------------------
+    def acquire(self, task_id, surface, owner_id, lease_seconds=900, recurring_seconds=None):
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:
+            return bad
+        try:
+            lease = self._positive(lease_seconds, "lease_seconds")
+            rec = self._positive(recurring_seconds, "recurring_seconds", optional=True)
+        except ValueError as e:
+            return self._deny(task_id, surface, owner_id, "invalid_argument", str(e))
+        if self.backend == "command":
+            return self._cmd("acquire", task_id, surface, owner_id, lease_seconds=lease, recurring_seconds=rec)
+        return self._local(task_id, surface, owner_id, lambda st, now: self._acquire(st, now, task_id, surface, owner_id, lease, rec))
+
+    def renew(self, task_id, surface, owner_id, receipt_id, lease_seconds=900):
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:
+            return bad
+        try:
+            lease = self._positive(lease_seconds, "lease_seconds")
+        except ValueError as e:
+            return self._deny(task_id, surface, owner_id, "invalid_argument", str(e))
+        if not receipt_id or not isinstance(receipt_id, str):
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "receipt_id required")
+        if self.backend == "command":
+            return self._cmd("renew", task_id, surface, owner_id, receipt_id=receipt_id, lease_seconds=lease)
+        return self._local(task_id, surface, owner_id, lambda st, now: self._renew(st, now, task_id, surface, owner_id, receipt_id, lease))
+
+    def release(self, task_id, surface, owner_id, receipt_id, outcome="complete"):
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:
+            return bad
+        if not receipt_id or not isinstance(receipt_id, str):
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "receipt_id required")
+        if not isinstance(outcome, str) or not outcome:
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "outcome required")
+        if self.backend == "command":
+            return self._cmd("release", task_id, surface, owner_id, receipt_id=receipt_id, outcome=outcome)
+        return self._local(task_id, surface, owner_id, lambda st, now: self._release(st, now, task_id, surface, owner_id, receipt_id, outcome))
+
+    def assign(self, task_id, by_surface, to_surface, owner_id, reason):
+        bad = self._precheck(task_id, by_surface, owner_id)
+        if bad:
+            return bad
+        if to_surface not in self.enabled:
+            return self._deny(task_id, to_surface, owner_id, "surface_not_enabled", "surface %r is not enabled" % (to_surface,))
+        if self.backend == "command":
+            return self._cmd("assign", task_id, to_surface, owner_id, by_surface=by_surface, reason=reason)
+        return self._local(task_id, to_surface, owner_id, lambda st, now: self._assign(st, now, task_id, by_surface, to_surface, owner_id, reason))
+
+    # -- local backend ------------------------------------------------------
+    def _local(self, task_id, surface, owner_id, fn):
+        try:
+            tdir = os.path.join(self.dir, "tasks")
+            os.makedirs(tdir, mode=0o700, exist_ok=True)
+            key = _task_key(task_id)
+            path = os.path.join(tdir, key + ".json")
+            with open(os.path.join(tdir, key + ".lock"), "a+") as lk:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                try:
+                    st = {}
+                    if os.path.exists(path):
+                        with open(path) as f:
+                            st = json.load(f)
+                    st.setdefault("task_id", task_id)
+                    st.setdefault("counter", 0)
+                    result, changed = fn(st, self.clock())
+                    if changed:
+                        tmp = "%s.%s.tmp" % (path, uuid.uuid4().hex)
+                        with open(tmp, "w") as f:
+                            json.dump(st, f)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.replace(tmp, path)
+                    return result
+                finally:
+                    fcntl.flock(lk, fcntl.LOCK_UN)
+        except (OSError, ValueError) as e:  # unreadable or corrupt state: fail closed
+            return self._deny(task_id, surface, owner_id, "state_error", "%s: %s" % (type(e).__name__, e))
+
+    def _receipt(self, st, claim, execute, status, now):
+        return {"task_id": st["task_id"], "surface": claim["surface"], "owner_id": claim["owner_id"],
+                "receipt_id": claim["receipt_id"], "fencing_token": claim["fencing_token"],
+                "expires_at": claim["expires_at"], "accepted": True, "execute": execute,
+                "owner": claim["owner_id"], "status": status, "reason": None,
+                "next_due_at": st.get("next_due_at")}
+
+    def _acquire(self, st, now, task_id, surface, owner_id, lease, rec):
+        asg = st.get("assignment")
+        if asg and (asg["surface"], asg["owner_id"]) != (surface, owner_id):
+            return self._deny(task_id, surface, owner_id, "assigned_elsewhere",
+                              "task is assigned to %s/%s" % (asg["surface"], asg["owner_id"]), owner=asg["owner_id"]), False
+        claim = st.get("claim")
+        if claim:
+            if (claim["surface"], claim["owner_id"]) == (surface, owner_id):
+                status = "expired_unreconciled" if claim["expires_at"] <= now else "idempotent"
+                if status == "idempotent":
+                    return self._receipt(st, claim, False, status, now), False
+                return self._deny(task_id, surface, owner_id, status, "lease expired; the holder must release or renew-after-reconcile",
+                                  owner=claim["owner_id"]), False
+            status = "expired_unreconciled" if claim["expires_at"] <= now else "claimed"
+            return self._deny(task_id, surface, owner_id, status, "task is held by another owner", owner=claim["owner_id"]), False
+        if st.get("completed"):
+            return self._deny(task_id, surface, owner_id, "completed", "one-shot task already completed"), False
+        due = st.get("next_due_at")
+        if due is not None and due > now:
+            return self._deny(task_id, surface, owner_id, "not_due", "recurring task not due until %s" % due,
+                              next_due_at=due), False
+        st["counter"] += 1
+        claim = {"surface": surface, "owner_id": owner_id, "receipt_id": uuid.uuid4().hex,
+                 "fencing_token": st["counter"], "acquired_at": now, "expires_at": now + lease, "recurring_seconds": rec}
+        st["claim"] = claim
+        return self._receipt(st, claim, True, "acquired", now), True
+
+    def _holder(self, st, now, task_id, surface, owner_id, receipt_id, allow_expired):
+        claim = st.get("claim")
+        if not claim:
+            return None, self._deny(task_id, surface, owner_id, "no_claim", "no active claim")
+        if (claim["surface"], claim["owner_id"], claim["receipt_id"]) != (surface, owner_id, receipt_id):
+            return None, self._deny(task_id, surface, owner_id, "identity_mismatch", "task/surface/owner/receipt do not match the claim",
+                                    owner=claim["owner_id"])
+        if claim["expires_at"] <= now and not allow_expired:
+            return None, self._deny(task_id, surface, owner_id, "expired_unreconciled", "lease expired; release instead of renew",
+                                    owner=claim["owner_id"])
+        return claim, None
+
+    def _renew(self, st, now, task_id, surface, owner_id, receipt_id, lease):
+        claim, err = self._holder(st, now, task_id, surface, owner_id, receipt_id, False)
+        if err:
+            return err, False
+        claim["expires_at"] = now + lease
+        return self._receipt(st, claim, False, "renewed", now), True
+
+    def _release(self, st, now, task_id, surface, owner_id, receipt_id, outcome):
+        claim, err = self._holder(st, now, task_id, surface, owner_id, receipt_id, True)
+        if err:
+            return err, False
+        if outcome == "complete":
+            if claim.get("recurring_seconds"):
+                st["next_due_at"] = now + claim["recurring_seconds"]
+            else:
+                st["completed"] = True
+        st["claim"] = None
+        st["last_outcome"] = outcome
+        r = self._receipt(st, claim, False, "released", now)
+        r["outcome"] = outcome
+        return r, True
+
+    def _assign(self, st, now, task_id, by_surface, to_surface, owner_id, reason):
+        claim = st.get("claim")
+        if claim and (claim["surface"], claim["owner_id"]) != (to_surface, owner_id):
+            return self._deny(task_id, to_surface, owner_id, "claimed", "task is held by another owner; assignment cannot steal it",
+                              owner=claim["owner_id"]), False
+        st["assignment"] = {"surface": to_surface, "owner_id": owner_id, "by_surface": by_surface,
+                            "reason": reason, "at": now}
+        return {"task_id": task_id, "surface": to_surface, "owner_id": owner_id, "receipt_id": None,
+                "fencing_token": None, "expires_at": None, "accepted": True, "execute": False,
+                "owner": owner_id, "status": "assigned", "reason": reason}, True
+
+    # -- command backend ----------------------------------------------------
+    def _cmd(self, op, task_id, surface, owner_id, **extra):
+        req = dict(extra, op=op, task_id=task_id, surface=surface, owner_id=owner_id)
+        try:
+            p = subprocess.run(self.command, input=json.dumps(req), capture_output=True, text=True,
+                               timeout=self.timeout, shell=False)
+        except subprocess.TimeoutExpired:
+            return self._deny(task_id, surface, owner_id, "backend_timeout", "coordination command timed out")
+        except OSError as e:
+            return self._deny(task_id, surface, owner_id, "backend_error", "cannot run coordination command: %s" % type(e).__name__)
+        if p.returncode != 0:
+            return self._deny(task_id, surface, owner_id, "backend_error", "coordination command exited %d" % p.returncode)
+        try:
+            resp = json.loads(p.stdout)
+        except ValueError:
+            return self._deny(task_id, surface, owner_id, "backend_invalid", "coordination command did not return JSON")
+        why = self._bad_response(op, req, resp)
+        if why:
+            return self._deny(task_id, surface, owner_id, "backend_invalid", why)
+        accepted = resp.get("accepted") is True
+        out = {"task_id": task_id, "surface": surface, "owner_id": owner_id,
+               "receipt_id": resp.get("receipt_id") or None, "fencing_token": resp.get("fencing_token"),
+               "expires_at": resp.get("expires_at"), "accepted": accepted,
+               "execute": bool(accepted and op == "acquire" and resp.get("execute") is True),
+               "owner": resp.get("owner"), "status": str(resp.get("status") or ("accepted" if accepted else "denied")),
+               "reason": resp.get("reason") if isinstance(resp.get("reason"), str) else None}
+        if "next_due_at" in resp:
+            out["next_due_at"] = resp["next_due_at"]
+        return out
+
+    @staticmethod
+    def _bad_response(op, req, resp):
+        if not isinstance(resp, dict):
+            return "response is not a JSON object"
+        if resp.get("atomic") is not True:
+            return "backend did not assert atomic:true"
+        for k in ("task_id", "surface", "owner_id"):
+            if resp.get(k) != req[k]:
+                return "response %s does not match the request" % k
+        if resp.get("accepted") is True:
+            if op in ("acquire", "renew", "release"):
+                rid = resp.get("receipt_id")
+                if not isinstance(rid, str) or not rid:
+                    return "accepted response lacks receipt_id"
+                if op != "acquire" and rid != req.get("receipt_id"):
+                    return "response receipt_id does not match the request"
+            if op in ("acquire", "renew"):
+                ft = resp.get("fencing_token")
+                if ft is None or ft == "" or isinstance(ft, bool):
+                    return "accepted response lacks fencing_token"
+        return None
