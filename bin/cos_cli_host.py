@@ -151,6 +151,17 @@ def _which(exe, environ):
     return shutil.which(exe, path=os.pathsep.join([environ.get("PATH", "")] + extra))
 
 
+def owner_pauses(ctx,surface):
+    return cos_activation.load_role_pauses(ctx.state_base(surface),ctx.role_rows,surface)
+
+
+def owner_pause_gap(ctx,surface,role):
+    record=owner_pauses(ctx,surface).get(role)
+    if record is None:return None
+    return gap('pause_state_unreadable' if record.get('state_unreadable') else 'owner_paused',
+               role=role,surface=surface,pause=record)
+
+
 def provider_exe(ctx, surface):
     if surface == "codex":
         configured = ctx.cfg.get("codex_binary")
@@ -646,6 +657,9 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
     result = {"task_id": task_id, "surface": surface, "status": "not_executed", "identity": None, "answer": "",
               "requested": {"model": decision.get("model"), "effort": decision.get("effort")}}
     if role:
+        pause=owner_pause_gap(ctx,surface,role)
+        if pause:return dict(result,pending=pause)
+    if role:
         pending = runtime_core.pending_role_uncertainty(ctx.state_base(surface),surface,role)
         if pending:
             return dict(result,pending=gap('role_outcome_requires_reconciliation',executions=pending))
@@ -689,6 +703,7 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
         return dict(result, pending=gap("claim_not_acquired", status=claim.get("status")))
 
     def renew():
+        if role and owner_pause_gap(ctx,surface,role):return False
         receipt = ctx.coordinator.renew(task_id if owned else claim["task_id"], surface, surface_owner, claim["receipt_id"])
         valid=receipt.get("accepted") is True and receipt.get("receipt_id") == claim["receipt_id"]
         if role_claim:
@@ -923,10 +938,11 @@ def ensure_validated_class(ctx,surface,task_class,task_id):
             'catalog_path':str(catalog_paths(ctx,surface)[0]),'reconciliation_path':str(catalog_paths(ctx,surface)[1])}
 
 
-def validate_all(ctx, surface, catalog, active, goals):
+def validate_all(ctx, surface, catalog, active, goals,classes=None):
     """One attempt per unselected class, then reconcile and select fresh. No approval is ever synthesized."""
     policy, report, pending = ctx.policy(), {}, []
-    for task_class in CLASSES:
+    classes=CLASSES if classes is None else classes
+    for task_class in classes:
         chosen = select(ctx, surface, task_class, "chief-of-staff:select:" + task_class, catalog, active)
         if chosen["decision"].get("status") == "selected":
             continue
@@ -941,7 +957,7 @@ def validate_all(ctx, surface, catalog, active, goals):
             catalog, active = reconcile_and_write(ctx, surface, catalog, policy)[0:2]
             if receipt.get('test_passed') is True and select(ctx,surface,task_class,'chief-of-staff:select:'+task_class,catalog,active)['decision'].get('status')!='selected':
                 adopt_validated_fallback(ctx,surface,task_class,receipt)
-    selections = {c: select(ctx, surface, c, "chief-of-staff:select:" + c, catalog, active) for c in CLASSES}
+    selections = {c: select(ctx, surface, c, "chief-of-staff:select:" + c, catalog, active) for c in classes}
     for task_class, chosen in selections.items():
         if chosen["decision"].get("status") != "selected":
             pending.append(gap("class_not_validated", task_class=task_class, decision=chosen["decision"].get("gap")))
@@ -1031,6 +1047,9 @@ def role_prompt(ctx, surface, role, mandate):
     state_target=sources['folder']/('_COO_STATE.'+surface+'.md')
     report_target=ctx.fleet/'coo-reports'/(role['role']+('.Codex.md' if surface=='codex' else '.Claude.md'))
     mandate += '\nDestinations for authorized execution updates: '+str(state_target)+' and report '+str(report_target)+'. Preserve owner-written goals and other surfaces\' files.'
+    local_pauses={s:owner_pauses(ctx,s) for s in ctx.surfaces if owner_pauses(ctx,s)}
+    if local_pauses:
+        mandate+='\nLocal owner-paused standing roles by surface: '+json.dumps(local_pauses)+'. Do not message, wake, resume or replace those paused roles. Other permitted tasks remain separate.'
     scope='This invocation is limited to the configured operating data at '+str(ctx.root)+' and fleet '+str(ctx.fleet)+'. Perform the requested pass for these paths.\n'
     return (scope+"%s\n\n---\nYou are the %s session on the %s CLI host (a CLI session with a filesystem workspace; not a native "
             "desktop project). Surface state: %s. Fleet reports: %s.\nCanonical sources:\n%s\n\n%s\n" % (
@@ -1073,11 +1092,16 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
     if native_registry(ctx, surface):
         return {"status": "use_native_host"}, [gap("use_native_host", surface=surface)]
     roles = resolve_roles(ctx, surface)
-    cos_activation.prepare_workspaces(roles, ctx.runtime)
+    paused=owner_pauses(ctx,surface)
+    cos_activation.prepare_workspaces([r for r in roles if r['role'] not in paused], ctx.runtime)
     path, registry = load_registry(ctx, surface)
     write_json(Path(ctx.state_base(surface)) / ('role-registry-reference.'+surface+'.json'),
                {"registryPath": str(path), "surface": surface, "machine": ctx.machine, "kind": "cli"})
     for role in roles:
+        pause=owner_pause_gap(ctx,surface,role['role'])
+        if pause:
+            pending.append(pause)
+            continue
         prompt = role_prompt(ctx, surface, role, ONBOARD)
         sources = role_sources(ctx, role,surface)
         if prompt is None:
@@ -1132,9 +1156,10 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
     have = {r["role"] for r in registry["roles"] if r.get("cliVerification", {}).get("passed")}
     if registry["chief"] and registry["chief"].get("cliVerification", {}).get("passed"):
         have.add("Chief_of_Staff")
-    ready = {r["role"] for r in roles} <= have
+    paused=owner_pauses(ctx,surface)
+    ready = {r["role"] for r in roles if r['role'] not in paused} <= have
     return {"status": "ready" if ready else "pending", "registry": str(path), "roles_ready": sorted(have),
-            "roles_total": len(roles)}, pending
+            "roles_total": len(roles),'owner_paused':paused}, pending
 
 
 # --------------------------------------------------------------------------------------------- maintenance
@@ -1177,6 +1202,10 @@ def wake_roles(ctx, surface, selections, claim, delegated=()):
     seen = read_json(store, {})
     woken, pending, limit = [], [], int(ctx.cfg.get("cli_wake_limit", 4))
     for role in resolve_roles(ctx, surface):
+        pause=owner_pause_gap(ctx,surface,role['role'])
+        if pause:
+            pending.append(pause)
+            continue
         entry = next((r for r in registry["roles"] if r["role"] == role["role"]), None)
         if role["role"] == "Chief_of_Staff" or not entry or not entry.get("cliVerification", {}).get("passed"):
             continue
@@ -1223,6 +1252,8 @@ def renew_ok(ctx, surface, claim):
 
 
 def maintenance(ctx, surface, selections, catalog, slot, period):
+    pause=owner_pause_gap(ctx,surface,'Chief_of_Staff')
+    if pause:return {'ran':False,'pending':[pause]}
     uncertain=runtime_core.pending_role_uncertainty(ctx.state_base(surface),surface,'Chief_of_Staff')
     if uncertain:
         return {'ran':False,'pending':[gap('role_outcome_requires_reconciliation',executions=uncertain)]}
@@ -1274,23 +1305,29 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
 # --------------------------------------------------------------------------------------------- tick + status
 
 def tick_surface(ctx, surface, slot, period, want_maintenance):
-    report = {"surface": surface, "coverage": COVERAGE, "pending": [], "ready": False, "maintenance": None}
+    paused=owner_pauses(ctx,surface)
+    report = {"surface": surface, "coverage": COVERAGE, "pending": [], "ready": False, "maintenance": None,
+              'owner_paused':paused}
     if native_registry(ctx, surface):
         return dict(report, status="use_native_host", pending=[gap("use_native_host")])
     if is_synced(ctx.state(surface)):
         return dict(report, status="gap", pending=[gap("state_dir_is_synced_folder")])
+    active_roles=[r for r in resolve_roles(ctx,surface) if r['role'] not in paused]
+    if not active_roles:
+        return dict(report,status='owner_paused',pending=[owner_pause_gap(ctx,surface,r) for r in paused])
     catalog, active, gaps = ensure_catalog(ctx, surface)
     if not catalog:
         return dict(report, status="pending", pending=gaps)
     goals = canonical_goals(ctx)
     if not goals:
         return dict(report, status="pending", pending=[gap("canonical_goals_required", root=str(ctx.root / "Context"))])
-    catalog, active, selections, validation, wait = validate_all(ctx, surface, catalog, active, goals)
+    classes=sorted({r['task_class'] for r in active_roles})
+    catalog, active, selections, validation, wait = validate_all(ctx, surface, catalog, active, goals,classes=classes)
     report.update(validation=validation, catalog_version=catalog["version"],
-                  requested={c: {k: selections[c]["decision"].get(k) for k in ("model", "effort")} for c in CLASSES})
+                  requested={c: {k: selections[c]["decision"].get(k) for k in ("model", "effort")} for c in classes})
     if wait:
         return dict(report, status="pending", pending=wait)
-    signature = hashlib.sha256("\n".join(sorted(f for _t, f, _u in ctx.role_rows)).encode()).hexdigest()[:10]
+    signature = hashlib.sha256("\n".join(sorted(r['role'] for r in active_roles)).encode()).hexdigest()[:10]
     bootstrap_id = "chief-of-staff:cli-bootstrap:%s:%s:%s" % (ctx.machine, surface, signature)
     claim = ctx.coordinator.acquire(bootstrap_id, surface, ctx.owner(surface), lease_seconds=LEASE * 4)
     if claim.get("execute"):
@@ -1304,7 +1341,8 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
     else:
         _path, registry = load_registry(ctx, surface)
         have = [r["role"] for r in registry["roles"] if r.get("cliVerification", {}).get("passed")]
-        provisioned = {"status": "ready" if len(have) + bool(registry["chief"]) >= len(ctx.role_rows) else "pending",
+        if (registry.get('chief') or {}).get('cliVerification',{}).get('passed'):have.append('Chief_of_Staff')
+        provisioned = {"status": "ready" if {r['role'] for r in active_roles} <= set(have) else "pending",
                        "claim": claim.get("status")}
         wait = [] if claim.get("status") in ("completed", "idempotent") else [gap("bootstrap_held_elsewhere", status=claim.get("status"))]
     report.update(roles=provisioned, pending=wait)
@@ -1313,7 +1351,7 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
     report["ready"] = True
     if want_maintenance:
         report["maintenance"] = maintenance(ctx, surface, selections, catalog, slot, period)
-    report["status"] = "ok"
+    report["status"] = "owner_paused" if paused else "ok"
     return report
 
 
@@ -1336,7 +1374,9 @@ def tick(ctx, surface_arg="auto"):
     receipt["completed_at"] = stamp(ctx.clock)
     inbox=ctx.fleet/'inbox'/ctx.machine
     queued=sorted(inbox.glob('*.md'))
-    cli_surfaces=[s for s,r in receipt['surfaces'].items() if r.get('ready')]
+    # Explicit task workers have their own class checks/claims. Standing-role
+    # readiness or an owner's Chief pause must not disable unrelated workers.
+    cli_surfaces=[s for s in receipt['surfaces'] if s in ctx.surfaces]
     if queued and cli_surfaces:
         attempts=[]
         for target in cli_surfaces:
@@ -1410,6 +1450,7 @@ def status(ctx):
                  and receipt['ppid']==1 and bool(run_ok) and fresh)
         proven = proven or owned
         out["surfaces"][surface] = {
+            'owner_paused':owner_pauses(ctx,surface),
             "last_tick": {"scheduled_for": receipt.get("scheduled_for"), "ppid": receipt.get("ppid"),
                           "launchd_owned": receipt.get("launchd_owned"), "maintenance_ran": bool(run_ok)},
             "scheduled_run_proven": owned,
@@ -1419,7 +1460,9 @@ def status(ctx):
     expected = {folder for _title, folder, _upstream in ctx.role_rows}
     roles_ok = bool(out["surfaces"]) and all(expected <= set(s["cli_roles"]["ready"])
                                            for s in out["surfaces"].values())
-    out["operational"] = bool(out["installed"]["loaded"] and proven and roles_ok)
+    any_paused=any(s['owner_paused'] for s in out['surfaces'].values())
+    out["operational"] = bool(out["installed"]["loaded"] and proven and roles_ok and not any_paused)
+    if any_paused:out['status']='owner_paused'
     out["timer_proof"] = "launchd_owned_tick_receipt" if proven else "pending_first_launchd_tick_receipt"
     return out
 
