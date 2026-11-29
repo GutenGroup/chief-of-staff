@@ -139,9 +139,21 @@ def _pairs(entries):
     return {(x["model"], e) for x in (entries or []) for e in x["efforts"]}
 
 
+def _scoped_pairs(entries):
+    return {(x["model"], e, x["task_class"]) for x in (entries or []) if x.get("task_class")
+            for e in x["efforts"]}
+
+
+def _group_scoped(pairs):
+    by = {}
+    for model, effort, task_class in sorted(pairs):
+        by.setdefault((model, task_class), []).append(effort)
+    return [{"model": m, "task_class": c, "efforts": e} for (m, c), e in by.items()]
+
+
 def reconcile_catalog(previous, observed, validation_receipts, policy, now=None):
     """previous: an earlier reconcile result (or None). Returns {active, candidates, retired, changes, ...}.
-    New pairs are candidates until fresh quality evidence matches the surface/model/effort/catalog version.
+    New pairs are candidates until fresh quality evidence matches the surface/model/effort/task class/catalog version.
     Approved pairs stay active until they disappear or retire. Mutable preferences cannot approve a pair."""
     now = _utc(now) or datetime.now(timezone.utc)
     max_age = policy["max_catalog_age_hours"] * 3600
@@ -150,10 +162,12 @@ def reconcile_catalog(previous, observed, validation_receipts, policy, now=None)
     prev = previous or {}
     if prev and prev.get("surface") != observed["surface"]:
         raise ValueError("previous reconciliation belongs to another surface")
-    p_active = _pairs(prev.get("active")) if prev.get("approval_schema") == 2 else set()
-    p_cand, p_ret = _pairs(prev.get("candidates")), _pairs(prev.get("retired"))
-    usable = _usable_pairs(observed, now)
-    validated = {(r["model"], r["effort"]) for r in (validation_receipts or [])
+    scoped = prev.get("approval_schema") == 3
+    p_active = _scoped_pairs(prev.get("active")) if scoped else set()
+    p_cand, p_ret = (_scoped_pairs(prev.get(k)) if scoped else set() for k in ("candidates", "retired"))
+    usable = {(model, effort, task_class) for model, effort in _usable_pairs(observed, now)
+              for task_class in policy["classes"]}
+    validated = {(r["model"], r["effort"], r.get("task_class") or r["task"]) for r in (validation_receipts or [])
                  if r.get("provider") == observed["surface"] and r.get("test_passed") is True
                  and r.get("catalog_version") == observed["version"] and r.get("source")
                  and r.get("validation_id") and r.get("evidence_kind") == "quality_verification"
@@ -170,9 +184,10 @@ def reconcile_catalog(previous, observed, validation_receipts, policy, now=None)
     for pair in (p_active | p_cand | p_ret) - usable:
         retired[pair] = None
     known = {m["id"]: m for m in observed["models"]}
-    for model, effort in retired:
+    for model, effort, task_class in retired:
         m = known.get(model)
-        reasons[(model, effort)] = ("disappeared" if not m else "retired" if _retired(m, now)
+        reasons[(model, effort, task_class)] = ("task_class_removed" if task_class not in policy["classes"] else
+                                    "disappeared" if not m else "retired" if _retired(m, now)
                                     else "unavailable" if not m["available"] else "effort_removed")
     old = {**{p: "candidate" for p in p_cand}, **{p: "retired" for p in p_ret}, **{p: "active" for p in p_active}}
     new = {**{p: "candidate" for p in cand}, **{p: "retired" for p in retired}, **{p: "active" for p in active}}
@@ -180,23 +195,23 @@ def reconcile_catalog(previous, observed, validation_receipts, policy, now=None)
     for pair, state in new.items():
         before = old.get(pair, "none")
         if before != state:
-            key = (pair[0], before, state, reasons.get(pair) or ("validated" if state == "active" and pair in validated else None))
+            key = (pair[0], pair[2], before, state, reasons.get(pair) or ("validated" if state == "active" and pair in validated else None))
             changes.setdefault(key, []).append(pair[1])
     return {
-        "approval_schema": 2, "surface": observed["surface"], "catalog_version": observed["version"], "observed_at": observed["observed_at"],
+        "approval_schema": 3, "surface": observed["surface"], "catalog_version": observed["version"], "observed_at": observed["observed_at"],
         "valid_until": _iso(_stamp(observed["observed_at"]) + timedelta(seconds=max_age)),
-        "active": _group(active), "candidates": _group(cand),
+        "active": _group_scoped(active), "candidates": _group_scoped(cand),
         "retired": _retired_entries(retired, reasons),
-        "changes": [{"model": k[0], "from": k[1], "to": k[2], "reason": k[3], "efforts": sorted(v)}
-                    for k, v in sorted(changes.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3] or ""))],
+        "changes": [{"model": k[0], "task_class": k[1], "from": k[2], "to": k[3], "reason": k[4], "efforts": sorted(v)}
+                    for k, v in sorted(changes.items(), key=lambda kv: (*kv[0][:4], kv[0][4] or ""))],
     }
 
 
 def _retired_entries(retired, reasons):
     by = {}
-    for (model, effort) in sorted(retired):
-        by.setdefault((model, reasons[(model, effort)]), []).append(effort)
-    return [{"model": m, "efforts": e, "reason": r} for (m, r), e in by.items()]
+    for (model, effort, task_class) in sorted(retired):
+        by.setdefault((model, task_class, reasons[(model, effort, task_class)]), []).append(effort)
+    return [{"model": m, "task_class": c, "efforts": e, "reason": r} for (m, c, r), e in by.items()]
 
 
 def _gap(reason, **extra):
@@ -248,18 +263,18 @@ def select_task(task_class, surface, catalog, policy, owner_pick=None, verificat
         return _result("stale", task_class, catalog, effective_class=effective, escalated=effective != task_class,
                        gap=_gap("stale_catalog", age_hours=age_h, max_hours=policy["max_catalog_age_hours"]),
                        intent=intent, notes=notes + ["intent only; not verified against a fresh catalog"])
-    if not reconciliation or reconciliation.get("approval_schema") != 2 or reconciliation.get("surface") != surface or reconciliation.get("catalog_version") != catalog["version"]:
+    if not reconciliation or reconciliation.get("approval_schema") != 3 or reconciliation.get("surface") != surface or reconciliation.get("catalog_version") != catalog["version"]:
         return _result("gap", task_class, catalog, gap=_gap("catalog_not_reconciled"))
     if not _fresh(reconciliation.get("observed_at"), now, policy["max_catalog_age_hours"] * 3600):
         return _result("gap", task_class, catalog, gap=_gap("stale_reconciliation"))
-    active = _pairs(reconciliation.get("active"))
+    active = _scoped_pairs(reconciliation.get("active"))
     allow_max = effective in policy["max_effort_classes"] or task_class in policy["max_effort_classes"]
     skipped = []
     for i, p in enumerate(prefs):
         why = _unusable(catalog, p["model"], p["effort"], now)
         m = _find(catalog, p["model"])
-        if not why and (m["id"], p["effort"]) not in active:
-            why = "pair_not_validated"
+        if not why and (m["id"], p["effort"], effective) not in active:
+            why = "pair_not_validated_for_class"
         if not why and p["effort"] in policy.get("never_automatic_efforts", ["ultra"]):
             why = "effort_requires_explicit_owner"
         if not why and p["effort"] in policy["never_default_efforts"] and not allow_max:

@@ -262,7 +262,7 @@ class EvidenceGuards(unittest.TestCase):
         state = reconcile(None, catalog, [], policy)
         self.assertEqual(state["active"], [])
         blocked = tp.select_task("coding", "codex", catalog, policy, now=NOW, reconciliation=state)
-        self.assertEqual(blocked["gap"]["tried"][0]["reason"], "pair_not_validated")
+        self.assertEqual(blocked["gap"]["tried"][0]["reason"], "pair_not_validated_for_class")
 
     def test_pre_fix_approval_state_does_not_carry_unproved_baseline_pairs(self):
         state = {"surface": "codex", "catalog_version": cat()["version"],
@@ -292,7 +292,7 @@ class EvidenceGuards(unittest.TestCase):
         missing = tp.select_task("coding", "codex", catalog, edited, now=NOW)
         self.assertEqual(missing["gap"]["reason"], "catalog_not_reconciled")
         blocked = tp.select_task("coding", "codex", catalog, edited, now=NOW, reconciliation=state)
-        self.assertEqual(blocked["gap"]["tried"][0]["reason"], "pair_not_validated")
+        self.assertEqual(blocked["gap"]["tried"][0]["reason"], "pair_not_validated_for_class")
         self.assertIsNone(blocked["model"])
 
     def test_future_or_invalid_catalog_is_never_fresh(self):
@@ -356,6 +356,62 @@ class EvidenceGuards(unittest.TestCase):
         effective = {"model": "canonical-opus", "effort": "medium", "service_tier": None,
                      "source": "native turn receipt", "evidence_kind": "runtime_observation", "observed_at": NOW}
         self.assertEqual(audit(selected, effective, Audit.CAP, owner_pick=pick)["status"], "verified")
+
+
+class ClassScopedApprovals(unittest.TestCase):
+    def setUp(self):
+        self.catalog = cat()
+        self.policy = copy.deepcopy(POLICY)
+        for task_class in ("simple_search", "chief"):
+            self.policy["classes"][task_class]["preferences"]["codex"] = [{"model": "gpt-6.1-sol", "effort": "low"}]
+
+    def receipt(self, task_class, model="gpt-6.1-sol", effort="low"):
+        return {"provider": "codex", "model": model, "effort": effort,
+                "catalog_version": self.catalog["version"], "task_class": task_class,
+                "test_passed": True, "validation_id": "probe-" + task_class,
+                "source": "class-specific quality test fixture", "evidence_kind": "quality_verification", "observed_at": NOW}
+
+    def select(self, task_class, state, **kwargs):
+        return tp.select_task(task_class, "codex", self.catalog, self.policy, now=NOW,
+                              reconciliation=state, **kwargs)
+
+    def test_search_only_pass_does_not_approve_coding_or_judgment(self):
+        state = reconcile(None, self.catalog, [self.receipt("simple_search")], self.policy)
+        self.assertEqual(tp._scoped_pairs(state["active"]), {("gpt-6.1-sol", "low", "simple_search")})
+        self.assertEqual(self.select("simple_search", state)["status"], "selected")
+        for task_class in ("coding", "chief"):
+            denied = self.select(task_class, state)
+            self.assertIsNone(denied["model"])
+            self.assertEqual(denied["gap"]["tried"][0]["reason"], "pair_not_validated_for_class")
+
+    def test_escalation_requires_approval_for_effective_target_class(self):
+        receipts = [self.receipt("coding"), self.receipt("coding", "gpt-6.2-sol", "medium")]
+        state = reconcile(None, self.catalog, receipts, self.policy)
+        denied = self.select("coding", state, verification_failures=2)
+        self.assertEqual(denied["effective_class"], "complex_coding")
+        self.assertIsNone(denied["model"])
+        receipts.append(self.receipt("complex_coding", "gpt-6.2-sol", "medium"))
+        state = reconcile(state, self.catalog, receipts, self.policy)
+        allowed = self.select("coding", state, verification_failures=2)
+        self.assertEqual((allowed["status"], allowed["effective_class"], allowed["model"]),
+                         ("selected", "complex_coding", "gpt-6.2-sol"))
+
+    def test_refresh_preserves_the_original_class_scope(self):
+        state = reconcile(None, self.catalog, [self.receipt("simple_search")], self.policy)
+        refreshed = cat(at="2026-11-29T13:00:00Z")
+        state = reconcile(state, refreshed, [], self.policy, now=refreshed["observed_at"])
+        self.assertEqual(tp._scoped_pairs(state["active"]), {("gpt-6.1-sol", "low", "simple_search")})
+        denied = tp.select_task("coding", "codex", refreshed, self.policy, now=refreshed["observed_at"], reconciliation=state)
+        self.assertIsNone(denied["model"])
+
+    def test_legacy_unscoped_state_and_unscoped_rows_are_not_broadened(self):
+        for schema in (2, 3):
+            previous = {"approval_schema": schema, "surface": "codex", "catalog_version": self.catalog["version"],
+                        "observed_at": NOW, "active": [{"model": "gpt-6.1-sol", "efforts": ["low"]}]}
+            state = reconcile(previous, self.catalog, [], self.policy)
+            self.assertEqual(state["active"], [])
+            self.assertIn(("gpt-6.1-sol", "low", "coding"), tp._scoped_pairs(state["candidates"]))
+            self.assertIsNone(self.select("coding", state)["model"])
 
 
 if __name__ == "__main__":
