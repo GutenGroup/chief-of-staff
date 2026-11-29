@@ -26,6 +26,8 @@ def command(surface, executable, decision, output, session_id=None, tool_policy=
     if surface == 'codex':
         if execution_profile not in (None,'user-config','workspace-write','read-only'):
             raise ValueError('Unsupported Codex execution profile')
+        if session_id and (additional_directories or execution_profile in ('workspace-write','read-only')):
+            raise ValueError('Installed Codex resume does not expose add-dir/sandbox flags; preserve the session scope or use a supported native adapter')
         args = [executable, 'exec']
         if session_id:
             args += ['resume']
@@ -36,8 +38,7 @@ def command(surface, executable, decision, output, session_id=None, tool_policy=
         if execution_profile in ('workspace-write','read-only'):
             args += ['--sandbox',execution_profile]
         args += ['-c', 'service_tier=' + json.dumps(decision.get('service_tier') or 'default')]
-        if not session_id:
-            args += ['--skip-git-repo-check', '-o', str(output)]
+        args += ['--skip-git-repo-check', '-o', str(output)]
         if session_id:
             args += [session_id]
         return args + ['-']
@@ -57,10 +58,14 @@ def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
     """Preserve installed user auth/config and safety controls; fence only our subprocess."""
     if surface=='claude' and os.environ.get('CLAUDECODE'):
         raise RuntimeError('Claude nesting guard: use the existing external runner or supported native subagent; environment is not stripped')
+    output=Path(output).expanduser()
     args = command(surface, executable, decision, output, session_id, tool_policy, execution_profile, additional_directories)
     if lease_check is not None and not lease_check():
         raise RuntimeError('Execution lease is not valid before subprocess start')
+    output.parent.mkdir(parents=True,exist_ok=True)
     env = dict(os.environ, COS_SURFACE=surface)
+    if session_id is None or decision.get('capture_origin')=='machine':
+        env['COS_CAPTURE_ORIGIN']='machine'
     if surface == "claude" and decision.get("effort") is not None:
         env["CLAUDE_CODE_EFFORT_LEVEL"] = decision["effort"]
     process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE,
@@ -86,9 +91,14 @@ def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
                 raise RuntimeError('Execution stopped: timeout or execution lease lost')
     if lease_check is not None and not lease_check():
         raise RuntimeError('Execution lease lost before accepting subprocess result')
-    Path(str(output) + '.events').write_text(stdout)
+    event_source=Path(str(output)+'.events')
+    event_error=None
+    try:
+        event_source.write_text(stdout)
+    except OSError as error:
+        event_error=type(error).__name__
     return {'returncode': process.returncode, 'stdout': stdout, 'stderr': stderr,
-            'event_source':str(Path(str(output)+'.events').resolve()),
+            'event_source':str(event_source.resolve()) if event_error is None else None,'event_error':event_error,
             'requested': {'model': decision['model'], 'effort': decision['effort'],
                           'service_tier': decision.get('service_tier')},
             'cli_accepted': process.returncode == 0, 'observed': None,

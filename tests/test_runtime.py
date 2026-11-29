@@ -11,6 +11,16 @@ import cos_runtime as runtime
 import cos_adapters as adapters
 
 class RuntimeTests(unittest.TestCase):
+    def test_execution_selection_requires_fresh_task_catalog_and_class(self):
+        from datetime import datetime,timezone,timedelta
+        current=datetime.now(timezone.utc)
+        receipt={'task_id':'task','surface':'codex','task_class':'chief','selected_at':current.isoformat(),
+                 'decision':{'status':'selected','model':'known','catalog_version':'catalog'}}
+        self.assertEqual(runtime.validate_execution_selection(receipt,'task')['model'],'known')
+        for selected_at in ((current-timedelta(seconds=301)).isoformat(),current.replace(tzinfo=None).isoformat(),'invalid'):
+            with self.assertRaises(ValueError):runtime.validate_execution_selection(dict(receipt,selected_at=selected_at),'task',now=current)
+        with self.assertRaises(ValueError):runtime.validate_execution_selection(receipt,'other')
+        with self.assertRaises(ValueError):runtime.validate_execution_selection(dict(receipt,task_class=None),'task')
     def test_cli_host_forwards_supported_host_arguments(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

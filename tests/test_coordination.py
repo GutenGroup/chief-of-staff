@@ -340,6 +340,11 @@ class CommandTests(unittest.TestCase):
                          {"op": "release", "task_id": "t", "surface": "claude", "owner_id": "o1",
                           "receipt_id": "r9", "outcome": "complete"})
 
+    def test_command_release_preserves_backend_outcome_evidence(self):
+        body=self.GOOD.replace("'atomic': True,", "'atomic': True, 'outcome': 'complete',")
+        result=self.cmd(body).release("t","claude","o1","r1",outcome="complete")
+        self.assertEqual(result["outcome"],"complete")
+
     def assert_denied(self, body):
         r = self.cmd(body).acquire("t", "claude", "o1")
         self.assertFalse(r["execute"] or r["accepted"], r)

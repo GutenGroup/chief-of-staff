@@ -63,6 +63,38 @@ def selection(task_class, surface, catalog, policy, reconciliation, owner_pick=N
     return result
 
 
+def validate_execution_selection(selected, task_id, now=None):
+    """Check the durable task binding immediately before any normal execution."""
+    if not selected.get('task_id') or selected['task_id'] != task_id:
+        raise ValueError('Selection task identity must match the execution task before acquiring a claim')
+    decision=selected.get('decision',{})
+    if (selected.get('surface') not in ('claude','codex') or decision.get('status') != 'selected'
+            or not decision.get('model') or not decision.get('catalog_version') or not selected.get('task_class')):
+        raise ValueError('A successful supported policy selection is required')
+    try:
+        observed=datetime.fromisoformat(selected['selected_at'].replace('Z','+00:00'))
+        if observed.tzinfo is None:raise ValueError('Selection timestamp must include timezone')
+        age=((now or datetime.now(timezone.utc))-observed).total_seconds()
+    except (KeyError,TypeError,AttributeError) as error:
+        raise ValueError('A valid selection timestamp is required') from error
+    if age < -30 or age > 300:
+        raise ValueError('A fresh successful policy decision is required')
+    return decision
+
+
+def registry_reference(state_dir, surface):
+    """Provider-specific references also work with an explicitly shared legacy state_dir."""
+    base=Path(state_dir)
+    for filename in ('role-registry-reference.'+surface+'.json','role-registry-reference.json'):
+        path=base/filename
+        if not path.exists():continue
+        value=read(path)
+        if not isinstance(value,dict):raise ValueError('Invalid role registry reference')
+        if value.get('surface') not in (None,surface):continue
+        return value
+    return {}
+
+
 def public_receipt(result,path):
     """Compact control-plane report; full event evidence remains in the durable receipt."""
     decision=result.get('decision',{})
@@ -328,7 +360,7 @@ def main(argv=None):
                 observed_ids={t.get('threadId') or t.get('id') for t in snapshot.get('threads',[])}
                 shares_identity=any(r.get('threadId') in observed_ids for r in entries)
                 registry_path=str(common if shares_identity else Path(C.surface_state_dir(args.surface))/'role-registry.json')
-            reference=Path(C.surface_state_dir(args.surface))/'role-registry-reference.json'
+            reference=Path(C.surface_state_dir(args.surface))/('role-registry-reference.'+args.surface+'.json')
             write(reference,{'registryPath':str(Path(registry_path).expanduser()),'surface':args.surface,'machine':C.MACHINE})
             registry=read(registry_path) if Path(registry_path).expanduser().exists() else {}
             catalog_path=Path(C.CATALOG_DIR)/(args.surface+'.json')
@@ -444,13 +476,12 @@ def main(argv=None):
         import cos_adapters
         from cos_coordination import Coordinator
         selected = read(args.selection)
-        if not selected.get('task_id') or selected['task_id'] != args.task_id:
-            parser.error('Selection task identity must match the execution task before acquiring a claim')
+        try:
+            validate_execution_selection(selected,args.task_id)
+        except ValueError as error:
+            parser.error(str(error))
         surface = selected['surface']
         decision = selected['decision']
-        age = (datetime.now(timezone.utc) - datetime.fromisoformat(selected['selected_at'].replace('Z','+00:00'))).total_seconds()
-        if decision.get('status') != 'selected' or age < -30 or age > 300:
-            parser.error('A fresh successful policy decision is required')
         coordinator = Coordinator(read(args.coordination_config))
         claim = coordinator.acquire(args.task_id, surface, args.owner_id,
                                      recurring_seconds=args.recurring_seconds,scheduled_for=args.scheduled_for)

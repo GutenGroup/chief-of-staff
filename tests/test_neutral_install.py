@@ -13,6 +13,17 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class NeutralInstallTest(unittest.TestCase):
+    def test_custom_xdg_paths_remain_resolved_in_clean_scheduler_environment(self):
+        custom=self.home/'custom-config'
+        installing=dict(self.env,XDG_CONFIG_HOME=str(custom))
+        self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','codex','--yes',env=installing)
+        config=custom/'chief-of-staff/config.yaml'
+        scheduled=dict(self.env,COS_CONFIG=str(config))
+        observed=self.inspect(scheduled)
+        self.assertEqual(observed['runtime'],str(custom/'chief-of-staff/runtime'))
+        self.assertEqual(observed['state'],str(custom/'chief-of-staff/state/codex'))
+        self.assertEqual(observed['coordination'],str(custom/'chief-of-staff/coordination'))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)

@@ -795,8 +795,7 @@ def run_one(path):
         run_arguments += ["--owner-role", owner_role]
         for directory in extra_directories:
             run_arguments += ["--add-dir", directory]
-        registry_reference = os.path.join(C.surface_state_dir(surface), "role-registry-reference.json")
-        reference = cos_runtime.read(registry_reference, {}) if os.path.exists(registry_reference) else {}
+        reference = cos_runtime.registry_reference(C.surface_state_dir(surface),surface)
         registry_path = C.CONFIG.get(surface + "_role_registry") or C.CONFIG.get("role_registry") or reference.get("registryPath")
         if registry_path and approved[owner_role]:
             cos_runtime.write(base + ".roots.json", approved)
@@ -832,20 +831,24 @@ def is_job_file(path):
         return "class:" in f.read(20000)
 
 
-def cmd_run_jobs(once=True):
+def cmd_run_jobs(once=True, surface=None, native_only=False):
     if os.path.exists(os.path.join(HOME, ".claude", "cos-jobs-off")):
         print("run-jobs: kill switch ~/.claude/cos-jobs-off is set")
         return 0
     # Anything that can write this folder can queue work here: only share fleet_dir with machines you trust.
     inbox = os.path.join(C.FLEET, "inbox", safe_name(C.MACHINE))
     results = []
+    deferred = set()
     while True:
-        files = sorted(f for f in glob.glob(os.path.join(inbox, "*.md")) if is_job_file(f))
+        files = sorted(f for f in glob.glob(os.path.join(inbox, "*.md")) if f not in deferred and is_job_file(f)
+                       and (surface is None or (parse_job(f).get('surface') or C.SURFACE)==surface)
+                       and (not native_only or parse_job(f).get('execution_profile') in ('native-user-config','native-workspace-write')))
         if not files:
             break
         results.append(run_one(files[0]))
         if results[-1] in ("policy-unavailable", "policy-blocked", "surface-not-enabled", "worker-policy-unavailable", "requires-external-runner", "unknown-worker-owner", "missing-stable-task-id"):
-            break
+            deferred.add(files[0])
+            continue
         if once:
             break
     print("run-jobs: %s" % (", ".join(results) if results else "nothing queued"))
@@ -1605,7 +1608,10 @@ def main(argv):
             return 2
         return cmd_submit(rest[0], to)
     if cmd == "run-jobs":
-        return cmd_run_jobs(once="--all" not in rest)
+        surface=rest[rest.index('--surface')+1] if '--surface' in rest and rest.index('--surface')+1<len(rest) else None
+        if surface is not None and surface not in ('claude','codex'):
+            print('run-jobs: --surface must be claude or codex');return 2
+        return cmd_run_jobs(once="--all" not in rest,surface=surface,native_only='--native-only' in rest)
     if cmd == "merge-briefs":
         return cmd_merge_briefs()
     print(__doc__)

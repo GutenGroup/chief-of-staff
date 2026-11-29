@@ -226,6 +226,31 @@ def main(argv=None):
             if args.runtime_dir and Path(os.path.expanduser(args.runtime_dir)).absolute() != Path(os.path.expanduser(configured_runtime)).absolute():
                 raise ValueError("existing runtime_dir is preserved")
             runtime = Path(os.path.expanduser(configured_runtime)).absolute()
+            # launchd retains COS_CONFIG, not the invoking shell's XDG environment.
+            # Persist resolved local paths so an isolated/custom install stays isolated.
+            text=published.decode('utf-8')
+            resolved={'runtime_dir':str(runtime),'coordination_dir':str(neutral/'coordination'),
+                      'catalog_dir':str(neutral/'catalogs'),'task_policy_file':str(neutral/'task-policy.json')}
+            if not cfg.get('state_dir'):
+                for surface in cfg['enabled_surfaces']:
+                    default=(str(Path.home()/'.claude/needs-input') if config.absolute()==(Path.home()/'.claude/cos-config.yaml').absolute() and surface=='claude'
+                             else str(neutral/'state'/surface))
+                    resolved[surface+'_state_dir']=default
+            for key,value in resolved.items():
+                if not cfg.get(key):text=replace_setting(text,key,value)
+            if text.encode('utf-8')!=published:
+                if config.read_bytes()!=published:raise ValueError('Configuration changed concurrently; runtime paths were preserved')
+                if previous is not None:
+                    shutil.copy2(config,config.with_name(config.name+'.bak-runtime-paths-'+uuid.uuid4().hex[:12]))
+                fd,temporary=tempfile.mkstemp(prefix='.config-paths-',dir=config.parent)
+                try:
+                    with os.fdopen(fd,'w',encoding='utf-8') as handle:handle.write(text)
+                    C.load(temporary)
+                    os.replace(temporary,config)
+                finally:
+                    if os.path.exists(temporary):os.unlink(temporary)
+                published=config.read_bytes()
+                cfg=C.load(str(config))
             copy_runtime(Path(__file__).resolve().parent.parent, runtime)
         except Exception:
             if previous != published:

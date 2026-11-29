@@ -54,6 +54,11 @@ COOs tell you what they want said. You draft it in the owner's plain style, pick
   registry, refresh readback and repeat. The configured host adapter can execute the same loop. Pending asynchronous
   creation yields to readback without duplicate creation. Meaningful class probes run and are checked before approval;
   each normal turn has its own task-bound settings and shared claim. Verify an actual scheduled run before completion.
+  When native role persistence or scheduling is unavailable, continue automatically through the installed
+  `bin/cos_cli_host.py install --surface <actual-surface> --output <receipt>` controller. It provides resumable CLI
+  sessions and one OS schedule, with explicit CLI coverage rather than native sidebar claims. Preserve an existing
+  native registry, authentication, settings and nesting guards. Verify actual role output and an OS-owned scheduled
+  tick; a loaded timer is not activation. Missing controller support is implementation work for the Plugin COO.
 - Before each dispatch, classify the actual task and persist a policy selection with task identity. Refresh actual
   provider model/effort catalogs when stale; new canonical models or efforts remain candidates until meaningful
   quality validation passes. Mutable aliases and inherited conversation defaults are not owner choices. Apply the
