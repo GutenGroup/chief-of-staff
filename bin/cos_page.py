@@ -348,11 +348,14 @@ def render_line(chart):
         html.escape(chart["title"]), "".join(out), _data_table(chart))
 
 
-def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=("", "")):
-    """One page. tables: [{"caption", "columns", "rows"}]; charts: [{"type": bar|line, "title", "unit", "points"}];
+def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=("", ""), answers_to=""):
+    """One page. answers_to: the session that takes the owner's answers, shown first so they know where
+    to paste. tables: [{"caption", "columns", "rows"}]; charts: [{"type": bar|line, "title", "unit", "points"}];
     decisions: [{"question", "options", "many"}] (many: checkboxes, else radio buttons)."""
     css, logo = theme
     body = ""
+    if answers_to:
+        body += '<p class="card answers-to">Answers go to: <strong>%s</strong></p>\n' % html.escape(answers_to)
     if facts:
         body += '<ul class="card facts">\n%s</ul>\n' % "".join("<li>%s</li>\n" % _html(f) for f in facts)
     for t in tables:
@@ -410,6 +413,7 @@ def load_spec(path):
         raise ValueError("spec must be a JSON object")
     s = lambda v: " ".join(str(v).split()) if v is not None else ""  # noqa: E731
     out = {"title": s(spec.get("title")), "answer": str(spec.get("answer") or "").strip(),
+           "answers_to": s(spec.get("answers_to")),
            "facts": [str(f).strip() for f in spec.get("facts") or [] if str(f).strip()],
            "tables": [], "charts": [], "decisions": []}
     for t in spec.get("tables") or []:

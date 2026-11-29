@@ -200,9 +200,10 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
   packets: a second call).
 - When `cos.py status` says `owner reply: html`, make that page with
   `python3 ~/.claude/chief-of-staff/bin/cos.py page --title "<title>" --fact "<answer>" [--decision "<question>"
-  --option "<choice>"]` (repeat `--fact`, `--decision` and `--option` as needed). It writes the page and opens it in the
+  --option "<choice>" --answers-to "<this session's title>"]` (repeat `--fact`, `--decision` and `--option` as needed). It writes the page and opens it in the
   owner's own browser; never open it in an app or browser pane. Put only the facts they asked for or need on it, give
-  every decision its box, and reply in the session with one line: the page path. Every other answer, and every answer
+  every decision its box, name the session that takes the answers (`--answers-to`; a question page
+  refuses to render without it), and reply in the session with one line: the page path. Every other answer, and every answer
   when it says `text`, stays in the session.
 - Dialog or page changes the form, not what may be asked: the autonomy contract still decides what reaches the owner.
 

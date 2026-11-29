@@ -47,9 +47,12 @@ class CosTest(unittest.TestCase):
         self.assertEqual(calls, "", "a test called the browser opener")
         self.assertEqual(shim_calls, "", "a test called the clipboard or a browser through PATH")
 
-    def run_cos(self, *args, ok=True, allow_open=False):
+    def run_cos(self, *args, ok=True, allow_open=False, session="Test COO"):
         env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_OPEN_CMD=self.opener,
                    PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
+        env.pop("COS_SESSION_TITLE", None)
+        if session:
+            env["COS_SESSION_TITLE"] = session
         if allow_open:
             env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
@@ -185,6 +188,18 @@ class CosTest(unittest.TestCase):
         self.assertEqual(page.count('type="checkbox" name="q2"'), 2)
         self.assertEqual(page.count("<fieldset>"), 3)
         self.assertIn('picked.join("; ")', page)
+
+    def test_page_names_the_session_that_takes_the_answers(self):
+        r = self.run_cos("page", "--title", "Q", "--decision", "Go?", "--no-open", ok=False, session="")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs --answers-to", r.stdout)
+        out = self.p("named.html")
+        self.run_cos("page", "--title", "Q", "--decision", "Go?", "--answers-to", "botreeve COO", "--out", out,
+                     "--no-open", session="")
+        page = open(out).read()
+        self.assertIn("Answers go to: <strong>botreeve COO</strong>", page)
+        self.assertLess(page.index("Answers go to"), page.index("<fieldset>"))
+        self.run_cos("page", "--title", "Facts", "--fact", "x", "--no-open", session="")  # no question: not required
 
     def test_page_opens_only_for_a_question_and_never_when_off(self):
         out = self.run_cos("page", "--title", "Facts only", "--fact", "x", allow_open=True).stdout

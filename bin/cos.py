@@ -1074,10 +1074,11 @@ def cmd_decided(rest):
 PAGE_USAGE = ('usage: cos page --title "<title>" [--answer "<line>"] [--fact "<line>"]... '
               '[--table "<col> | <col>" [--row "<cell> | <cell>"]...]... '
               '[--bar-chart|--line-chart "<title>" [--unit "<unit>"] [--point "<label> = <number>"]...]... '
-              '[--decision|--decision-many "<question>" [--option "<choice>"]...]... [--spec <page.json>] [--out <file.html>] '
+              '[--decision|--decision-many "<question>" [--option "<choice>"]...]... [--answers-to "<session title>"] '
+              '[--spec <page.json>] [--out <file.html>] '
               '[--no-open]')
 PAGE_FLAGS = ("--title", "--answer", "--fact", "--table", "--row", "--bar-chart", "--line-chart", "--unit", "--point",
-              "--decision", "--decision-many", "--option", "--spec", "--out")
+              "--decision", "--decision-many", "--option", "--answers-to", "--spec", "--out")
 
 
 def open_in_browser(path):
@@ -1103,7 +1104,7 @@ def cmd_page(rest):
     # Read first, so a missing value can never swallow it and open a page. COS_NO_OPEN=1 holds even if parsing breaks.
     show = "--no-open" not in rest and os.environ.get("COS_NO_OPEN", "") not in ("1", "true", "yes")
     rest = [a for a in rest if a != "--no-open"]
-    pg = {"title": "", "answer": "", "facts": [], "tables": [], "charts": [], "decisions": []}
+    pg = {"title": "", "answer": "", "answers_to": "", "facts": [], "tables": [], "charts": [], "decisions": []}
     out, spec, last = "", "", None   # last: the table or chart a --row / --point / --unit belongs to
     split = lambda v: [c.strip() for c in v.split("|")]  # noqa: E731
     try:
@@ -1120,6 +1121,8 @@ def cmd_page(rest):
                 pg["title"] = " ".join(value.split())
             elif flag == "--answer":
                 pg["answer"] = value
+            elif flag == "--answers-to":
+                pg["answers_to"] = " ".join(value.split())
             elif flag == "--fact":
                 pg["facts"].append(value)
             elif flag == "--table":
@@ -1151,7 +1154,7 @@ def cmd_page(rest):
             i += 2
         if spec:
             loaded = P.load_spec(spec)
-            for k in ("title", "answer"):
+            for k in ("title", "answer", "answers_to"):
                 pg[k] = pg[k] or loaded[k]
             for k in ("facts", "tables", "charts", "decisions"):
                 pg[k] = loaded[k] + pg[k]
@@ -1160,6 +1163,10 @@ def cmd_page(rest):
                 raise ValueError("a table needs at least one --row")
         for c in pg["charts"]:
             P.check_chart(c)
+        # The owner pastes answers into a session; a question page must say which one (Daniel 2026-11-29).
+        pg["answers_to"] = pg["answers_to"] or " ".join(os.environ.get("COS_SESSION_TITLE", "").split())
+        if pg["decisions"] and not pg["answers_to"]:
+            raise ValueError('a page that asks a question needs --answers-to "<session title>" (or COS_SESSION_TITLE)')
     except ValueError as e:
         if e.args and e.args[0]:
             print("cos page: %s" % e.args[0])
@@ -1170,7 +1177,7 @@ def cmd_page(rest):
         return 2
     css, logo, note = P.load_theme(C.OVERLAY)
     page = P.render_page(pg["title"], pg["facts"], pg["decisions"], answer=pg["answer"], tables=pg["tables"],
-                         charts=pg["charts"], theme=(css, logo))
+                         charts=pg["charts"], theme=(css, logo), answers_to=pg["answers_to"])
     if out:
         atomic_write(out, page)
     else:

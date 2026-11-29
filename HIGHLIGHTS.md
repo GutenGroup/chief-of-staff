@@ -8,3 +8,4 @@ Update it in the same change as the feature. CI fails when there are fewer than 
 - `[legal]` and `[money]` packets and the setup interview are always dialogs.
 - The answer page has a themed design (your overlay can supply its own) with tables, charts and pick-one or pick-many questions.
 - A page opens only when it asks a question, and tests can never open your browser or touch your clipboard.
+- Every answer page that asks a question names the session that takes the answers, so you know where to paste them.

@@ -29,6 +29,10 @@ Content-Security-Policy that allows no network request. It works opened straight
 | Decision, pick many | `--decision-many "Question?"` then `--option "Choice"` (repeat) | checkboxes and a text box |
 | Everything | `--spec page.json` | the same parts from one JSON file (below) |
 
+`--answers-to "<session title>"` puts **Answers go to: <session>** at the top, so the owner knows which session to
+paste the answers into. A page that asks a question needs it (or `COS_SESSION_TITLE` in the environment) and refuses
+to render without it; `"answers_to"` in a spec file does the same.
+
 `--out FILE` writes to that path (default: `~/.claude/needs-input/pages/`). `--no-open` writes without opening.
 `--unit` `$`, `€` or `£` goes in front of the number; anything else follows it (`%`, `h`, `ms`).
 
@@ -45,7 +49,8 @@ cos page --title "Support queue: add one agent?" \
   --answer "Yes. Open tickets grew 38% in six weeks." \
   --line-chart "Open tickets" --point "Oct 13 = 212" --point "Oct 20 = 224" --point "Oct 27 = 231" \
   --table "Option | Monthly cost" --row "Hire one agent | 4,200" --row "No change | 0" \
-  --decision "Which option?" --option "Hire one agent" --option "No change"
+  --decision "Which option?" --option "Hire one agent" --option "No change" \
+  --answers-to "Support COO"
 ```
 
 The same page as a spec file:
