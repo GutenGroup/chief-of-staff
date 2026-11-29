@@ -105,6 +105,16 @@ class HostTest(unittest.TestCase):
         self.assertEqual(host.publish(event)['gaps'], ['learning_publish_not_granted'])
         self.assertFalse((self.root / 'fleet' / 'lessons.log').exists())
 
+    def test_invalid_role_or_work_scope_is_pending_before_any_backend_operation(self):
+        host = self.make()
+        event = self.event(host)
+        with mock.patch.object(host.backend, 'read', side_effect=AssertionError('backend must not run')) as read:
+            for role, work in (('Acme',''), ('Acme',None), (None,'quotes'), ([], 'quotes')):
+                self.assertEqual(host.reload(role,work)['status'], 'pending')
+                self.assertEqual(host.record_access(role,work,event,NOW)['status'], 'pending')
+                self.assertEqual(host.record_application(role,work,event,'independent:case',NOW)['status'], 'pending')
+            read.assert_not_called()
+
     def test_crosshost_explicit_only_and_never_initializes_local_fallback(self):
         control = self.base / 'must-not-create'
         for config in ({'coordination_scope':'cross-host'}, {'learning_backend':'command'},
