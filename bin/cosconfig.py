@@ -1,6 +1,7 @@
 """cosconfig.py - one place that reads the Chief of Staff config.
 
-Config file: $COS_CONFIG, else ~/.claude/cos-config.yaml (written by install.sh).
+Config file: $COS_CONFIG, then ~/.config/chief-of-staff/config.yaml, then the
+legacy ~/.claude/cos-config.yaml. Existing legacy installs keep their state paths.
 A small YAML subset is enough (flat `key: value` lines and one-level lists of
 `- item`), so the scripts need nothing beyond the Python standard library.
 PyYAML is used when it is installed.
@@ -16,6 +17,7 @@ Exported names:
   OVERLAY  local overlay folder (overlay_dir): per-install rules the skills read after their own text
 """
 import os
+import json
 import re
 import socket
 import subprocess
@@ -55,11 +57,29 @@ DEFAULTS = {
     "owner_style_examples": [],  # files of messages the owner approved: house style for answers to the owner
     "autonomy_scope": "roles",   # roles | all: who the autonomy hooks apply to (docs/AUTONOMY.md section 7)
     "knowledge_sources": [],     # folders and files `cos precheck` searches besides the data root
+    "primary_surface": "claude",
+    "enabled_surfaces": ["claude"],
+    "state_dir": "",
+    "claude_state_dir": "",
+    "codex_state_dir": "",
+    "runtime_dir": "",
+    "coordination_dir": "",
+    "task_policy_file": "",
+    "catalog_dir": "",
 }
 
 
+def neutral_dir():
+    return os.path.join(os.path.expanduser(os.environ.get("XDG_CONFIG_HOME") or "~/.config"), "chief-of-staff")
+
+
 def config_path():
-    return os.path.expanduser(os.environ.get("COS_CONFIG", "~/.claude/cos-config.yaml"))
+    explicit = os.environ.get("COS_CONFIG")
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    neutral = os.path.join(neutral_dir(), "config.yaml")
+    legacy = os.path.expanduser("~/.claude/cos-config.yaml")
+    return neutral if os.path.isfile(neutral) or not os.path.isfile(legacy) else legacy
 
 
 def _scalar(v):
@@ -67,7 +87,7 @@ def _scalar(v):
     if v.startswith("[") and v.endswith("]"):
         return [_scalar(x) for x in v[1:-1].split(",") if x.strip()]
     if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-        return v[1:-1]
+        return json.loads(v) if v[0] == '"' else v[1:-1]
     if v.lower() in ("true", "yes"):
         return True
     if v.lower() in ("false", "no"):
@@ -78,7 +98,21 @@ def _scalar(v):
 def parse_yaml_subset(text):
     out, key = {}, None
     for raw in text.splitlines():
-        line = raw.split(" #", 1)[0].rstrip() if not raw.lstrip().startswith("#") else ""
+        quote, escaped, end = None, False, len(raw)
+        for index, char in enumerate(raw):
+            if escaped:
+                escaped = False
+            elif quote == '"' and char == "\\":
+                escaped = True
+            elif quote:
+                if char == quote:
+                    quote = None
+            elif char in ("'", '"'):
+                quote = char
+            elif char == "#" and (index == 0 or raw[index - 1].isspace()):
+                end = index
+                break
+        line = raw[:end].rstrip()
         if not line.strip():
             continue
         s = line.strip()
@@ -118,6 +152,20 @@ def load(path=None):
         cfg["autonomy_scope"] = "roles"
     if not isinstance(cfg.get("projects"), list):
         cfg["projects"] = [cfg["projects"]] if cfg.get("projects") else []
+    primary = str(cfg.get("primary_surface") or "claude").strip().lower()
+    if primary not in ("claude", "codex"):
+        raise ValueError("primary_surface must be claude or codex")
+    surfaces = cfg.get("enabled_surfaces")
+    # Old configs did not declare providers. Keep their historical Claude ownership.
+    if "enabled_surfaces" not in data:
+        surfaces = [primary]
+    if not isinstance(surfaces, list) or not surfaces or any(s not in ("claude", "codex") for s in surfaces):
+        raise ValueError("enabled_surfaces must list claude and/or codex")
+    if primary not in surfaces:
+        raise ValueError("primary_surface must be enabled")
+    cfg["primary_surface"], cfg["enabled_surfaces"] = primary, list(dict.fromkeys(surfaces))
+    if "overlay_dir" not in data and os.path.abspath(path) != os.path.abspath(os.path.expanduser("~/.claude/cos-config.yaml")):
+        cfg["overlay_dir"] = os.path.join(neutral_dir(), "overlay")
     return cfg
 
 
@@ -142,6 +190,18 @@ def resolve(cfg):
 
 
 CONFIG = load()
+PRIMARY_SURFACE = CONFIG["primary_surface"]
+ENABLED_SURFACES = CONFIG["enabled_surfaces"]
+SURFACE = os.environ.get("COS_SURFACE") or PRIMARY_SURFACE
+if SURFACE not in ("claude", "codex"):
+    raise ValueError("COS_SURFACE must be claude or codex")
+_legacy_config = os.path.abspath(config_path()) == os.path.abspath(os.path.expanduser("~/.claude/cos-config.yaml"))
+STATE = os.path.abspath(os.path.expanduser(CONFIG.get(SURFACE + "_state_dir") or CONFIG.get("state_dir") or
+            ("~/.claude/needs-input" if _legacy_config and SURFACE == "claude" else os.path.join(neutral_dir(), "state", SURFACE))))
+RUNTIME = os.path.abspath(os.path.expanduser(CONFIG.get("runtime_dir") or os.path.join(neutral_dir(), "runtime")))
+COORDINATION = os.path.abspath(os.path.expanduser(CONFIG.get("coordination_dir") or os.path.join(neutral_dir(), "coordination")))
+TASK_POLICY_FILE = os.path.abspath(os.path.expanduser(CONFIG.get("task_policy_file") or os.path.join(neutral_dir(), "task-policy.json")))
+CATALOG_DIR = os.path.abspath(os.path.expanduser(CONFIG.get("catalog_dir") or os.path.join(neutral_dir(), "catalogs")))
 ROOT, FLEET, MACHINE = resolve(CONFIG)
 MACHINE = re.sub(r"[^\w-]+", "", str(MACHINE))[:64] or "this-machine"  # one safe path component
 OWNER = CONFIG.get("owner_name") or "you"

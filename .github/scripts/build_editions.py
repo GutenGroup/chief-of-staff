@@ -250,11 +250,37 @@ Role skills for running many work streams like a small company: a Chief of Staff
 one COO per project and the Helm operating model. The `chief-of-staff` app ({mcp}) adds three read-only tools: explain
 a role, show a demo brief, and point to the open source install. It holds no user data.
 
-With the full install (a clone of the source repository) the same roles also run on Codex: `cos.py codex-sync` makes
-one project per role, and `cos.py codex-schedule` runs a report-only Chief of Staff pass: {repo}/blob/main/docs/CODEX.md
+## Local Codex runtime (included)
+
+The package includes the local helper scripts, templates, documentation and role instructions in `runtime/`.
+It needs Python 3 and the local Codex app, with no repository clone or other assistant installation:
+
+```sh
+python3 /absolute/path/to/this/plugin/runtime/bin/cos_install.py --surface codex --yes
+```
+
+This creates shared configuration under `~/.config/chief-of-staff/` and copies the runtime there so package updates
+do not break it. It preserves existing records and configuration. It never enables hooks, changes permissions or
+pretends that installing files starts chats or schedules. The native adapter then starts and verifies the roles.
+See `runtime/docs/CODEX.md` for shared identity and operational setup.
+
+In a cloud chat without local execution these bundled files are documentation, not a running local service. The
+three read-only app tools still have no access to private records, scheduling, or local execution.
 
 Version {v}. License: MIT. Made by Guten Group, {home}. Source: {repo}
 """
+
+
+def local_runtime(dest):
+    """Ship portable local helpers; no checkout, machine paths or dependency links."""
+    runtime = os.path.join(dest, "runtime")
+    for name in ("bin", "templates", "docs", "skills", "assets", "launchd", "hooks"):
+        shutil.copytree(os.path.join(ROOT, name), os.path.join(runtime, name),
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+    for name in ("VERSION", "LICENSE", "config.example.yaml", "install.sh"):
+        shutil.copy2(os.path.join(ROOT, name), os.path.join(runtime, name))
+    # Local helpers resolve the neutral role edition relative to their runtime root.
+    shutil.copytree(os.path.join(dest, "skills"), os.path.join(runtime, "chatgpt", "skills"))
 
 
 def build_chatgpt(dest):
@@ -361,6 +387,7 @@ def build_chatgpt(dest):
     }
     write(os.path.join(dest, "plugin.json"), json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     write(os.path.join(dest, "README.md"), GPT_README.format(mcp=MCP_URL, v=v, home=HOME, repo=REPO))
+    local_runtime(dest)
     dist = os.path.join(dest, "dist")
     os.makedirs(dist, exist_ok=True)
     for old in os.listdir(dist):
@@ -374,7 +401,7 @@ def build_chatgpt(dest):
                 z.write(full, os.path.relpath(full, dest))
     with zipfile.ZipFile(zpath) as z:
         for n in z.namelist():
-            if re.search(r"claude", z.read(n).decode("utf-8", "ignore"), re.I) and n.endswith((".md", ".json")):
+            if not n.startswith("runtime/") and re.search(r"claude", z.read(n).decode("utf-8", "ignore"), re.I) and n.endswith((".md", ".json")):
                 raise SystemExit("chatgpt edition names another assistant in %s" % n)
 
 
@@ -384,7 +411,8 @@ def problems(dest):
         if os.sep + "dist" in base[len(dest):]:
             continue
         for f in files:
-            if not f.endswith(ALLOWED):
+            local = os.path.relpath(base, dest).split(os.sep)[0] == "runtime"
+            if not f.endswith(ALLOWED + ((".py", ".sh", ".plist") if local else ())) and not (local and f in ("VERSION", "LICENSE")):
                 out.append("not allowed: %s" % os.path.relpath(os.path.join(base, f), ROOT))
             if f in ("CLAUDE.md", "AGENTS.md"):
                 out.append("not allowed: %s" % f)
