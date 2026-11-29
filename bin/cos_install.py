@@ -172,7 +172,7 @@ def managed_cache_root(path):
         manifest = json.loads((resolved / '.claude-plugin/plugin.json').read_text())
         return (type(manifest) is dict and manifest.get('name') == 'chief-of-staff' and manifest.get('version') == parts[2]
                 and (resolved / 'bin/cos.py').is_file())
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RuntimeError):
         return False
 
 
@@ -186,7 +186,10 @@ def entrypoint(link, target, legacy=False):
     elif link.is_symlink():
         original = os.readlink(link)
         before = link.lstat()
-        resolved = link.resolve()
+        try:
+            resolved = link.resolve()
+        except (OSError, RuntimeError):
+            return {'path': str(link), 'effectivePath': None, 'status': 'preserved_custom'}
         if resolved == target.resolve():
             status = 'current'
         elif legacy and (managed_cache_root(resolved) or
@@ -203,7 +206,11 @@ def entrypoint(link, target, legacy=False):
             finally:
                 if os.path.lexists(temporary):
                     temporary.unlink()
-    return {'path': str(link), 'effectivePath': str(link.resolve()), 'status': status}
+    try:
+        effective = str(link.resolve())
+    except (OSError, RuntimeError):
+        effective = None
+    return {'path': str(link), 'effectivePath': effective, 'status': status}
 
 
 def provider_links(surface, runtime):

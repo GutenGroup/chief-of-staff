@@ -90,6 +90,17 @@ class NeutralInstallTest(unittest.TestCase):
         self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','codex','--yes')
         self.assertEqual(command.resolve(),(outside/'bin/cos.py').resolve())
 
+    def test_custom_self_and_cyclic_symlinks_are_preserved(self):
+        command=self.home/'.local/bin/cos';command.parent.mkdir(parents=True)
+        command.symlink_to(command)
+        legacy=self.home/'.claude/chief-of-staff';legacy.parent.mkdir(parents=True)
+        other=self.home/'.claude/custom-cycle';legacy.symlink_to(other);other.symlink_to(legacy)
+        before=[os.readlink(p) for p in (command,legacy,other)]
+        output=self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','claude','--yes')
+        self.assertEqual([os.readlink(p) for p in (command,legacy,other)],before)
+        self.assertIn('"status": "preserved_custom"',output)
+        self.assertIn('"effectivePath": null',output)
+
     def test_config_precedence_explicit_neutral_legacy(self):
         legacy = self.home / ".claude/cos-config.yaml"
         legacy.parent.mkdir()
