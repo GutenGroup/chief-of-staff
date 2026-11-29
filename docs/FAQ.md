@@ -47,6 +47,11 @@ the Chief of Staff uses to read and nudge other sessions are desktop-app feature
 So every decision is one click, the recommended answer is always first, and nothing waits on you hidden in a long
 message. If you are away the same dialog waits in the Workspace panel.
 
+### Can it answer me with a web page instead of chat text?
+Yes. Set `owner_reply: html` in `~/.claude/cos-config.yaml`. Answers then arrive as a short page in your own browser,
+with a box for every decision and a button that copies your answers so you can paste them back. The default is `text`.
+See [Reference](REFERENCE.md#replies-to-the-owner).
+
 ### Will it ask me the same thing twice?
 It should not. Before asking it checks your recorded decisions (`~/ChiefOfStaff/DECISIONS.md`, each COO's charter and
 lessons). If it does, tell it once; that becomes a lesson.

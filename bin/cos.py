@@ -18,6 +18,10 @@ Setup and housekeeping
                                     needs-input/autonomy-drill.json (--dry-run only validates the case file)
   cos.py decided "<line>" [--session ID]
                                     log one decided item (what, source, undo) to the ask ledger for the weekly review
+  cos.py page --title T [--fact F]... [--decision Q [--option O]...]... [--out FILE] [--no-open]
+                                    write one short HTML answer page for the owner (only what is given here; checkboxes
+                                    and a text box per decision; a copy button for the answers) and open it in the
+                                    default browser. Used for replies when the config says owner_reply: html
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
@@ -47,13 +51,16 @@ Kill switch for run-jobs: touch ~/.claude/cos-jobs-off
 import datetime
 import glob
 import hashlib
+import html
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import time
+import webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cosconfig as C  # noqa: E402
@@ -470,6 +477,7 @@ def cmd_status():
         print("version: %s" % ver)
     except OSError:
         pass
+    print("owner reply: %s" % C.CONFIG.get("owner_reply"))
     print("mode: %s\nmachine: %s\nowner: %s\ndata root: %s\nfleet dir: %s\nprojects: %s\njobs: %s" % (
         C.MODE, C.MACHINE, C.OWNER, C.ROOT, C.FLEET, ", ".join(C.PROJECTS) or "(none)",
         ", ".join("%s %d" % kv for kv in q.items())))
@@ -1038,6 +1046,138 @@ def cmd_decided(rest):
     return 0
 
 
+# ---------------------------------------------------------------- owner reply page
+PAGE_USAGE = ('usage: cos page --title "<title>" [--fact "<line>"]... [--decision "<question>" [--option "<choice>"]...]... '
+              "[--out <file.html>] [--no-open]")
+URL_RX = re.compile(r"""(https?://[^\s<>"']*[^\s<>"'.,;:!?)\]])""")
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>%(title)s</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:44rem;margin:2rem auto;padding:0 16px;background:Canvas;color:CanvasText}
+h1{font-size:1.35rem}li,legend,label,p{white-space:pre-wrap;overflow-wrap:anywhere}
+fieldset{border:1px solid GrayText;border-radius:8px;margin:0 0 1rem;min-width:0}legend{font-weight:600}
+label{display:block;margin:.35rem 0}textarea{box-sizing:border-box;width:100%%;min-height:3.5rem;font:inherit}
+button{font:inherit;font-weight:600;padding:.55rem 1.1rem}#out{margin-top:1rem;min-height:12rem}
+</style></head><body>
+<h1>%(title)s</h1>
+%(body)s</body></html>
+"""
+PAGE_COPY = """<p><button type="button" id="copy">Copy answers</button> <span id="said" role="status"></span></p>
+<textarea id="out" readonly hidden aria-label="Your answers as text"></textarea>
+<script>
+(function () {
+  var out = document.getElementById("out"), said = document.getElementById("said");
+  function text() {
+    var lines = [document.querySelector("h1").textContent];
+    document.querySelectorAll("fieldset").forEach(function (f, i) {
+      var picked = Array.prototype.map.call(f.querySelectorAll("input:checked"), function (b) { return b.value; });
+      var note = f.querySelector("textarea").value.trim();
+      lines.push("", (i + 1) + ". " + f.querySelector("legend").textContent);
+      if (picked.length) lines.push("Choice: " + picked.join("; "));
+      if (note) lines.push("Answer: " + note);
+      if (!picked.length && !note) lines.push("(no answer)");
+    });
+    return lines.join("\\n");
+  }
+  function byHand() {
+    out.hidden = false; out.value = text(); out.focus(); out.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    said.textContent = ok ? "Copied." : "Press Cmd+C (Ctrl+C) to copy the selected text.";
+  }
+  document.getElementById("copy").addEventListener("click", function () {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text()).then(function () { out.hidden = true; said.textContent = "Copied."; }, byHand);
+    } else byHand();
+  });
+})();
+</script>
+"""
+
+
+def _html(text):
+    """Escaped text; http(s) addresses become links."""
+    parts = URL_RX.split(text)
+    return "".join('<a href="%s" rel="noreferrer">%s</a>' % ((html.escape(p),) * 2) if i % 2 else html.escape(p)
+                   for i, p in enumerate(parts))
+
+
+def render_page(title, facts, decisions):
+    body = ""
+    if facts:
+        body += "<ul>\n%s</ul>\n" % "".join("<li>%s</li>\n" % _html(f) for f in facts)
+    for question, options in decisions:
+        boxes = "".join('<label><input type="checkbox" value="%s"> %s</label>\n' % (html.escape(o), html.escape(o))
+                        for o in options)
+        body += ('<fieldset><legend>%s</legend>\n%s<textarea aria-label="Your answer" placeholder="Your answer">'
+                 "</textarea></fieldset>\n" % (_html(question), boxes))
+    if decisions:
+        body += PAGE_COPY
+    return PAGE % {"title": html.escape(title), "body": body}
+
+
+def open_in_browser(path):
+    """The owner's default browser. False when nothing could be started."""
+    try:
+        if sys.platform == "darwin":
+            return subprocess.run(["/usr/bin/open", path], timeout=30).returncode == 0
+        if os.name == "nt":
+            os.startfile(path)  # type: ignore[attr-defined]
+            return True
+        if shutil.which("xdg-open"):
+            return subprocess.run(["xdg-open", path], timeout=30).returncode == 0
+        return webbrowser.open(pathlib.Path(path).as_uri())
+    except (OSError, subprocess.SubprocessError, webbrowser.Error):
+        return False
+
+
+def cmd_page(rest):
+    show = "--no-open" not in rest   # read first, so a missing value can never swallow it and open a page
+    rest = [a for a in rest if a != "--no-open"]
+    title, facts, decisions, out = "", [], [], ""
+    i = 0
+    while i < len(rest):
+        flag = rest[i]
+        value = rest[i + 1] if i + 1 < len(rest) else ""
+        value = value.encode("utf-8", "replace").decode("utf-8").strip()
+        if flag not in ("--title", "--fact", "--decision", "--option", "--out") or not value \
+                or (flag == "--option" and not decisions):
+            print(PAGE_USAGE)
+            return 2
+        if flag == "--title":
+            title = value
+        elif flag == "--fact":
+            facts.append(value)
+        elif flag == "--decision":
+            decisions.append((value, []))
+        elif flag == "--option":
+            decisions[-1][1].append(value)
+        else:
+            out = os.path.abspath(os.path.expanduser(value))
+        i += 2
+    if not title or not (facts or decisions):
+        print(PAGE_USAGE)
+        return 2
+    page = render_page(title, facts, decisions)
+    if out:
+        atomic_write(out, page)
+    else:
+        stem = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + (
+            re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "answer")
+        out, n = os.path.join(FLAGS, "pages", stem + ".html"), 1
+        while not write_new(out, page):
+            n += 1
+            out = os.path.join(FLAGS, "pages", "%s-%d.html" % (stem, n))
+    print("page: %s" % out)
+    if show:
+        print("opened in the default browser" if open_in_browser(out) else "not opened: give the owner the path above")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
@@ -1071,6 +1211,8 @@ def main(argv):
         return cmd_layout()
     if cmd == "sidebar":
         return cmd_sidebar()
+    if cmd == "page":
+        return cmd_page(rest)
     if cmd == "status":
         return cmd_status()
     if cmd == "precheck":

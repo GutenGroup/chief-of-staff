@@ -36,6 +36,7 @@ would help every user goes upstream as a pull request, so your install stays on 
 cos status                 mode, folders, projects, job queue
 comms.py outbox|permissions|allow|verify|channels   the Communication VP's helper (docs/COMMUNICATION-VP.md)
 cos precheck "<topic>"      search decisions, lessons, knowledge sources and recent reports before any ask or send (docs/AUTONOMY.md)
+cos page --title T --fact F [--decision Q --option O] [--no-open]   the owner's HTML answer page (below)
 cos overlay init           your private overlay, ~/.claude/cos-overlay (never overwrites; sets overlay_dir if unset)
 cos init                   create missing folders and starter files (never overwrites)
 cos add-project <Name> [--reports-to cos]   add a COO (default: reports to the Production VP)
@@ -47,6 +48,25 @@ coo_lesson_check.py --all  check every COO's reports against its CHECK rules
 coo_knowledge_test.py <Project> --real --write   monthly knowledge test (needs the claude CLI)
 coo_weekly_review.py       weekly scorecard rows and coaching notes
 ```
+
+## Replies to the owner
+
+Every role answers only the question asked and corrects a mistake in one line. `owner_reply` in
+`~/.claude/cos-config.yaml` picks the form: `text` (default, in the session) or `html`. Any other value means `text`.
+`cos status` shows the active one.
+
+With `html`, roles answer through `cos page`:
+
+```bash
+cos page --title "Release status" --fact "Shipped at 14:10." \
+  --decision "Announce it today?" --option "Yes" --option "Monday"
+```
+
+It writes one self-contained page to `~/.claude/needs-input/pages/` (`--out <file>` to choose) with only what you pass,
+a checkbox per `--option` and a text box per `--decision`, and a **Copy answers** button that puts every answer on the
+clipboard as plain text to paste back into the session. If the browser blocks the clipboard, the text is shown selected
+for a manual copy. The page opens in your default browser (`open` on macOS, `xdg-open` on Linux); `--no-open` only
+writes it. Pages are not deleted automatically.
 
 ## Several computers (optional)
 

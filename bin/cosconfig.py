@@ -51,6 +51,7 @@ DEFAULTS = {
     "clear_at_vp": 200000,
     "clear_at_coo": 150000,
     "overlay_dir": "~/.claude/cos-overlay",
+    "owner_reply": "text",       # text | html: html = answers to the owner go through `cos.py page`
     "autonomy_scope": "roles",   # roles | all: who the autonomy hooks apply to (docs/AUTONOMY.md section 7)
     "knowledge_sources": [],     # folders and files `cos precheck` searches besides the data root
 }
@@ -107,6 +108,8 @@ def load(path=None):
     cfg.update({k: v for k, v in data.items() if v is not None})
     if not isinstance(cfg.get("knowledge_sources"), list):
         cfg["knowledge_sources"] = [cfg["knowledge_sources"]] if cfg.get("knowledge_sources") else []
+    reply = str(cfg.get("owner_reply")).strip().lower()
+    cfg["owner_reply"] = reply if reply in ("html", "text") else "text"
     if str(cfg.get("autonomy_scope")).lower() not in ("roles", "all"):
         cfg["autonomy_scope"] = "roles"
     if not isinstance(cfg.get("projects"), list):
