@@ -67,6 +67,46 @@ class CosTest(unittest.TestCase):
         self.run_cos("add-project", "Side Project")
         self.assertEqual(open(self.cfg).read().count("Side Project"), 1)
 
+    def test_page_holds_only_what_was_given_and_escapes_it(self):
+        out = self.run_cos("page", "--title", "T <script>alert(1)</script>", "--fact",
+                           'A & "B" see https://example.com/x?a=1&b=2.', "--decision", "Go <now>?",
+                           "--option", '"><img src=x onerror=1>', "--option", "No", "--decision", "Notes?",
+                           "--no-open").stdout
+        self.assertNotIn("opened", out)
+        path = out.split("page: ", 1)[1].strip()
+        self.assertTrue(path.startswith(self.p(".claude", "needs-input", "pages")))
+        page = open(path, encoding="utf-8").read()
+        for raw in ("<script>alert", "<img", "Go <now>"):
+            self.assertNotIn(raw, page)
+        self.assertIn("A &amp; &quot;B&quot; see <a href=\"https://example.com/x?a=1&amp;b=2\"", page)
+        self.assertEqual(page.count("<fieldset>"), 2)
+        self.assertEqual(page.count('type="checkbox"'), 2)
+        self.assertEqual(page.count("<textarea aria-label=\"Your answer\""), 2)
+        for needed in ('id="copy"', "navigator.clipboard", 'execCommand("copy")', 'join("\\n")'):
+            self.assertIn(needed, page)
+        self.assertNotIn(" src=\"", page)
+        self.assertNotIn("<link", page)
+        again = self.run_cos("page", "--title", "T", "--fact", "x", "--no-open").stdout
+        third = self.run_cos("page", "--title", "T", "--fact", "x", "--no-open").stdout
+        self.assertNotEqual(again, third)
+        self.assertNotIn("<button", open(again.split("page: ", 1)[1].strip()).read())
+
+    def test_page_out_and_bad_arguments(self):
+        target = self.p("answer.html")
+        self.run_cos("page", "--title", "T", "--fact", "x", "--out", target, "--no-open")
+        self.assertTrue(os.path.exists(target))
+        for bad in (["--title", "T"], ["--fact", "x"], ["--title", "T", "--option", "a", "--fact", "x"],
+                    ["--title", "T", "--fact"], ["--title", "T", "--bogus", "x"]):
+            self.assertEqual(self.run_cos("page", *bad, "--no-open", ok=False).returncode, 2, bad)
+
+    def test_owner_reply_config(self):
+        self.assertIn("owner reply: text", self.run_cos("status").stdout)
+        base = open(self.cfg).read()
+        for value, want in (("html", "html"), ("HTML", "html"), ("text", "text"), ("pdf", "text"), ("", "text")):
+            with open(self.cfg, "w") as f:
+                f.write(base + "owner_reply: %s\n" % value)
+            self.assertIn("owner reply: %s\n" % want, self.run_cos("status").stdout, value)
+
     def test_tick_guard(self):
         self.run_cos("init")
         self.assertTrue(self.run_cos("tick-check").stdout.startswith("RUN:"))
