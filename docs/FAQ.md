@@ -47,10 +47,16 @@ the Chief of Staff uses to read and nudge other sessions are desktop-app feature
 So every decision is one click, the recommended answer is always first, and nothing waits on you hidden in a long
 message. If you are away the same dialog waits in the Workspace panel.
 
+### When do I get a dialog and when a web page?
+A dialog is the default: 1-4 questions, each a pick of 2-4 options, nothing that needs numbers to decide. A page is only
+for what a dialog cannot carry: numbers or trends, more than 4 questions, free text you must write, a list or document to
+review item by item, or 3+ options compared on several attributes. `[legal]` and `[money]` packets are always dialogs.
+
 ### Can it answer me with a web page instead of chat text?
-Yes. Set `owner_reply: html` in `~/.claude/cos-config.yaml`. Answers then arrive as a short page in your own browser,
-with a box for every decision and a button that copies your answers so you can paste them back. The default is `text`.
-See [Reference](REFERENCE.md#replies-to-the-owner).
+Yes, for the cases above. Set `owner_reply: html` in `~/.claude/cos-config.yaml`. The page opens in your own browser,
+with a box for every decision and a button that copies your answers so you can paste them back. Everything else stays
+in the session. With the default, `text`, no page is written. See
+[Reference](REFERENCE.md#replies-to-the-owner).
 
 ### Can it learn how I like to be answered?
 Yes. Point `owner_style_examples` in `~/.claude/cos-config.yaml` at files of messages you approved or corrected. The
