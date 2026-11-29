@@ -71,7 +71,7 @@ The approved layout is data, for example:
 ```json
 {"workspaces":[
  {"name":"Chief of Staff","projectId":"native-lead-id","roles":["Chief_of_Staff","Production_VP","Communication_VP"]},
- {"name":"Acme","projectId":"native-business-id","aliases":["old acme label"],"roles":["Acme","Acme_Growth"]}
+ {"name":"Acme","projectId":"native-business-id","projectRoot":"/work/Acme","aliases":["old acme label"],"roles":["Acme","Acme_Growth"]}
 ]}
 ```
 
@@ -84,7 +84,7 @@ python3 bin/cos.py codex-organize --layout layout.json --snapshot native.json --
 ```
 
 This emits a saved plan with `planId`, `generatedAt`, exact native `move_thread_to_project` tool operations, and gaps.
-It never operates on an app database or silently substitutes an external registry. Missing or ambiguous projects,
+It never operates on an app database or silently substitutes an external registry. Missing or ambiguous projects without an observed workspace-open route,
 renames without a native tool and native source-project consent guards stay explicit gaps. An archived chat is never
 moved or unarchived. Only recorded roles and workers are candidates; unrelated chats are left alone.
 
@@ -101,6 +101,47 @@ its receipt time showing the expected project. A successful tool call alone is n
 exits 1 on drift/gaps, 2 on malformed/stale input, and 0 only when the result is verified. Without `--check` the command
 emits the plan/result without treating unresolved gaps as a process error. This is the helper contract for a native
 assistant/heartbeat, not a claim that a standalone CLI has access to app tools it was not given.
+
+### Open an approved missing workspace through the official CLI
+
+A missing direct native create tool does not establish that project setup is blocked. The installed CLI can provide a
+supported workspace-open route on macOS: `codex app PATH`. Local verification with codex-cli `0.171.0-alpha.13.2`
+observed correctly named native project entries appearing asynchronously after successful workspace opens. This is
+separate from the external app-server project registry. [Official command reference](https://learn.chatgpt.com/docs/developer-commands#codex-app).
+
+Add the approved existing absolute folder as `projectRoot` (or `folder`) on a layout workspace. The native adapter
+records its observed capability in the fresh snapshot:
+
+```json
+{"capabilities":{"moveThread":true,"openWorkspace":true,
+ "workspaceOpenCommand":["/absolute/path/to/codex","app"]}}
+```
+
+Set this only from the actual installed surface and CLI, not a model/provider brand. The planner emits a `codex_app`
+operation with `executor: official-cli`, exact `arguments: {path: ...}` and an `argv` array. It does not execute the
+command itself. The native adapter executes that public CLI vector and records the normal plan-correlated receipt
+with `tool: codex_app`, `ok`, `observedAt` and matching path arguments. Persist it in the role registry's
+`organizationReceipts` before waiting, so later passes do not reopen an already accepted workspace.
+
+Then poll fresh native `list_projects` on a bounded cadence. **Exit 0 proves the open request was accepted, not that
+a native project already exists.** An immediate unchanged catalog is not a failed creation. While awaiting the entry,
+verification returns `pendingWorkspaceRoots` and later plans emit a `pending-workspace-open` gap with no duplicate
+open operation. The default pending window is 300 seconds (`workspaceOpenTimeoutSeconds`, allowed 10..3600). A timeout
+returns an actionable inspection gap, not permanent waiting. After fresh native readback and inspection of the last
+CLI result, the Chief can record a concrete retry decision in `workspaceOpenRetries`: `{path, afterPlanId, approved:true}`.
+This is an internal decision, not another owner approval. The default cap is two total attempts per unresolved lifecycle
+(`maxWorkspaceOpenAttempts`, allowed 1..3); successful CLI receipts alone never trigger automatic repeated opens.
+
+Reuse a unique canonical native root match even if its label differs. An explicit project ID must also agree with its
+approved root. Duplicate approved roots are rejected; group their related roles into one workspace. Ambiguous roots or a conflicting
+name at another root require reconciliation, never another duplicate project.
+
+Once a native entry with the expected name and canonical root is observed after the receipt, workspace verification
+passes and returns its ID in `verifiedWorkspaceProjects`. Mark that receipt `catalogVerified: true` only after this
+readback, retaining the native ID as evidence; this completes the pending-open lifecycle. The next plan uses its native ID to file the existing role chats, and a final pass verifies zero remaining
+placement operations. This preserves all role identities and execution owners. It does not promise automated native
+renaming/deletion or Windows behavior that has not been observed. Native mode still keeps legacy external registry
+creation disabled.
 
 ### Remove obsolete external registry duplicates
 

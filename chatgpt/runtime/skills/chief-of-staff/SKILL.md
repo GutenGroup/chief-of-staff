@@ -353,8 +353,11 @@ On each native pass, refresh the complete native project and paginated active-th
 registry, and run `cos.py codex-organize` with those snapshots and the approved layout. Apply supported native moves,
 record plan-correlated accepted receipts, refresh the inventory, and verify the readback. New workers must be registered
 under their actual owning role. Never infer ownership from a title, resurrect archived chats, or overwrite task claims.
-Missing native creation/rename/delete capabilities remain explicit gaps; never edit the app database or bypass source-folder
-consent. With `codex_organization_mode: native`, legacy `codex-sync` does not recreate external role-project mirrors.
+For missing approved local roots on macOS, use the documented `codex app PATH` route when its capability is observed.
+Record its accepted CLI receipt before polling the native catalog; registration is asynchronous. Exit 0 alone is not
+creation proof, and an early unchanged catalog is not a failure. Reuse a unique canonical-root match, then file chats.
+Do not reopen pending workspace requests. Missing direct create/rename/delete tools never permit app-database edits
+or source-folder consent bypass. Native mode keeps legacy `codex-sync` from recreating external role-project mirrors.
 
 ## Your own context
 
