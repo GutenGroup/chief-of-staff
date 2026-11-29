@@ -583,6 +583,15 @@ class ValidationTest(HostCase):
 
 
 class CatalogTest(HostCase):
+    def test_actual_wrapped_effort_help_is_bounded_to_its_option(self):
+        ctx=self.make()
+        class Help:
+            stdout='  --effort <level>  Effort level for the current session\n                      (low, medium, high, xhigh, max)\n  --model <model> model (unexpected)\n'
+        ctx.runner=lambda *a,**kw:Help()
+        self.assertEqual(host.claude_help_efforts(ctx,'claude'),['low','medium','high','xhigh','max'])
+        Help.stdout='  --effort <level>  Unknown capability\n  --model <model> model (low, high)\n'
+        self.assertEqual(host.claude_help_efforts(ctx,'claude'),[])
+
     def test_claude_alias_probe_builds_canonical_catalog_from_observation(self):
         ctx = self.make(seed=False, clock=Clock(time.time() + 60))  # the real adapter stamps wall-clock observations
         catalog, active, gaps = host.ensure_catalog(ctx, "claude")

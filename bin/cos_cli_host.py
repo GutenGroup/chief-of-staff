@@ -341,7 +341,16 @@ def catalog_fresh(ctx, surface, policy):
 def claude_help_efforts(ctx, exe):
     """Capability only: the CLI help names the accepted --effort controls. A successful call is still required."""
     out = ctx.run([exe, "--help"]).stdout or ""
-    found = re.search(r"--effort[^\n(]*\(([^)]*)\)", out)
+    lines=out.splitlines()
+    block=[]
+    for index,line in enumerate(lines):
+        if not re.match(r'^\s*(?:-\w,\s*)?--effort\b',line):continue
+        block=[line]
+        for continuation in lines[index+1:index+7]:
+            if re.match(r'^\s*(?:-\w,\s*)?--[\w-]+\b',continuation):break
+            block.append(continuation)
+        break
+    found = re.search(r"\(([^)]*)\)", ' '.join(block))
     return [e.strip() for e in found.group(1).split(",") if re.fullmatch(r"[a-z]+", e.strip())
             and e.strip()!='ultracode'] if found else []
 
