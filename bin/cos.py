@@ -44,6 +44,8 @@ Setup and housekeeping
 ChatGPT / Codex (docs/CODEX.md)
   cos.py codex-report [--dry-run]   one report-only Chief of Staff pass on Codex with every tool off; the wrapper adds
                                     one line to coo-reports/Codex.md (a failed run: one red line)
+  cos.py codex-clean-registry --help  remove only verified empty managed registry duplicates; preserve source folders
+  cos.py codex-organize --help        native inventory organization plan and tool-receipt readback verification
   cos.py codex-roster                JSON role roster and canonical source fingerprints; read-only, no model call
   cos.py codex-sync [--check|--dry-run]
                                     Codex workspace containers (optional role grouping), each with generated AGENTS.md; removes only projects
@@ -1459,8 +1461,13 @@ def main(argv):
         return cmd_savings(rest)
     if cmd == "list-coos":
         return cmd_list_coos()
-    if cmd in ("codex-report", "codex-sync", "codex-schedule", "codex-roster"):
+    if cmd == "codex-organize":
+        import cos_organization
+        return cos_organization.cmd(rest)
+    if cmd in ("codex-report", "codex-sync", "codex-schedule", "codex-roster", "codex-clean-registry"):
         import cos_codex
+        if cmd == "codex-clean-registry":
+            return cos_codex.cmd_clean_registry(rest)
         if cmd == "codex-roster":
             return cos_codex.cmd_roster(role_rows(), VP_SKILLS, rest)
         if cmd == "codex-report":
