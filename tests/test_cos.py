@@ -28,17 +28,28 @@ class CosTest(unittest.TestCase):
         with open(self.opener, "w") as f:
             f.write('#!/bin/sh\necho "$@" >> "%s"\nexit 0\n' % self.open_log)
         os.chmod(self.opener, 0o755)
+        # Nor touch this computer's clipboard or browser through PATH: stubs that log every call, checked in tearDown.
+        self.shims = os.path.join(self.home, "shims")
+        self.shim_log = os.path.join(self.home, "shim-calls.log")
+        os.makedirs(self.shims)
+        for name in ("pbcopy", "pbpaste", "open", "xdg-open", "xclip", "xsel", "wl-copy", "wl-paste"):
+            with open(os.path.join(self.shims, name), "w") as f:
+                f.write('#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' % (name, self.shim_log))
+            os.chmod(os.path.join(self.shims, name), 0o755)
         with open(self.cfg, "w") as f:
             f.write('owner_name: "Alex"\ndata_root: %s/data\nprojects:\n  - Acme\nfleet_mode: single\n'
                     'machine_id: box1\nclaude_bin: %s\n' % (self.home, fake))
 
     def tearDown(self):
         calls = open(self.open_log).read() if os.path.exists(self.open_log) else ""
+        shim_calls = open(self.shim_log).read() if os.path.exists(self.shim_log) else ""
         self.tmp.cleanup()
         self.assertEqual(calls, "", "a test called the browser opener")
+        self.assertEqual(shim_calls, "", "a test called the clipboard or a browser through PATH")
 
     def run_cos(self, *args, ok=True, allow_open=False):
-        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_OPEN_CMD=self.opener)
+        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_OPEN_CMD=self.opener,
+                   PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
         if allow_open:
             env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
@@ -191,6 +202,17 @@ class CosTest(unittest.TestCase):
         path = out.split("page: ", 1)[1].splitlines()[0].strip()
         self.assertEqual(open(self.open_log).read().strip(), path)   # the stub, never a real browser
         os.remove(self.open_log)
+
+    def test_clipboard_and_opener_shims_catch_a_call(self):
+        # The guard itself: a call through PATH lands in the log that tearDown checks.
+        env = dict(os.environ, PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
+        subprocess.run(["pbpaste"], env=env, capture_output=True)
+        self.assertIn("pbpaste", open(self.shim_log).read())
+        os.remove(self.shim_log)
+        # Every page path (spec, charts, decisions, theme) runs without touching the clipboard.
+        self.page_text("--title", "T", "--answer", "a", "--decision-many", "Q?", "--option", "x",
+                       "--bar-chart", "C", "--point", "a = 1")
+        self.assertFalse(os.path.exists(self.shim_log))
 
     def write_theme(self, css=None, logo=None, meta=None):
         d = self.p("overlay", "page-theme")

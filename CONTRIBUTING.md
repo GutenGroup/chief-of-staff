@@ -19,6 +19,14 @@ Every pull request runs the same checks as a release: a private-data check, `cla
 directory`, and the tests. For a first-time contributor, a member approves the run before it starts, and pull requests
 from forks never receive the repository's secrets.
 
+### Tests run headless
+
+No test may touch the clipboard of the computer it runs on or open a browser in front of the person using it. Tests
+run headless only. The test harness enforces this: every run sets `COS_NO_OPEN=1`, points `COS_OPEN_CMD` at a stub,
+and puts logging stubs for `pbcopy`, `pbpaste`, `open`, `xdg-open` and the other clipboard tools first on `PATH`; a
+test that calls any of them fails. Check a page's copy button in a headless browser and read back that browser's own
+clipboard, never the system one.
+
 ## Releases
 
 Changes collect on the `next` branch: open pull requests against `next`, not `main`. Every pull request and push to
