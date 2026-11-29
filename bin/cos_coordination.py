@@ -19,6 +19,7 @@ fencing-aware command backend proves the barrier. Every denial carries execute:f
 """
 import hashlib
 import json
+import math
 import os
 import subprocess
 import time
@@ -30,8 +31,24 @@ except ImportError:  # not POSIX: the local backend then refuses to run
     fcntl = None
 
 SUPPORTED = ("claude", "codex")  # botreeve is a future extension seam, INACTIVE
+MAX_TIMEOUT = 3600.0  # upper bound for one command call; anything larger is a config error
 DEFAULT_DIR = "~/.config/chief-of-staff/coordination"
 SYNCED_MARKERS = ("dropbox", "cloudstorage", "google drive", "onedrive", "icloud")
+
+
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _pos_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def _valid_token(v):
+    """Fencing token: a positive integer, or an opaque non-empty printable string the backend owns."""
+    if _pos_int(v):
+        return True
+    return isinstance(v, str) and 0 < len(v) <= 256 and v.isprintable() and v == v.strip()
 
 
 def _task_key(task_id):
@@ -51,10 +68,14 @@ class Coordinator:
         self.backend = c.get("coordination_backend") or "local"
         self.scope = c.get("coordination_scope") or ("local" if self.backend == "local" else "cross-host")
         self.command = c.get("coordination_command")
-        try:
-            self.timeout = float(c.get("coordination_timeout_seconds") or 30)
-        except (TypeError, ValueError):
-            self.timeout = 30.0
+        self.timeout = 30.0
+        self._timeout_error = None
+        raw = c.get("coordination_timeout_seconds")
+        if raw is not None:
+            if _finite(raw) and 0 < raw <= MAX_TIMEOUT:
+                self.timeout = float(raw)
+            else:
+                self._timeout_error = "coordination_timeout_seconds must be a finite number in (0, %d]" % MAX_TIMEOUT
         self.errors = self._validate()
 
     # -- config -------------------------------------------------------------
@@ -67,6 +88,8 @@ class Coordinator:
                 errs.append("surface %r is not an active provider (supported: %s)" % (s, ", ".join(SUPPORTED)))
         if self.primary not in self.enabled:
             errs.append("primary_surface %r is not an enabled surface" % (self.primary,))
+        if self._timeout_error:
+            errs.append(self._timeout_error)
         if self.backend not in ("local", "command"):
             errs.append("coordination_backend %r unsupported" % (self.backend,))
         if self.scope not in ("local", "cross-host"):
@@ -118,7 +141,7 @@ class Coordinator:
     def _positive(v, name, optional=False):
         if v is None and optional:
             return None
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
             raise ValueError("%s must be a positive number" % name)
         return v
 
@@ -186,8 +209,9 @@ class Coordinator:
                     if os.path.exists(path):
                         with open(path) as f:
                             st = json.load(f)
-                    st.setdefault("task_id", task_id)
-                    st.setdefault("counter", 0)
+                        self._check_state(st, task_id)
+                    else:
+                        st = {"task_id": task_id, "counter": 0}
                     result, changed = fn(st, self.clock())
                     if changed:
                         tmp = "%s.%s.tmp" % (path, uuid.uuid4().hex)
@@ -201,6 +225,43 @@ class Coordinator:
                     fcntl.flock(lk, fcntl.LOCK_UN)
         except (OSError, ValueError) as e:  # unreadable or corrupt state: fail closed
             return self._deny(task_id, surface, owner_id, "state_error", "%s: %s" % (type(e).__name__, e))
+
+    @staticmethod
+    def _check_state(st, task_id):
+        """Structural validation of a loaded task file; any problem raises ValueError (state_error, no write)."""
+        if not isinstance(st, dict):
+            raise ValueError("state is not an object")
+        if st.get("task_id") != task_id:
+            raise ValueError("stored task_id does not match the task")
+        ctr = st.get("counter")
+        if not isinstance(ctr, int) or isinstance(ctr, bool) or ctr < 0:
+            raise ValueError("counter is not a non-negative integer")
+        claim = st.get("claim")
+        if claim is not None:
+            if not isinstance(claim, dict):
+                raise ValueError("claim is not an object")
+            for k in ("surface", "owner_id", "receipt_id"):
+                if not isinstance(claim.get(k), str) or not claim[k]:
+                    raise ValueError("claim.%s is not a non-empty string" % k)
+            if not _pos_int(claim.get("fencing_token")) or claim["fencing_token"] > ctr:
+                raise ValueError("claim.fencing_token is not a positive integer within the counter")
+            if not _finite(claim.get("expires_at")):
+                raise ValueError("claim.expires_at is not a finite number")
+            rs = claim.get("recurring_seconds")
+            if rs is not None and not (_finite(rs) and rs > 0):
+                raise ValueError("claim.recurring_seconds is invalid")
+        asg = st.get("assignment")
+        if asg is not None:
+            if not isinstance(asg, dict):
+                raise ValueError("assignment is not an object")
+            for k in ("surface", "owner_id"):
+                if not isinstance(asg.get(k), str) or not asg[k]:
+                    raise ValueError("assignment.%s is not a non-empty string" % k)
+        due = st.get("next_due_at")
+        if due is not None and not _finite(due):
+            raise ValueError("next_due_at is not a finite number")
+        if "completed" in st and not isinstance(st["completed"], bool):
+            raise ValueError("completed is not a boolean")
 
     def _receipt(self, st, claim, execute, status, now):
         return {"task_id": st["task_id"], "surface": claim["surface"], "owner_id": claim["owner_id"],
@@ -297,13 +358,14 @@ class Coordinator:
             resp = json.loads(p.stdout)
         except ValueError:
             return self._deny(task_id, surface, owner_id, "backend_invalid", "coordination command did not return JSON")
-        why = self._bad_response(op, req, resp)
+        why = self._bad_response(op, req, resp, self.clock())
         if why:
             return self._deny(task_id, surface, owner_id, "backend_invalid", why)
         accepted = resp.get("accepted") is True
         out = {"task_id": task_id, "surface": surface, "owner_id": owner_id,
-               "receipt_id": resp.get("receipt_id") or None, "fencing_token": resp.get("fencing_token"),
-               "expires_at": resp.get("expires_at"), "accepted": accepted,
+               "receipt_id": resp.get("receipt_id") or None,
+               "fencing_token": resp.get("fencing_token") if accepted else None,
+               "expires_at": resp.get("expires_at") if accepted else None, "accepted": accepted,
                "execute": bool(accepted and op == "acquire" and resp.get("execute") is True),
                "owner": resp.get("owner"), "status": str(resp.get("status") or ("accepted" if accepted else "denied")),
                "reason": resp.get("reason") if isinstance(resp.get("reason"), str) else None}
@@ -312,7 +374,7 @@ class Coordinator:
         return out
 
     @staticmethod
-    def _bad_response(op, req, resp):
+    def _bad_response(op, req, resp, now):
         if not isinstance(resp, dict):
             return "response is not a JSON object"
         if resp.get("atomic") is not True:
@@ -329,6 +391,15 @@ class Coordinator:
                     return "response receipt_id does not match the request"
             if op in ("acquire", "renew"):
                 ft = resp.get("fencing_token")
-                if ft is None or ft == "" or isinstance(ft, bool):
-                    return "accepted response lacks fencing_token"
+                if not _valid_token(ft):
+                    return "accepted response fencing_token is missing or not a positive integer / safe opaque string"
+                exp = resp.get("expires_at")
+                if not _finite(exp):
+                    return "accepted response expires_at is missing or not a finite number"
+                if exp <= now:
+                    return "accepted response expires_at is not in the future"
+            elif resp.get("expires_at") is not None and not _finite(resp.get("expires_at")):
+                return "response expires_at is not a finite number"
+            if "next_due_at" in resp and resp["next_due_at"] is not None and not _finite(resp["next_due_at"]):
+                return "response next_due_at is not a finite number"
         return None

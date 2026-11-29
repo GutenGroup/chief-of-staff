@@ -5,6 +5,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -160,6 +161,70 @@ class LocalTests(unittest.TestCase):
         self.assertFalse(r["execute"] or r["accepted"])
         self.assertEqual(r["status"], "state_error")
 
+    def test_nonfinite_or_invalid_lease_and_recurring_denied(self):
+        for bad in (float("nan"), float("inf"), -1, 0, True, "5", None):
+            r = self.c.acquire("t", "claude", "o1", lease_seconds=bad)
+            self.assertFalse(r["accepted"] or r["execute"], bad)
+            self.assertEqual(r["status"], "invalid_argument")
+        for bad in (float("nan"), float("inf"), -1, 0, False):
+            r = self.c.acquire("t", "claude", "o1", recurring_seconds=bad)
+            self.assertEqual(r["status"], "invalid_argument", bad)
+        a = self.c.acquire("t", "claude", "o1", lease_seconds=10)
+        for bad in (float("nan"), float("inf"), 0):
+            self.assertEqual(self.c.renew("t", "claude", "o1", a["receipt_id"], lease_seconds=bad)["status"], "invalid_argument")
+        self.assertEqual(self.c.acquire("t", "claude", "o1")["status"], "idempotent")  # claim untouched
+
+    def test_timeout_must_be_finite_positive_bounded(self):
+        for bad in (0, -1, float("nan"), float("inf"), True, "30", 10 ** 6):
+            c = cc.Coordinator(cfg(self.d, coordination_backend="command", coordination_scope="cross-host",
+                                   coordination_command=[sys.executable], coordination_timeout_seconds=bad))
+            self.assertFalse(c.status()["ok"], bad)
+            self.assertFalse(c.acquire("t", "claude", "o1")["accepted"])
+        ok = cc.Coordinator(cfg(self.d, coordination_backend="command", coordination_scope="cross-host",
+                                coordination_command=[sys.executable], coordination_timeout_seconds=2.5))
+        self.assertTrue(ok.status()["ok"])
+
+    def _state_path(self, task_id="t"):
+        return os.path.join(self.d, "tasks", cc._task_key(task_id) + ".json")
+
+    def test_malformed_or_foreign_state_is_state_error_and_untouched(self):
+        a = self.c.acquire("t", "claude", "o1")
+        path = self._state_path()
+        good = json.load(open(path))
+        cases = {
+            "other-task": dict(good, task_id="other"), "no-task-id": {k: v for k, v in good.items() if k != "task_id"},
+            "list": [1], "counter-str": dict(good, counter="1"), "counter-neg": dict(good, counter=-1),
+            "counter-bool": dict(good, counter=True), "claim-list": dict(good, claim=[1]),
+            "claim-no-expiry": dict(good, claim={k: v for k, v in good["claim"].items() if k != "expires_at"}),
+            "claim-expiry-str": dict(good, claim=dict(good["claim"], expires_at="9")),
+            "claim-fence-zero": dict(good, claim=dict(good["claim"], fencing_token=0)),
+            "claim-fence-above-counter": dict(good, claim=dict(good["claim"], fencing_token=99)),
+            "claim-fence-float": dict(good, claim=dict(good["claim"], fencing_token=1.5)),
+            "claim-owner-int": dict(good, claim=dict(good["claim"], owner_id=5)),
+            "assignment-list": dict(good, assignment=[1]), "due-str": dict(good, next_due_at="x"),
+            "completed-str": dict(good, completed="no"),
+        }
+        for name, st in cases.items():
+            with open(path, "w") as f:
+                json.dump(st, f)
+            before = open(path).read()
+            for fn in (lambda: self.c.acquire("t", "codex", "o2"), lambda: self.c.acquire("t", "claude", "o1"),
+                       lambda: self.c.renew("t", "claude", "o1", a["receipt_id"]),
+                       lambda: self.c.release("t", "claude", "o1", a["receipt_id"]),
+                       lambda: self.c.assign("t", "claude", "codex", "o2", "x")):
+                r = fn()
+                self.assertFalse(r["accepted"] or r["execute"], name)
+                self.assertEqual(r["status"], "state_error", name)
+            self.assertEqual(open(path).read(), before, name)  # never cleared or rewritten
+
+    def test_nonfinite_json_numbers_in_state_rejected(self):
+        self.c.acquire("t", "claude", "o1")
+        path = self._state_path()
+        st = json.load(open(path))
+        st["claim"]["expires_at"] = float("nan")
+        json.dump(st, open(path, "w"))  # writes NaN literal
+        self.assertEqual(self.c.acquire("t", "codex", "o2")["status"], "state_error")
+
     def test_cross_host_scope_without_driver_rejected(self):
         c = cc.Coordinator(cfg(self.d, coordination_scope="cross-host"))
         self.assertFalse(c.status()["ok"])
@@ -219,7 +284,7 @@ class CommandTests(unittest.TestCase):
 
     GOOD = ("print(json.dumps({'atomic': True, 'accepted': True, 'execute': True, 'task_id': req['task_id'],"
             " 'surface': req['surface'], 'owner_id': req['owner_id'], 'receipt_id': req.get('receipt_id') or 'r1',"
-            " 'fencing_token': 7, 'expires_at': 99, 'status': 'acquired'}))")
+            " 'fencing_token': 7, 'expires_at': time.time() + 3600, 'status': 'acquired'}))")
 
     def test_good_driver(self):
         c = self.cmd(self.GOOD)
@@ -229,6 +294,43 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((r["receipt_id"], r["fencing_token"]), ("r1", 7))
         self.assertTrue(c.renew("t", "codex", "o1", "r1")["accepted"])
         self.assertFalse(c.renew("t", "codex", "o1", "r1")["execute"])
+
+    def test_command_expiry_must_be_finite_and_future(self):
+        t0 = "'expires_at': time.time() + 3600"
+        for repl in ("'expires_at': 99", "'expires_at': time.time() - 1", "'expires_at': float('nan')",
+                     "'expires_at': float('inf')", "'expires_at': '9999999999'", "'expires_at': True",
+                     "'expires_at': None", "'expires_at': [1]"):
+            r = self.assert_denied(self.GOOD.replace(t0, repl))
+            self.assertEqual(r["status"], "backend_invalid", repl)
+        self.assert_denied(self.GOOD.replace(t0 + ",", ""))
+        c = self.cmd(self.GOOD.replace(t0, "'expires_at': time.time() - 1"))
+        self.assertFalse(c.renew("t", "codex", "o1", "r1")["accepted"])
+
+    def test_command_expiry_uses_injected_clock(self):
+        body = self.GOOD.replace("time.time() + 3600", "5000.0")
+        base = dict(coordination_backend="command", coordination_scope="cross-host",
+                    coordination_command=driver(self.tmp, body))
+        self.assertTrue(cc.Coordinator(cfg(self.tmp, **base), clock=lambda: 4999.0).acquire("t", "codex", "o1")["execute"])
+        r = cc.Coordinator(cfg(self.tmp, **base), clock=lambda: 5000.0).acquire("t", "codex", "o1")
+        self.assertFalse(r["execute"] or r["accepted"])
+
+    def test_release_allows_past_expiry_but_not_malformed(self):
+        past = self.GOOD.replace("time.time() + 3600", "1.0")
+        self.assertTrue(self.cmd(past).release("t", "codex", "o1", "r1")["accepted"])
+        bad = self.GOOD.replace("time.time() + 3600", "float('nan')")
+        self.assertFalse(self.cmd(bad).release("t", "codex", "o1", "r1")["accepted"])
+
+    def test_command_fencing_token_validated(self):
+        for tok in ("0", "-3", "1.5", "True", "None", "''", "'  '", "[7]", "{}", "float('nan')", "'a' * 300", "'x\\ny'"):
+            self.assert_denied(self.GOOD.replace("'fencing_token': 7", "'fencing_token': %s" % tok))
+        r = self.cmd(self.GOOD.replace("'fencing_token': 7", "'fencing_token': 'opaque-9'")).acquire("t", "codex", "o1")
+        self.assertEqual(r["fencing_token"], "opaque-9")
+
+    def test_denial_does_not_leak_receipt_fields(self):
+        body = ("print(json.dumps({'atomic': True, 'accepted': False, 'task_id': req['task_id'],"
+                " 'surface': req['surface'], 'owner_id': req['owner_id'], 'expires_at': 5, 'fencing_token': 3}))")
+        r = self.cmd(body).acquire("t", "claude", "o1")
+        self.assertEqual((r["expires_at"], r["fencing_token"]), (None, None))
 
     def test_request_shape(self):
         body = ("open(%r, 'w').write(json.dumps(req))\n" % os.path.join(self.tmp, "req.json")) + self.GOOD
