@@ -67,7 +67,8 @@ Then start a session titled **⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅
 
 The ChatGPT edition is the five role instructions (Chief of Staff, Production VP, Communication VP, project COO, Helm),
 written for ChatGPT, plus three read-only tools: explain a role, show a demo brief, and point to the install. The tools
-hold no user data. It has no Claude Code scripts, hooks or Workspace panel, so nothing runs on a schedule.
+hold no user data. It has no Claude Code scripts, hooks or Workspace panel. With this repository installed, Codex can
+also mirror every role as a project and run a report-only Chief of Staff pass on a schedule: [docs/CODEX.md](docs/CODEX.md).
 
 It is not in OpenAI's directory: version 1.5.6 is in their review, and the 1.7.x edition has not been submitted. These
 are the other routes OpenAI documents (checked 2026-11-28). Their pages and your plan decide what you see.

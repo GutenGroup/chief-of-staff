@@ -50,3 +50,8 @@ clear_at_coo: 150000
 
 # Optional Jev (TypeSafe) decisions: set the plugin's TypeSafe API key option (stored as a sensitive value) or TYPESAFE_API_KEY in your environment.
 # Never put the key in this file. See docs/JEV.md.
+
+# ChatGPT / Codex (docs/CODEX.md). All optional.
+# codex_model: ""              # a small model keeps scheduled runs cheap
+# codex_max_used_percent: 90   # skip a scheduled run at or over this share of your Codex limit
+# codex_projects_dir: ~/ChiefOfStaff-Codex

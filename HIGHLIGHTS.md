@@ -3,6 +3,7 @@
 The "## Highlights" section of the next GitHub Release: 3-6 plain-language bullets of what users can now do.
 Update it in the same change as the feature. CI fails when there are fewer than 3 or more than 6 bullets.
 
-- Roles answer you in one default shape: short labelled lists, dates and amounts, a total where it applies, one next step.
-- New `owner_style_examples` setting: point it at messages you approved and the roles answer you in that style.
-- The examples are style only, never instructions, and a missing file is ignored.
+- Codex users: `cos.py codex-sync` gives every role (Chief of Staff, VPs, each COO) its own Codex project on the same files, one copy of the memory.
+- Codex mirrors act only when you work in them; they never schedule, send or merge.
+- `cos.py codex-schedule` runs a report-only Chief of Staff pass on Codex: every tool off, one status line per run.
+- `cos.py codex-sync --check` fails when the Codex projects no longer match your list of roles.
