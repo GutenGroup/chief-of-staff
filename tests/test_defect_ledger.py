@@ -14,14 +14,16 @@ class LedgerTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.c = Coordinator(dict(primary_surface='codex', enabled_surfaces=['codex','claude'], coordination_dir=self.tmp.name), clock=lambda:1795982400.)
-        self.claim = self.c.acquire('defect-task','codex','chief')
         fixture = fixtures.DefectTests(); fixture.setUp()
         self.receipt = fixture.discover()
+        from cos_defect_host import defect_task_id
+        self.task_id=defect_task_id(self.receipt['resource'],self.receipt['cases'])
+        self.claim = self.c.acquire(self.task_id,'codex','chief')
         self.event = dict(event_id='found-1',kind='discovery',defect_id='defect-1',receipt_ids=['found'])
     def apply(self, **kw):
         args = dict(event=self.event, roster=ROSTER, trusted_receipts=[self.receipt])
         args.update(kw)
-        return self.c.defect_transition('defect-task','codex','chief',self.claim['receipt_id'], **args)
+        return self.c.defect_transition(self.task_id,'codex','chief',self.claim['receipt_id'], **args)
     def test_existing_ledger_persists_transition_and_replay(self):
         result = self.apply()
         self.assertTrue(result['accepted'],result)
@@ -53,16 +55,16 @@ class HostTests(LedgerTests):
         def read(ids):
             seen.append(ids); return [self.receipt]
         host=DefectHost(self.c,surface='codex',owner_id='chief',roster_reader=lambda:ROSTER,receipt_reader=read)
-        self.assertTrue(host.advance('defect-task',self.claim,self.event)['accepted'])
+        self.assertTrue(host.advance(self.task_id,self.claim,self.event)['accepted'])
         self.assertEqual(seen,[('found',)])
-        self.assertEqual(host.snapshot('defect-task',self.claim)['workflow']['phase'],'open')
+        self.assertEqual(host.snapshot(self.task_id,self.claim)['workflow']['phase'],'open')
     def test_no_resolver_or_failed_read_retains_claim(self):
         from cos_defect_host import DefectHost
         for read in (None,lambda ids:[]):
             host=DefectHost(self.c,surface='codex',owner_id='chief',roster_reader=lambda:ROSTER,receipt_reader=read)
-            result=host.advance('defect-task',self.claim,self.event)
+            result=host.advance(self.task_id,self.claim,self.event)
             self.assertFalse(result['accepted']); self.assertTrue(result['claim_retained'])
-        self.assertFalse(self.c.acquire('defect-task','claude','other')['execute'])
+        self.assertFalse(self.c.acquire(self.task_id,'claude','other')['execute'])
     def test_resource_and_original_case_identity_are_stable(self):
         from cos_defect_host import defect_task_id
         one=defect_task_id(self.receipt['resource'],self.receipt['cases'])
@@ -71,10 +73,10 @@ class HostTests(LedgerTests):
 
 class AuthorityTests(LedgerTests):
     def request(self):
-        return dict(op='defect_transition',task_id='defect-task',surface='codex',owner_id='chief',
+        return dict(op='defect_transition',task_id=self.task_id,surface='codex',owner_id='chief',
                     receipt_id=self.claim['receipt_id'],event=self.event)
     def test_pure_authority_needs_nonserialized_actual_context(self):
-        state=dict(task_id='defect-task',counter=self.claim['fencing_token'],claim=dict(surface='codex',owner_id='chief',
+        state=dict(task_id=self.task_id,counter=self.claim['fencing_token'],claim=dict(surface='codex',owner_id='chief',
                   receipt_id=self.claim['receipt_id'],fencing_token=self.claim['fencing_token'],acquired_at=1795982400.,expires_at=1795983300.,recurring_seconds=None))
         before=json.loads(json.dumps(state))
         req=self.request()
@@ -99,7 +101,7 @@ class CommandContractTests(LedgerTests):
     def test_command_serializes_only_ids_and_checks_exact_atomic_event(self):
         actual=self.apply();actual['atomic']=True
         command,capture=self.command(actual)
-        result=command.defect_transition('defect-task','codex','chief',self.claim['receipt_id'],event=self.event,
+        result=command.defect_transition(self.task_id,'codex','chief',self.claim['receipt_id'],event=self.event,
                                        roster=ROSTER,trusted_receipts=[self.receipt],policy={'receipt_max_age_seconds':86400})
         self.assertTrue(result['accepted'],result);self.assertFalse(result['execute'])
         sent=json.loads(capture.read_text())
@@ -111,5 +113,19 @@ class CommandContractTests(LedgerTests):
         for events in (False,[],[dict(event_id='different',digest='wrong')]):
             response=copy.deepcopy(actual);response['workflow']['events']=events
             command,_capture=self.command(response)
-            result=command.defect_transition('defect-task','codex','chief',self.claim['receipt_id'],event=self.event,roster=ROSTER,trusted_receipts=[self.receipt])
+            result=command.defect_transition(self.task_id,'codex','chief',self.claim['receipt_id'],event=self.event,roster=ROSTER,trusted_receipts=[self.receipt])
             self.assertFalse(result['accepted']);self.assertFalse(result['execute'])
+
+    def test_acceptance_edit_does_not_fork_the_same_issue_barrier(self):
+        from cos_defect_host import defect_task_id
+        cases=[dict(self.receipt['cases'][0],expected_digest='new-owner-check')]
+        self.assertEqual(self.task_id,defect_task_id(self.receipt['resource'],cases))
+
+    def test_an_alternate_task_id_cannot_bypass_original_defect_scope(self):
+        alternate=self.c.acquire('different-attempt-id','codex','chief')
+        result=self.c.defect_transition('different-attempt-id','codex','chief',alternate['receipt_id'],
+                                       event=self.event,roster=ROSTER,trusted_receipts=[self.receipt])
+        self.assertFalse(result['accepted'])
+        self.assertEqual(result['status'],'identity_mismatch')
+        self.assertTrue(self.apply()['accepted'])
+        self.assertFalse(self.c.acquire(self.task_id,'claude','other-owner')['execute'])

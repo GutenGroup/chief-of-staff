@@ -10,12 +10,17 @@ import copy
 from cos_learning import event_digest
 
 
-def defect_task_id(resource, cases):
-    """Stable across surfaces and attempts; origin/repository are identity parts."""
+def defect_task_id(resource, cases=None):
+    """One barrier per origin/repository/record, across all acceptance edits.
+
+    Cases are validated when supplied, but never fork the issue ownership key.
+    Original cases remain immutable lifecycle evidence until explicit resolution.
+    """
     if type(resource) is not dict or set(resource) != {'origin','repository','record_id'}:
         raise ValueError('canonical_resource_required')
     if not all(type(v) is str and v.strip() == v and v for v in resource.values()):
         raise ValueError('canonical_resource_required')
+    if cases is None:return 'chief-of-staff:defect:'+event_digest(resource)
     if type(cases) is not list or not cases:
         raise ValueError('original_cases_required')
     normalized = []
@@ -25,7 +30,7 @@ def defect_task_id(resource, cases):
         normalized.append({k:row[k] for k in ('case_id','input_digest','expected_digest')})
     if len({c['case_id'] for c in normalized}) != len(normalized):
         raise ValueError('case_identity_duplicate')
-    return 'chief-of-staff:defect:' + event_digest([resource, sorted(normalized,key=lambda c:c['case_id'])])
+    return 'chief-of-staff:defect:' + event_digest(resource)
 
 
 class DefectHost:

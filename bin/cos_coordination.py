@@ -249,6 +249,15 @@ class Coordinator:
         if (type(context) is not dict or not {'roster','trusted_receipts'}<=set(context)
             or set(context)-{'roster','trusted_receipts','policy'}):
             return self._deny(task_id,surface,owner_id,'unsupported','actual authority readback context required'),False
+        if (type(context['roster']) is not list or type(context['trusted_receipts']) is not list
+            or context.get('policy') is not None and type(context['policy']) is not dict):
+            return self._deny(task_id,surface,owner_id,'proof_rejected','invalid authority readback context'),False
+        from cos_defect_host import defect_task_id
+        selected_ids=event.get('receipt_ids') if type(event.get('receipt_ids')) is list else []
+        sources=[p for p in context['trusted_receipts'] if type(p) is dict and p.get('receipt_id') in selected_ids]
+        binding=(st.get('defect_workflow') or {}).get('resource') or (sources[0].get('resource') if sources else None)
+        if task_id!=defect_task_id(binding):
+            return self._deny(task_id,surface,owner_id,'identity_mismatch','defect task key must bind the canonical origin/repository/record'),False
         from cos_defects import transition_defect
         result=transition_defect(st.get('defect_workflow'),event,roster=context['roster'],
                                  trusted_receipts=context['trusted_receipts'],policy=context.get('policy'),
@@ -374,6 +383,8 @@ class Coordinator:
         ctr = st.get("counter")
         if not isinstance(ctr, int) or isinstance(ctr, bool) or ctr < 0:
             raise ValueError("counter is not a non-negative integer")
+        if st.get('defect_workflow') is not None and type(st['defect_workflow']) is not dict:
+            raise ValueError('invalid stored defect workflow')
         claim = st.get("claim")
         if claim is not None:
             if not isinstance(claim, dict):
