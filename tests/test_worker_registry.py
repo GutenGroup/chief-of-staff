@@ -8,14 +8,14 @@ from cos_worker_registry import register_worker
 class WorkerRegistryTests(unittest.TestCase):
     def setUp(self):
         self.registry={'chief':{'threadId':'chief','hostId':'local'},'roles':[{'role':'Product','threadId':'coo','hostId':'local'}],'workers':[], 'claims':{'existing':'preserve'}, 'futureField':[1]}
-        self.observation={'threadId':'worker','hostId':'local','ownerRole':'Product','taskId':'task','cwd':'/Users/owner/product/subdir'}
-        self.roots={'Product':['/Users/owner/product']}
+        self.observation={'threadId':'worker','hostId':'local','ownerRole':'Product','taskId':'task','cwd':'/srv/fixture/product/subdir'}
+        self.roots={'Product':['/srv/fixture/product']}
     def call(self, **kwargs):
         return register_worker(self.registry,self.observation,self.roots,**kwargs)
     def test_register_and_idempotent_merge_preserves_unknown_state(self):
         before=copy.deepcopy(self.registry); result=self.call()
         self.assertTrue(result['ok']);self.assertEqual(self.registry,before)
-        self.assertEqual(result['worker']['projectRoot'],'/Users/owner/product')
+        self.assertEqual(result['worker']['projectRoot'],'/srv/fixture/product')
         self.assertEqual(result['registry']['claims'],before['claims'])
         result['registry']['workers'][0]['future']='keep';self.registry=result['registry']
         again=self.call();self.assertTrue(again['ok']);self.assertEqual(len(again['registry']['workers']),1)
@@ -31,7 +31,7 @@ class WorkerRegistryTests(unittest.TestCase):
         self.registry['workers']=[dict(self.observation,doNotRestore=True)]
         self.assertFalse(self.call()['ok'])
     def test_owner_task_duplicate_and_cwd_conflicts_fail_closed(self):
-        for change in ({'ownerRole':'Chief_of_Staff'},{'taskId':'other'},{'cwd':'/Users/owner/product/other'}):
+        for change in ({'ownerRole':'Chief_of_Staff'},{'taskId':'other'},{'cwd':'/srv/fixture/product/other'}):
             self.registry['workers']=[dict(self.observation,**change)]
             self.assertFalse(self.call()['ok'])
         self.registry['workers']=[dict(self.observation),dict(self.observation)]
@@ -39,9 +39,9 @@ class WorkerRegistryTests(unittest.TestCase):
         self.registry['workers']=[dict(self.observation,threadId='other')]
         self.assertFalse(self.call()['ok'])
     def test_cwd_requires_exact_root_or_descendant(self):
-        for cwd in ('/tmp/work','/private/tmp/work','/Users/owner/product-copy','/Users/owner/product/../other','relative','/Users/owner'):
+        for cwd in ('/tmp/work','/private/tmp/work','/srv/fixture/product-copy','/srv/fixture/product/../other','relative','/srv/fixture'):
             self.observation['cwd']=cwd;self.assertFalse(self.call()['ok'],cwd)
-        self.observation['cwd']='/Users/owner/product';self.assertTrue(self.call()['ok'])
+        self.observation['cwd']='/srv/fixture/product';self.assertTrue(self.call()['ok'])
         self.roots['Product']=['/tmp/owner/project'];self.assertFalse(self.call()['ok'])
     def test_same_id_different_host_is_distinct_and_archive_is_host_scoped(self):
         self.assertTrue(self.call(archive_manifest=[{'threadId':'worker','hostId':'remote'}])['ok'])
