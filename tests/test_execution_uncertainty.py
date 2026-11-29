@@ -3,6 +3,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -74,6 +75,20 @@ class AdapterUncertaintyTests(unittest.TestCase):
             adapters.execute('codex',str(self.exe),self.decision,'fixture',str(self.root),str(self.root/'answer'))
         self.assertTrue((self.root/'effect.txt').exists())
         self.assertEqual(caught.exception.reason,'provider_nonzero_exit')
+
+    def test_reaped_parent_pid_is_not_signaled_again(self):
+        class Reaped:
+            pid=424242
+            returncode=None
+            def communicate(self,**_kw):
+                self.returncode=0
+                raise subprocess.TimeoutExpired(['fixture'],1,output=b'{"type":"thread.started","thread_id":"actual-session"}\n')
+            def poll(self):return self.returncode
+        with mock.patch.object(adapters.subprocess,'Popen',return_value=Reaped()),mock.patch.object(adapters.os,'killpg') as signal:
+            with self.assertRaises(adapters.ExecutionUncertain) as caught:
+                adapters.execute('codex','fixture',self.decision,'',str(self.root),str(self.root/'answer'),timeout_seconds=0)
+        signal.assert_not_called()
+        self.assertEqual(adapters.identity('codex',caught.exception.execution),'actual-session')
 
 
 class RuntimeUncertaintyTests(unittest.TestCase):

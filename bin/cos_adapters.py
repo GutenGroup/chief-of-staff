@@ -92,6 +92,11 @@ def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
     def stop_and_drain():
         import signal
         for sig in (signal.SIGTERM,signal.SIGKILL):
+            if process.returncode is not None:
+                # Reaped PIDs can be reused. Preserve uncertainty rather than
+                # signal an unpinned group that may now belong to another job.
+                stop_errors.append('parent_already_reaped')
+                return tuple(partial)
             try:
                 os.killpg(process.pid,sig)
             except ProcessLookupError:
