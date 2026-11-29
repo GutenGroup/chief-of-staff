@@ -1461,6 +1461,9 @@ def main(argv):
         return cmd_savings(rest)
     if cmd == "list-coos":
         return cmd_list_coos()
+    if cmd.startswith("codex-"):
+        # Help and argument validation must not create caches through lazy helper imports.
+        sys.dont_write_bytecode = True
     if cmd == "codex-organize":
         import cos_organization
         return cos_organization.cmd(rest)
