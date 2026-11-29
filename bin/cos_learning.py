@@ -148,6 +148,13 @@ def _token(value, name, limit=256):
     return value
 
 
+def _quote(value):
+    if (type(value) is not str or not value.strip() or len(value) > 8192
+            or any(char != '\t' and not char.isprintable() for char in value)):
+        raise ValueError('invalid exact one-line lesson quote')
+    return value
+
+
 def _time(value):
     if type(value) is not str or not STAMP.fullmatch(value):
         raise ValueError('timestamp must be UTC RFC3339')
@@ -186,7 +193,7 @@ def _event(value):
         raise ValueError('invalid event kind or provenance')
     _shape(value['lesson_ref'], {'source_id', 'revision', 'quote'}, 'lesson reference')
     for key, text in value['lesson_ref'].items():
-        _token(text, 'lesson reference ' + key, 8192 if key == 'quote' else 512)
+        _quote(text) if key == 'quote' else _token(text, 'lesson reference ' + key, 512)
     evidence = value['evidence_refs']
     if type(evidence) is not list or len(evidence) > 64 or len(set(map(canonical_json, evidence))) != len(evidence):
         raise ValueError('invalid evidence references')
@@ -547,6 +554,15 @@ class LearningLocal(LearningCommand):
                     raise ValueError('learning targets alias the same physical file')
                 identities.add(identity)
 
+    def _origin_verified(self, event):
+        if not callable(self.owner_validator):
+            return False, False
+        try:
+            return self.owner_validator(event) is True, False
+        except Exception:
+            # Provenance checks may be unavailable. Never expose their text or mint authority.
+            return False, True
+
     @staticmethod
     def _bytes(path):
         if not path.exists():
@@ -721,9 +737,10 @@ class LearningLocal(LearningCommand):
                 if row['role_id'] != role_id or row['scope'] != scope['work_scope'] or row['origin_kind'] not in ('owner', 'unknown'):
                     continue
                 prior = state['events'].get(row['event_id'])
-                if not (prior and prior.get('digest') == event_digest(row)) and not (
-                        callable(self.owner_validator) and self.owner_validator(row) is True):
-                    return dict(base, gap='learning_history_origin_unverified')
+                if not (prior and prior.get('digest') == event_digest(row)):
+                    verified, unavailable = self._origin_verified(row)
+                    if not verified:
+                        return dict(base, gap='learning_origin_verification_unavailable' if unavailable else 'learning_history_origin_unverified')
             found = [row for row in events if row['event_id'] == eid] if eid else []
             if eid and any(event_digest(row) != digest for row in found):
                 return dict(base, status='conflict', gap='learning_event_payload_conflict')
@@ -736,9 +753,11 @@ class LearningLocal(LearningCommand):
                     current = {'role_md': self._revision(role_raw), 'bus': self._revision(bus_raw)}
                     if current != expected_revisions:
                         return dict(base, status='conflict', gap='learning_revision_conflict')
-                    if event['origin_kind'] in ('owner', 'unknown') and not (
-                            callable(self.owner_validator) and self.owner_validator(event) is True):
-                        return dict(base, status='unsupported', gap='trusted_origin_verification_required')
+                    if event['origin_kind'] in ('owner', 'unknown'):
+                        verified, unavailable = self._origin_verified(event)
+                        if not verified:
+                            return dict(base, status='pending' if unavailable else 'unsupported',
+                                        gap='learning_origin_verification_unavailable' if unavailable else 'trusted_origin_verification_required')
                     graph = lesson_delta(role_id=role_id, events=events + [event], consumed=[], now=self.clock(), scope=scope)
                     if event['kind'] == 'correction' and graph['conflicts']:
                         return dict(base, status='conflict', gap='learning_correction_conflict')
@@ -756,7 +775,7 @@ class LearningLocal(LearningCommand):
                     return dict(base, status='conflict', gap='learning_consumption_predates_event')
                 if self._role_wire(found[0]).encode('utf-8') not in (role_raw or b''):
                     return dict(base, gap='learning_projection_incomplete')
-                key = ('role_id', 'surface_id', 'account_id', 'host_id', 'context_id', 'event_id', 'event_digest')
+                key = ('role_id', 'surface_id', 'account_id', 'host_id', 'context_id', 'event_id', 'event_digest', 'application_evidence_id')
                 prior = [r for r in state['consumed'] if all(r.get(k) == consumption.get(k) for k in key)]
                 if prior and consumption not in prior:
                     return dict(base, status='conflict', gap='learning_consumption_payload_conflict')

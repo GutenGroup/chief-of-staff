@@ -44,6 +44,15 @@ def delta(events, consumed=None, **changes):
 
 
 class LearningTest(unittest.TestCase):
+    def test_exact_one_line_quote_keeps_spaces_tabs_and_rejects_controls(self):
+        event = lesson()
+        event['lesson_ref']['quote'] = '\t  Preserve these exact owner words.  \t'
+        self.assertEqual(delta([event])['reload_ids'], [event['event_id']])
+        self.assertEqual(event['lesson_ref']['quote'], '\t  Preserve these exact owner words.  \t')
+        for quote in ('', ' \t', 'a\nb', 'a\rb', 'a\x00b', 'a\x1bb', 'a\x7fb'):
+            event['lesson_ref']['quote'] = quote
+            with self.subTest(quote=quote), self.assertRaises(ValueError):
+                delta([event])
     def test_exact_replay_dedup_and_immutable_input(self):
         event = lesson()
         original = copy.deepcopy(event)
@@ -501,6 +510,42 @@ class LocalTest(unittest.TestCase):
         self.assertFalse(old['reload_ids'])
         self.assertEqual(new['reload_ids'], [event['event_id']])
         self.assertIsNone(snapshot['consumed'][0]['application_evidence_id'])
+
+    def test_access_and_each_application_proof_are_distinct_immutable_stages(self):
+        event = lesson()
+        self.assertTrue(self.publish(event)['ok'])
+        access = read(event, context_id=self.scope['context_id'])
+        first = dict(access, consumed_at='2026-11-29T17:01:00Z', application_evidence_id='independent-check:case-1')
+        second = dict(access, consumed_at='2026-11-29T17:02:00Z', application_evidence_id='independent-check:case-2')
+        for record in (access, first, first, second, second):
+            self.assertTrue(self.client.consume('Acme', self.scope, record)['ok'])
+        changed = dict(first, consumed_at='2026-11-29T17:03:00Z')
+        self.assertEqual(self.client.consume('Acme', self.scope, changed)['status'], 'conflict')
+        snapshot = self.client.read('Acme', self.scope)['receipt']
+        self.assertEqual(snapshot['consumed'], [access, first, second])
+        self.assertNotIn('verified_applied', snapshot)
+
+    def test_local_exact_quote_projection_preserves_whitespace(self):
+        event = lesson()
+        event['lesson_ref']['quote'] = '\t Exact lesson with surrounding whitespace.  \t'
+        self.assertTrue(self.publish(event)['ok'])
+        self.assertIn(event['lesson_ref']['quote'].encode(), self.role.read_bytes())
+        snapshot = self.client.read('Acme', self.scope)['receipt']
+        self.assertEqual(snapshot['events'][0]['lesson_ref']['quote'], event['lesson_ref']['quote'])
+
+    def test_provenance_verifier_exception_is_pending_and_publishes_nothing(self):
+        def unavailable(event):
+            raise RuntimeError('sensitive verifier diagnostic must not escape')
+        client = self.make(owner_origin_validator=unavailable)
+        event = lesson(origin_kind='owner')
+        result = self.publish(event, client)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['status'], 'pending')
+        self.assertEqual(result['event_id'], event['event_id'])
+        self.assertEqual(result['gap'], 'learning_origin_verification_unavailable')
+        self.assertNotIn('sensitive', str(result))
+        self.assertFalse(client.bus_file.exists())
+        self.assertEqual(self.role.read_bytes(), self.owner_bytes)
 
     def test_origin_protection_and_immutable_payload_conflict(self):
         owner = lesson(origin_kind='owner')
