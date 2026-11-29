@@ -1063,40 +1063,34 @@ def maintenance_role(ctx):
 
 
 def role_sources(ctx, role, surface=None):
-    folder = ctx.root / "Context" / role["role"]
-    legacy = next((folder / n for n in ("_COO_STATE.md", "_STATE.md", "STATE.md") if (folder / n).is_file()), None)
-    own=folder/('_COO_STATE.'+surface+'.md') if surface else None
-    result={"folder":folder,"goals":folder/'GOALS.md','state':own if own and own.is_file() else legacy,
-            'legacy_state':legacy,'decisions':folder/'decisions','decision_summary':folder/'DECISIONS.md',
-            'legacy_decisions':folder/'_Decisions.md','legacy_report':ctx.fleet/'coo-reports'/(role['role']+'.md'),
-            'charter':folder/'COO_CHARTER.md','lessons':folder/'COO_LESSONS.md',
-            'handoff_claude':folder/'_COO_STATE.claude.md','handoff_codex':folder/'_COO_STATE.codex.md',
-            'role_instructions':ctx.runtime/'skills'/SKILLS.get(role['role'],'project-coo')/'SKILL.md',
-            'runtime_version':ctx.runtime/'VERSION'}
+    from cos_role_sources import resolve_role_sources
+    folder=ctx.root/'Context'/role['role']
     aliases_path=ctx.cfg.get((surface or '')+'_role_sources') or ctx.cfg.get('role_sources_file')
     aliases=read_json(Path(aliases_path).expanduser(),{}) if aliases_path else {}
-    if not isinstance(aliases,dict):raise ValueError('Role sources must be a role-to-source-list object')
-    extra=aliases.get(role['role'],[])
-    if not isinstance(extra,list) or any(not isinstance(path,str) for path in extra):
-        raise ValueError('Configured role sources must be path lists')
-    for i,path in enumerate(extra):
-        source=Path(path).expanduser()
-        result['configured_source_'+str(i)]=source if source.is_absolute() else ctx.root/source
-    if role['role']==maintenance_role(ctx):result['catalog_reviews']=ctx.fleet/'catalog-reviews'
+    if not isinstance(aliases,dict):raise ValueError('Role sources must be a role-to-source binding object')
+    typed=resolve_role_sources(ctx.root,role['role'],aliases.get(role['role']))
+    result={key:Path(value) for key,value in typed.items()}
+    result.update(folder=folder,goals=result.pop('goals_primary'),lessons=result.pop('lesson_log'),
+                  legacy_state=result['state'],decision_summary=result['decisions'],
+                  legacy_decisions=folder/'_Decisions.md',
+                  legacy_report=ctx.fleet/'coo-reports'/(role['role']+'.md'),
+                  handoff_claude=folder/'_COO_STATE.claude.md',handoff_codex=folder/'_COO_STATE.codex.md',
+                  role_instructions=ctx.runtime/'skills'/SKILLS.get(role['role'],'project-coo')/'SKILL.md',
+                  runtime_version=ctx.runtime/'VERSION')
+    # Surface-specific state supplements the historical binding; it never hides it.
+    if surface:result['surface_state']=folder/('_COO_STATE.'+surface+'.md')
     return result
 
 
 def fingerprint(ctx, role, surface=None):
-    """Hash of the role's canonical goals/state/decisions; a change is what wakes its session."""
-    digest = hashlib.sha256()
-    for key, path in sorted(role_sources(ctx, role,surface).items()):
-        if key == "folder" or not path or not Path(path).exists():
-            continue
-        files = sorted(p for p in Path(path).rglob("*") if p.is_file()) if Path(path).is_dir() else [Path(path)]
-        for file in files:
-            digest.update(str(file.relative_to(ctx.root) if ctx.root in file.parents else file).encode())
-            digest.update(file.read_bytes())
-    return digest.hexdigest()
+    """Bounded fixed-source snapshot; never recursively walk a synced tree."""
+    from cos_role_sources import collect_sources
+    paths={key:str(path) for key,path in role_sources(ctx,role,surface).items() if key!='folder' and path}
+    snapshot=collect_sources(paths,timeout=5,required=[])
+    # Observing unchanged bytes again is not a material change or a paid wake.
+    stable={key:{field:row.get(field) for field in ('read_state','revision','excerpts')}
+            for key,row in snapshot['snapshots'].items()}
+    return hashlib.sha256(json.dumps(stable,sort_keys=True).encode()).hexdigest()
 
 
 def skill_text(ctx, role):
@@ -1129,7 +1123,11 @@ ONBOARD = ("ONBOARDING. Read your GOALS and state files now. Make no edits and n
 def verify_onboarding(ctx, role, response, surface=None):
     sources = role_sources(ctx, role,surface)
     data = parse_response(response) or {}
-    goals = sources["goals"].read_text(errors="replace") if sources["goals"].is_file() else ""
+    from cos_role_sources import collect_sources
+    snapshot=collect_sources({"goals":str(sources["goals"])},timeout=5)
+    row=snapshot["snapshots"].get("goals",{})
+    goals=row.get("body") if row.get("read_state")=="read" else ""
+    goals=goals or ""
     quote = data.get("goals_quote")
     checks = {"exact_role": data.get("role") == role["role"],
               "goals_read": bool(goals.strip()) and data.get("goals_source") == str(sources["goals"])
@@ -1238,7 +1236,7 @@ MANDATE = ("MAINTENANCE. Refresh and reconcile catalogs, inspect canonical goals
            'Read and inventory every file in GOAL_INVENTORY_INPUT. Preserve owner-written goals.')
 
 
-def verify_maintenance(ctx, response):
+def verify_maintenance(ctx, response, surface=None):
     data=parse_response(response) or {}
     rows=data.get('goal_inventory')
     if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
@@ -1248,8 +1246,10 @@ def verify_maintenance(ctx, response):
             'complete_inventory':set(by_role)=={folder for _title,folder,_up in ctx.role_rows},
             'useful_receipt':isinstance(data.get('receipt'),str) and len(data['receipt'].strip())>=12}
     for _title,folder,_up in ctx.role_rows:
-        path=ctx.root/'Context'/folder/'GOALS.md'
-        text=path.read_text(errors='replace') if path.is_file() else ''
+        from cos_role_sources import collect_sources
+        path=role_sources(ctx,{'role':folder},surface or ctx.cfg.get('primary_surface'))['goals']
+        source=collect_sources({'goals':str(path)},timeout=5)['snapshots'].get('goals',{})
+        text=(source.get('body') or '') if source.get('read_state')=='read' else ''
         row=by_role.get(folder,{})
         quote=row.get('goals_quote')
         unchecked=re.findall(r'^\s*[-*]\s+\[ \]\s+(.+)$',text,re.M)
@@ -1336,7 +1336,7 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
             run = {"status": "not_executed", "pending": gap("role_skill_missing", role="Chief_of_Staff")}
         else:
             (ctx.state(surface) / "maintenance").mkdir(parents=True, exist_ok=True)
-            inventory=[{'role':folder,'goals_source':str(ctx.root/'Context'/folder/'GOALS.md')}
+            inventory=[{'role':folder,'goals_source':str(role_sources(ctx,{'role':folder},surface)['goals'])}
                        for _title,folder,_up in ctx.role_rows]
             prompt+='\nGOAL_INVENTORY_INPUT:\n'+json.dumps(inventory)+'\n'
             run = run_provider(ctx, surface, chosen["decision"], MAINTENANCE_TASK, prompt,
@@ -1344,7 +1344,7 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
                                str(ctx.state(surface) / "maintenance" / ("%d.answer" % slot)),
                                session_id=(registry.get("chief") or {}).get("threadId"), claim=claim,
                                selected_at=chosen["selected_at"], add_dirs=[str(ctx.root / "Context"), str(ctx.fleet)],
-                               check=lambda text:verify_maintenance(ctx,text),
+                               check=lambda text:verify_maintenance(ctx,text,surface),
                                machine_owned=(registry.get('chief') or {}).get('machineOwned',False),role='Chief_of_Staff')
         if run['status']=='outcome-unknown':
             outcome='unknown'

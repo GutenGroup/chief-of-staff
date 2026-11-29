@@ -236,7 +236,7 @@ def _snapshots(snapshots):
 def _config(config, at):
     required = ('schema', 'surface_id', 'host_id', 'scheduled_for', 'required_purposes_by_kind',
                 'freshness_seconds_by_kind', 'recheck_seconds', 'lesson_inputs', 'roster_proof')
-    optional = ('goal_selection', 'training_inputs', 'account_id', 'context_id')
+    optional = ('goal_selection', 'training_inputs', 'account_id', 'context_id', 'learning_read_aliases')
     if type(config) is not dict or not set(required) <= set(config) or set(config) - set(required) - set(optional):
         raise ValueError('invalid config fields')
     canonical_json(config)
@@ -265,6 +265,14 @@ def _config(config, at):
     for key in ('lesson_inputs', 'training_inputs', 'goal_selection'):
         if key in config and type(config[key]) is not dict:
             raise ValueError('invalid ' + key)
+    aliases=config.get('learning_read_aliases',{})
+    if type(aliases) is not dict or len(aliases)>200:
+        raise ValueError('invalid learning read aliases')
+    for reader,canonical in aliases.items():
+        _tok(reader,'learning reader role')
+        _tok(canonical,'canonical learning role')
+        if canonical in aliases and aliases[canonical] != canonical:
+            raise ValueError('learning aliases must name the canonical writer directly')
     proof = config['roster_proof']
     if proof is not None:
         _closed(proof, ('revision', 'complete', 'expected_role_ids'), 'roster_proof')
@@ -728,8 +736,8 @@ def _consumed_at(rid, cfg, applicable):
     scope, out = lesson['scope'], {}
     for row in lesson['consumed']:
         eid = row['event_id']
-        if eid not in applicable or row['event_digest'] != digests.get(eid) or row['role_id'] != rid \
-                or any(row[k] != scope[k] for k in ('surface_id', 'account_id', 'host_id')) \
+        if eid not in applicable or row['event_digest'] != digests.get(eid) or row['role_id'] != cfg.get('learning_read_aliases',{}).get(rid,rid) \
+                or any(row[k] != scope[k] for k in ('owner_scope', 'brain_scope', 'surface_id', 'account_id', 'host_id')) \
                 or ('context_id' in scope and row.get('context_id') != scope['context_id']):
             continue
         when = _at(row['consumed_at'], 'consumed_at')
@@ -1005,7 +1013,7 @@ def plan_management(*, roster, snapshots, prior_receipts, now, config, verified_
     roles = _roster(roster)
     snaps = _snapshots(snapshots)
     priors = _priors(prior_receipts, roles, cfg, at)
-    for key in ('lesson_inputs', 'training_inputs', 'goal_selection'):
+    for key in ('lesson_inputs', 'training_inputs', 'goal_selection', 'learning_read_aliases'):
         if set(cfg.get(key, {})) - set(roles):
             raise ValueError('foreign role in ' + key)
     for kind in {r['kind'] for r in roles.values()}:
@@ -1121,7 +1129,7 @@ def _row(role, roles, snaps, vetted, prior, cfg, at, receipts):
         if type(sc) is dict and (sc.get('surface_id') != cfg['surface_id'] or sc.get('host_id') != cfg['host_id']
                                  or any(key in cfg and sc.get(key) != cfg[key] for key in ('account_id', 'context_id'))):
             raise ValueError('lesson scope identity differs from the pass')
-        delta = cos_learning.lesson_delta(role_id=rid, events=lesson['events'], consumed=lesson['consumed'],
+        delta = cos_learning.lesson_delta(role_id=cfg.get('learning_read_aliases',{}).get(rid,rid), events=lesson['events'], consumed=lesson['consumed'],
                                           now=_iso(at), scope=sc)
     if delta is None:
         gaps.add('lesson_inputs_missing')

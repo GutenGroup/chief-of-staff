@@ -1927,3 +1927,20 @@ class DependencyBoundaryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class LearningAliasTest(unittest.TestCase):
+    def test_read_alias_changes_only_learning_role_not_runtime_identity(self):
+        w=world(); event=lesson_event('vp-1','shared-source',EARLY)
+        w['config']['learning_read_aliases']={'coo-a':'vp-1'}
+        w['config']['lesson_inputs']={'coo-a':{'events':[event],'consumed':[], 'scope':lscope()}}
+        plan=plan_of(w)
+        self.assertEqual(row(plan,'coo-a')['role_id'],'coo-a')
+        self.assertEqual(row(plan,'coo-a')['training']['lesson_delta']['reload_ids'],[event['event_id']])
+        self.assertEqual(row(plan,'vp-1')['role_id'],'vp-1')
+
+    def test_consumption_from_other_owner_or_brain_is_not_practical_read_proof(self):
+        event=lesson_event('coo-a','lesson-1',EARLY)
+        for key in ('owner_scope','brain_scope'):
+            record=consumed(event);record[key]='foreign'
+            cfg={'lesson_inputs':{'coo-a':{'events':[event],'consumed':[record], 'scope':lscope()}}}
+            self.assertEqual(cm._consumed_at('coo-a',cfg,{event['event_id']}),{})

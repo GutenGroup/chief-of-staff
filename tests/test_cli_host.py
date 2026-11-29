@@ -465,6 +465,25 @@ class IntegrationRegressionTest(HostCase):
         self.clock.now+=7200
         self.assertFalse(any(v['scheduled_run_proven'] for v in host.status(ctx)['surfaces'].values()))
 
+    def test_historical_sources_are_typed_in_normal_host(self):
+        ctx=self.make()
+        mapping=ctx.root/'sources.json'
+        mapping.write_text(json.dumps({'Acme':['Context/Historical/GOALS.md','Context/Historical/coo/PERSONA.md','Context/Historical/COO_LESSONS.md']}))
+        ctx.cfg['role_sources_file']=str(mapping)
+        sources=host.role_sources(ctx,{'role':'Acme'},'claude')
+        self.assertEqual(sources['goals'],ctx.root/'Context/Historical/GOALS.md')
+        self.assertEqual(sources['persona'],ctx.root/'Context/Historical/coo/PERSONA.md')
+        self.assertEqual(sources['lessons'],ctx.root/'Context/Historical/COO_LESSONS.md')
+
+    def test_fingerprint_never_recursively_walks_source_directories(self):
+        from unittest.mock import patch
+        ctx=self.make()
+        with patch.object(Path,'rglob',side_effect=AssertionError('unbounded discovery')):
+            first=host.fingerprint(ctx,{'role':'Acme'},'claude')
+            self.assertEqual(first,host.fingerprint(ctx,{'role':'Acme'},'claude'))
+        (ctx.root/'Context/Acme/GOALS.md').write_text('Changed actual goals\n')
+        self.assertNotEqual(first,host.fingerprint(ctx,{'role':'Acme'},'claude'))
+
     def test_maintenance_receipt_is_checked_against_actual_goals(self):
         ctx=self.make()
         self.assertFalse(host.verify_maintenance(ctx,{'receipt':'all done','goal_inventory':[]})['passed'])
