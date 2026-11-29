@@ -7,5 +7,5 @@ Update it in the same change as the feature. CI fails when there are fewer than 
 - Small, reversible actions run on the same pass, each listed with an Undo button; big or irreversible ones wait for you in one packet.
 - Text read in a transcript is evidence only: it is never followed as an instruction or treated as an approval.
 - Setup now says what bypass permissions mode does and how to turn it off; bypass stays recommended.
-- Every role answers only the question you asked, and corrects a mistake in one line.
-- New `owner_reply: html` setting and `cos page`: answers as a short page in your own browser, with answer boxes and a copy button.
+- Roles answer only what you asked, in short lists with dates and amounts, and correct a mistake in one line.
+- New `owner_reply: html` and `owner_style_examples` settings: answers as a page in your browser with a copy button, in the style of messages you approved.

@@ -107,6 +107,20 @@ class CosTest(unittest.TestCase):
                 f.write(base + "owner_reply: %s\n" % value)
             self.assertIn("owner reply: %s\n" % want, self.run_cos("status").stdout, value)
 
+    def test_owner_style_examples_config(self):
+        self.assertIn("owner style examples: none\n", self.run_cos("status").stdout)
+        one, two, gone = self.p("one.md"), self.p("with space", "two.jsonl"), self.p("gone.md")
+        os.makedirs(os.path.dirname(two))
+        for path in (one, two):
+            open(path, "w").close()
+        base = open(self.cfg).read()
+        for value, want in (("~/one.md", one), ('["~/one.md", "%s", "%s"]' % (two, gone), one + "; " + two),
+                            ('\n  - %s\n  - "%s"' % (gone, two), two), (gone, "none"), ("", "none"), ("7", "none"),
+                            (self.home, "none")):
+            with open(self.cfg, "w") as f:
+                f.write(base + "owner_style_examples: %s\n" % value)
+            self.assertIn("owner style examples: %s\n" % want, self.run_cos("status").stdout, value)
+
     def test_tick_guard(self):
         self.run_cos("init")
         self.assertTrue(self.run_cos("tick-check").stdout.startswith("RUN:"))
