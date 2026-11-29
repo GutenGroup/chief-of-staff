@@ -104,6 +104,34 @@ class RuntimeTests(unittest.TestCase):
                                   '--output',str(Path(directory)/'out')])
                 acquire.assert_not_called()
 
+    def test_legacy_compatibility_path_is_claude_with_codex_primary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home/'config.yaml'
+            config.write_text('primary_surface: codex\nenabled_surfaces:\n  - claude\n  - codex\ndata_root: '+str(home/'data')+'\n')
+            link = home/'.claude'/'chief-of-staff'
+            link.parent.mkdir()
+            link.symlink_to(Path(runtime.__file__).parent.parent)
+            env = dict(os.environ, HOME=directory, COS_CONFIG=str(config), COS_NO_OPEN='1')
+            env.pop('COS_SURFACE',None)
+            process = subprocess.run([sys.executable,str(link/'bin'/'cos.py'),'sidebar'],
+                                     env=env,capture_output=True,text=True)
+            self.assertEqual(process.returncode,0,process.stderr)
+            self.assertTrue((home/'.config'/'chief-of-staff'/'state'/'claude'/'sidebar.json').exists())
+            self.assertFalse((home/'.config'/'chief-of-staff'/'state'/'codex'/'sidebar.json').exists())
+
+    def test_new_catalog_model_is_probe_candidate_without_adoption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog=runtime.policy_core.normalize_catalog('codex',[{'id':'new-supported-model',
+                                  'supported_efforts':['low']}],runtime.stamp(),'test-provider')
+            path=Path(directory)/'catalog.json';output=Path(directory)/'candidates.json'
+            runtime.write(path,catalog)
+            runtime.main(['candidate','--surface','codex','--task-class','coding',
+                          '--catalog',str(path),'--output',str(output)])
+            result=runtime.read(output)
+            self.assertEqual(result['candidates'][0]['model'],'new-supported-model')
+            self.assertFalse(result['automatic_dispatch_allowed'])
+
     def test_receipt_atomic_write(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'receipt.json'

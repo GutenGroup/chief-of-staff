@@ -89,6 +89,7 @@ def main(argv=None):
     candidate.add_argument('--catalog', required=True)
     candidate.add_argument('--policy')
     candidate.add_argument('--output', required=True)
+    candidate.add_argument('--limit',type=int,default=3)
     refresh = commands.add_parser('refresh-catalog')
     refresh.add_argument('--surface', required=True, choices=['codex', 'claude'])
     refresh.add_argument('--previous')
@@ -124,13 +125,19 @@ def main(argv=None):
     run.add_argument('--output', required=True)
     run.add_argument('--session-id')
     run.add_argument('--tool-policy')
+    run.add_argument('--execution-profile',choices=['user-config','workspace-write','read-only'])
+    run.add_argument('--verification-command',help='JSON argv, supplied by trusted task owner')
+    run.add_argument('--required-artifact',action='append',default=[])
     run.add_argument('--recurring-seconds', type=int)
     args = parser.parse_args(argv)
     if args.command == 'pending-verification':
         pending = []
         for path in sorted(Path(args.state_dir).expanduser().glob('runtime-jobs/*.result.json')):
             receipt = read(path)
-            if receipt.get('execution',{}).get('returncode') == 0 and receipt.get('audit',{}).get('status') != 'verified':
+            if (receipt.get('execution',{}).get('returncode') == 0
+                    and receipt.get('quality',{}).get('status') != 'failed'
+                    and receipt.get('release',{}).get('outcome') == 'complete'
+                    and receipt.get('audit',{}).get('status') != 'verified'):
                 pending.append({'task_id':receipt.get('task_id'), 'receipt':str(path),
                                 'verification_task_id':str(receipt.get('task_id'))+':settings-audit',
                                 'audit':receipt.get('audit'), 'repeat_execution':False})
@@ -171,6 +178,23 @@ def main(argv=None):
             candidates.append({'model':model['id'], 'effort':preference['effort'],
                                'native_dispatch':{'model':model['id'], 'thinking':preference['effort']}
                                if args.surface == 'codex' else None})
+        known={(entry['model'],entry['effort']) for entry in candidates}
+        intended_efforts=list(dict.fromkeys(p['effort'] for p in preferences))
+        for model in catalog['models']:
+            for effort in intended_efforts + ['low','medium','high']:
+                if (model['id'],effort) in known or policy_core._unusable(catalog,model['id'],effort,now):
+                    continue
+                if effort in policy.get('never_automatic_efforts',['ultra']):
+                    continue
+                if effort in policy['never_default_efforts'] and args.task_class not in policy['max_effort_classes']:
+                    continue
+                candidates.append({'model':model['id'],'effort':effort,'reason':'observed_catalog_probe_only',
+                                   'native_dispatch':{'model':model['id'],'thinking':effort} if args.surface=='codex' else None})
+                known.add((model['id'],effort))
+                break
+        if not 1 <= args.limit <= 10:
+            parser.error('Candidate limit must be between1and10')
+        candidates=candidates[:args.limit]
         result = {'status':'validation_candidates', 'surface':args.surface, 'task_class':args.task_class,
                   'catalog_version':catalog['version'], 'observed_at':stamp(),
                   'automatic_dispatch_allowed':False, 'candidates':candidates}
@@ -203,12 +227,39 @@ def main(argv=None):
         try:
             execution = cos_adapters.execute(surface, args.executable, decision,
                          Path(args.prompt_file).read_text(), args.cwd, args.output+'.answer',
-                         args.session_id, lease_check=renew, tool_policy=read(args.tool_policy))
+                         args.session_id, lease_check=renew, tool_policy=read(args.tool_policy),
+                         execution_profile=args.execution_profile)
             if not renew():
                 raise RuntimeError('Execution claim lost before accepting completed result')
             result['dispatched'] = True
             result['execution'] = execution
-            result['observed'] = cos_adapters.observe(surface, execution, selected['selected_at'])
+            outcome = 'complete' if execution['returncode'] == 0 else 'failed'
+            quality = {'required_artifacts':{}, 'status':'not_checked'}
+            root = Path(args.cwd).resolve()
+            for artifact in args.required_artifact:
+                target = (root/artifact).resolve()
+                if target != root and root not in target.parents:
+                    raise ValueError('Required artifact must stay inside the task working directory')
+                quality['required_artifacts'][artifact] = target.is_file()
+            if args.verification_command:
+                import subprocess
+                verify_command = json.loads(args.verification_command)
+                if not isinstance(verify_command,list) or not verify_command or not all(isinstance(x,str) for x in verify_command):
+                    raise ValueError('Verification command must be a nonempty argv list')
+                checked = subprocess.run(verify_command,cwd=args.cwd,capture_output=True,text=True,timeout=300)
+                quality.update(returncode=checked.returncode,stdout=checked.stdout,stderr=checked.stderr)
+            if args.required_artifact or args.verification_command:
+                quality['status'] = 'passed' if all(quality['required_artifacts'].values()) and quality.get('returncode',0)==0 else 'failed'
+                if quality['status'] == 'failed':
+                    outcome = 'failed'
+            result['quality'] = quality
+            if not renew():
+                raise RuntimeError('Execution lease lost during verification')
+            try:
+                result['observed'] = cos_adapters.observe(surface, execution, selected['selected_at'])
+            except Exception as error:
+                result['observed'] = None
+                result['audit_error'] = str(error)
             if result['observed']:
                 caps = cos_adapters.CAPABILITIES[surface]
                 audit_caps = {kind:{field:caps.get(kind+'_'+field, False)
@@ -217,9 +268,12 @@ def main(argv=None):
                                      result['observed'], audit_caps, not_before=selected['selected_at'])
             else:
                 result['audit'] = {'status':'unverified', 'reason':'No actual runtime settings observation'}
-            outcome = 'complete' if execution['returncode'] == 0 else 'failed'
         except Exception as error:
-            result['error'] = str(error)
+            if outcome == 'complete':
+                result['audit'] = {'status':'unverified','reason':'Audit failed after successful execution'}
+                result['audit_error'] = str(error)
+            else:
+                result['error'] = str(error)
         finally:
             result['release'] = coordinator.release(args.task_id, surface, args.owner_id,
                                                      claim['receipt_id'], outcome=outcome)
@@ -255,12 +309,24 @@ def main(argv=None):
             catalog = policy_core.normalize_catalog('codex', rows, stamp(), 'codex-app-server:model/list')
         else:
             parser.error('Claude needs an observed canonical-model catalog adapter; help aliases do not prove availability')
-        previous = read(args.previous)
+        prior_path = args.previous or str(Path(args.output).parent/(args.surface+'.active.json'))
+        previous = read(prior_path) if Path(prior_path).exists() else None
         state = policy_core.reconcile_catalog(previous, catalog, read(args.validations), policy_core.load_policy(args.policy))
-        result = {'catalog':catalog, 'reconciliation':state}
+        import cosconfig as C
+        review_path = Path(C.FLEET)/'catalog-reviews'/(args.surface+'-'+catalog['version']+'.json')
+        if state.get('candidates') and not review_path.exists():
+            write(review_path, {'type':'catalog-review','task_id':'plugin:catalog-review:'+args.surface+':'+catalog['version'],
+                               'surface':args.surface,'catalog_version':catalog['version'],'status':'pending',
+                               'ownerRole':C.CONFIG.get('plugin_maintenance_role','Chief_of_Staff'),
+                               'source':catalog['source'],'observed_at':catalog['observed_at'],
+                               'catalog':catalog,'changes':state.get('changes',[]),
+                               'candidates':state['candidates'],'requires_shared_claim':True,
+                               'instructions':'Evaluate new canonical models and efforts including IDs not in current preferences. Use bounded relevant class probes, verify actual quality/settings, preserve approved fallback and explicit owner picks. Adopt only evidenced policy changes; submit generic improvements through the plugin COO upstream PR/release workflow.'})
+        result = {'catalog':catalog, 'reconciliation':state,
+                  'catalog_review_task':str(review_path) if review_path.exists() else None}
         write(args.output, result)
-        write(args.output+'.catalog.json', catalog)
-        write(args.output+'.active.json', state)
+        write(str(Path(args.output).parent / (args.surface+'.json')), catalog)
+        write(str(Path(args.output).parent / (args.surface+'.active.json')), state)
         print(json.dumps(result, indent=2))
         return 0
     if args.command == 'normalize':

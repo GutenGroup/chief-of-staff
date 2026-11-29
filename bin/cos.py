@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """cos.py - the small command-line helper behind the Chief of Staff skills.
 
+Provider-neutral runtime
+  cos.py runtime --help             policy selection, provider dispatch, shared leases and effective audit
+
 Setup and housekeeping
   cos.py init                       create the data folders and per-project files (never overwrites)
   cos.py add-project <Name> [--reports-to vp|cos]
@@ -727,7 +730,7 @@ def run_one(path):
         return "rejected"
     klass = CLASS_ALIASES.get(job["class"].lower(), job["class"].lower())
     task_id = "queued-job:" + hashlib.sha256(json.dumps({"name":name, "project":job["project"],
-                  "brief":job["brief"], "repo":job.get("repo", ""), "class":klass}, sort_keys=True).encode()).hexdigest()
+                  "brief":job["brief"], "repo":job.get("repo", ""), "class":klass, "profile":job.get("execution_profile")}, sort_keys=True).encode()).hexdigest()
     task_class = {"search":"simple_search", "status":"triage", "monitor":"triage",
                   "code":"coding", "multistep":"complex_coding", "design":"pure_design",
                   "verify":"verification"}.get(klass, klass)
@@ -736,7 +739,7 @@ def run_one(path):
     surface = job.get("surface") or C.SURFACE
     if surface not in C.ENABLED_SURFACES:
         return "surface-not-enabled"
-    native_profile = surface == "codex" and job.get("execution_profile") == "native-user-config"
+    native_profile = surface == "codex" and job.get("execution_profile") in ("native-user-config", "native-workspace-write")
     if surface == "codex" and not native_profile:
         print("Legacy worker policy is not portable; new Codex work needs explicit execution_profile: native-user-config")
         return "worker-policy-unavailable"
@@ -781,6 +784,12 @@ def run_one(path):
                   "--prompt-file", base + ".prompt.txt", "--cwd", cwd, "--output", base + ".result.json"]
         if not native_profile:
             run_arguments += ["--tool-policy", base + ".tools.json"]
+        elif job.get("execution_profile") == "native-workspace-write":
+            run_arguments += ["--execution-profile", "workspace-write"]
+        if job.get("verification_command"):
+            run_arguments += ["--verification-command",job["verification_command"]]
+        for artifact in json.loads(job.get("required_artifacts") or "[]"):
+            run_arguments += ["--required-artifact",artifact]
         rc = cos_runtime.main(run_arguments)
         out = open(base + ".result.json").read()
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
@@ -788,7 +797,9 @@ def run_one(path):
     status = "done" if rc == 0 else "failed"
     if rc == 2 and "base" in locals() and os.path.exists(base + ".result.json"):
         receipt = cos_runtime.read(base + ".result.json")
-        if receipt.get("execution", {}).get("returncode") == 0 and not receipt.get("error"):
+        if (receipt.get("execution", {}).get("returncode") == 0 and not receipt.get("error")
+                and receipt.get("quality",{}).get("status") != "failed"
+                and receipt.get("release",{}).get("outcome") == "complete"):
             status = "executed-unverified"
     os.makedirs(os.path.join(d, status), exist_ok=True)
     shutil.move(running, os.path.join(d, status, name))
@@ -1519,6 +1530,9 @@ def main(argv):
         return cmd_savings(rest)
     if cmd == "list-coos":
         return cmd_list_coos()
+    if cmd == "runtime":
+        import cos_runtime
+        return cos_runtime.main(rest)
     if cmd.startswith("codex-"):
         # Help and argument validation must not create caches through lazy helper imports.
         sys.dont_write_bytecode = True

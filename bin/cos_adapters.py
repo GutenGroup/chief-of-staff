@@ -17,19 +17,22 @@ CAPABILITIES = {
 }
 
 
-def command(surface, executable, decision, output, session_id=None, tool_policy=None):
+def command(surface, executable, decision, output, session_id=None, tool_policy=None, execution_profile=None):
     if decision.get('status') != 'selected':
         raise ValueError('A successful policy selection is required')
     model, effort = decision['model'], decision['effort']
     if surface == 'codex':
         if tool_policy:
             raise ValueError('Codex CLI cannot translate Claude worker tool allow/deny policy; use a supported scoped worker adapter')
+        if execution_profile not in (None,'user-config','workspace-write','read-only'):
+            raise ValueError('Unsupported Codex execution profile')
         args = [executable, 'exec']
         if session_id:
             args += ['resume']
         args += ['--json', '--model', model, '-c', 'model_reasoning_effort=' + json.dumps(effort)]
-        if decision.get('service_tier'):
-            args += ['-c', 'service_tier=' + json.dumps(decision['service_tier'])]
+        if execution_profile in ('workspace-write','read-only'):
+            args += ['--sandbox',execution_profile]
+        args += ['-c', 'service_tier=' + json.dumps(decision.get('service_tier') or 'default')]
         if not session_id:
             args += ['--skip-git-repo-check', '-o', str(output)]
         if session_id:
@@ -41,16 +44,17 @@ def command(surface, executable, decision, output, session_id=None, tool_policy=
         if session_id:
             args += ['--resume', session_id]
         if tool_policy:
-            args += ['--allowedTools', ','.join(tool_policy['allowed']),
+            available = sorted({rule.split('(',1)[0] for rule in tool_policy['allowed']})
+            args += ['--permission-mode','default','--tools', ','.join(available), '--allowedTools', ','.join(tool_policy['allowed']),
                      '--disallowedTools', ','.join(tool_policy['denied'])]
         return args
     raise ValueError('No supported execution adapter for ' + surface)
 
 
 def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
-            lease_check=None, timeout_seconds=900, tool_policy=None):
+            lease_check=None, timeout_seconds=900, tool_policy=None, execution_profile=None):
     """Preserve installed user auth/config and safety controls; fence only our subprocess."""
-    args = command(surface, executable, decision, output, session_id, tool_policy)
+    args = command(surface, executable, decision, output, session_id, tool_policy, execution_profile)
     if lease_check is not None and not lease_check():
         raise RuntimeError('Execution lease is not valid before subprocess start')
     env = dict(os.environ, COS_SURFACE=surface)
