@@ -815,6 +815,13 @@ def failure(n, kind="implementation_attempt", **kw):
 
 
 class QualityFailureCount(unittest.TestCase):
+    def test_malformed_attempt_identity_cannot_crash_or_buy_escalation(self):
+        for key in ('attempt_id', 'run_id', 'observation_id'):
+            for value in (True, ['not-an-id'], {'not': 'an-id'}, '   '):
+                result = tp.count_quality_failures([failure(1, **{key:value})], 'task-1')
+                self.assertEqual(result['count'], 0, (key, value))
+                self.assertEqual(result['not_counted'][0]['reason'], 'attempt_or_run_identity_invalid')
+
     def test_one_attempt_with_many_failed_checks_counts_once_and_keeps_evidence(self):
         obs = [failure(i) for i in range(5)] + [failure(0)]  # five checks + a replay of the first
         r = tp.count_quality_failures(obs, "task-1")

@@ -708,6 +708,9 @@ def count_quality_failures(observations, task_id):
             why = "no_source"
         elif not o.get("attempt_id") and not o.get("run_id"):
             why = "attempt_or_run_id_missing"
+        elif any(o.get(k) is not None and (type(o[k]) is not str or not o[k].strip()
+                    or len(o[k]) > 512) for k in ('attempt_id', 'run_id', 'observation_id')):
+            why = "attempt_or_run_identity_invalid"
         if why:
             not_counted.append({"observation_id": oid, "reason": why})
             continue

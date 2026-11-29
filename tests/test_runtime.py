@@ -52,6 +52,49 @@ class RuntimeTests(unittest.TestCase):
         result = runtime.selection('chief','codex',{}, {},None,failures=[failure],task_id='current')
         self.assertEqual(result['quality_failures'],0)
 
+    def test_one_attempt_with_multiple_checks_and_runs_is_one_failure(self):
+        failure = {'kind':'quality_verification','passed':False,'source':'ci','evidence':'log',
+                   'task_id':'task','attempt_id':'implementation-a','run_id':'verify-1'}
+        result = runtime.selection('chief','codex',{}, {},None,
+            failures=[failure,dict(failure,run_id='verify-2',check_id='another-check')],task_id='task')
+        self.assertEqual(result['quality_failures'],1)
+        infra = runtime.selection('chief','codex',{}, {},None,
+            failures=[dict(failure,failure_class='infrastructure')],task_id='task')
+        self.assertEqual(infra['quality_failures'],0)
+
+    def test_actual_contract_routes_selection_instead_of_requested_label(self):
+        policy = runtime.policy_core.load_policy()
+        contract = {'schema':'assignment-contract/1','source':{'source':'job:actual','record_id':'task'},
+                    'intent':'lookup','evidence_breadth':'known','judgment':'none'}
+        with patch.object(runtime.policy_core,'select_task',return_value={'status':'gap','model':None}) as choose:
+            result = runtime.selection('chief','codex',{},policy,{},task_id='task',assignment_contract=contract)
+        self.assertEqual(result['task_class'],'simple_search')
+        self.assertEqual(result['requested_class'],'chief')
+        self.assertEqual(choose.call_args.args[0],'simple_search')
+        self.assertEqual(result['assignment_classification']['contract_digest'],
+                         runtime.policy_core.contract_digest(contract))
+
+    def test_deterministic_replay_is_a_plan_not_model_dispatch_or_permission(self):
+        policy = runtime.policy_core.load_policy()
+        contract = {'schema':'assignment-contract/1','source':{'source':'job:actual','record_id':'task'},
+                    'intent':'replay','replay':{'kind':'script','ref':'scripts/check.py','model_judgment':False}}
+        with patch.object(runtime.policy_core,'select_task') as choose:
+            result = runtime.selection(None,'codex',{},policy,None,task_id='task',assignment_contract=contract)
+        choose.assert_not_called()
+        self.assertEqual(result['decision']['status'],'deterministic_plan')
+        self.assertFalse(result['decision']['execution_authorized'])
+        self.assertNotIn('native_dispatch',result)
+        with self.assertRaises(ValueError):
+            runtime.validate_execution_selection(result,'task')
+
+    def test_incomplete_contract_cannot_fall_back_to_a_title_default(self):
+        with patch.object(runtime.policy_core,'select_task') as choose:
+            result = runtime.selection('chief','codex',{},runtime.policy_core.load_policy(),{},
+                                       task_id='task',assignment_contract={'intent':'implement'})
+        choose.assert_not_called()
+        self.assertEqual(result['decision']['status'],'gap')
+        self.assertIsNone(result['decision']['model'])
+
     def test_cloud_capabilities_stay_separate(self):
         for surface in ('chatgpt', 'perplexity', 'botreeve'):
             self.assertFalse(adapters.CAPABILITIES[surface]['execute'])

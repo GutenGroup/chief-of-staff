@@ -35,28 +35,43 @@ def write(path, value):
 
 
 def selection(task_class, surface, catalog, policy, reconciliation, owner_pick=None,
-              failures=None, task_id=None):
-    # Only actual quality checks count; provider transport/auth failures cannot buy escalation.
-    unique_failures = set()
+              failures=None, task_id=None, assignment_contract=None,
+              comparable_observations=None, ranking_context=None):
+    # Use the same attempt-level counter as the policy, including legacy verified-run receipts.
+    observations = []
     for item in failures or []:
-        if (item.get('kind') == 'quality_verification' and item.get('passed') is False
-                and item.get('source') and item.get('evidence') and task_id
-                and item.get('task_id') == task_id and (item.get('check_id') or item.get('run_id'))):
-            check = item.get('check_id') or item.get('run_id')
-            identity = json.dumps({'task': item.get('task_id'), 'check':check,
-                                   'source': item['source'],
-                                   'evidence':None}, sort_keys=True)
-            unique_failures.add(hashlib.sha256(identity.encode()).hexdigest())
-    quality_failures = len(unique_failures)
-    if reconciliation is None and not owner_pick:
+        if not isinstance(item, dict):
+            continue
+        if item.get('kind') == 'quality_verification':
+            item = dict(item, kind='independent_verification',
+                        outcome='failed' if item.get('passed') is False else 'unknown',
+                        failure_class=item.get('failure_class', 'quality' if item.get('evidence') else 'unknown'),
+                        check=item.get('check_id') or item.get('evidence'))
+        observations.append(item)
+    counted = policy_core.count_quality_failures(observations if task_id else [], task_id)
+    quality_failures = counted['count'] if task_id else 0
+    classification = (policy_core.classify_assignment(assignment_contract, policy)
+                      if assignment_contract is not None else None)
+    requested_class = task_class
+    if classification is not None:
+        task_class = classification['task_class']
+    if classification is not None and classification['gaps']:
+        decision = {'status': 'gap', 'model': None, 'gap': {'code': 'assignment_contract_incomplete'}}
+    elif classification is not None and classification['executor'] == 'deterministic':
+        decision = {'status': 'deterministic_plan', 'model': None, 'effort': None,
+                    'gap': None, 'execution_authorized': False}
+    elif reconciliation is None and not owner_pick:
         decision = {'status': 'gap', 'model': None, 'gap': {'code': 'missing_reconciliation'}}
     else:
         decision = policy_core.select_task(task_class, surface, catalog, policy,
                     owner_pick=owner_pick, verification_failures=quality_failures,
-                    reconciliation=reconciliation)
+                    reconciliation=reconciliation, comparable_observations=comparable_observations,
+                    ranking_context=ranking_context)
     result = {'schema': 1, 'selected_at': stamp(), 'surface': surface,
               'task_class': task_class, 'task_id':task_id, 'decision': decision, 'dispatched': False,
-              'observed': None, 'quality_failures': quality_failures,'owner_pick_record':owner_pick}
+              'observed': None, 'quality_failures': quality_failures,'owner_pick_record':owner_pick,
+              'quality_failure_evidence': counted, 'assignment_classification': classification,
+              'requested_class': requested_class}
     if decision.get('status') == 'selected':
         result['native_dispatch'] = (dict({'model':decision['model']}, **({'thinking':decision['effort']} if decision.get('effort') is not None else {}))
                                      if surface == 'codex' else None)
@@ -279,7 +294,10 @@ def main(argv=None):
     cli_host.add_argument('arguments', nargs=argparse.REMAINDER)
     select = commands.add_parser('select')
     select.add_argument('--surface', required=True, choices=['codex', 'claude'])
-    select.add_argument('--task-class', required=True)
+    select.add_argument('--task-class')
+    select.add_argument('--assignment-contract', help='Source-backed actual assignment contract JSON')
+    select.add_argument('--cost-observations')
+    select.add_argument('--ranking-context')
     select.add_argument('--catalog', required=True)
     select.add_argument('--policy')
     select.add_argument('--reconciliation')
@@ -287,6 +305,10 @@ def main(argv=None):
     select.add_argument('--failures')
     select.add_argument('--task-id')
     select.add_argument('--output', required=True, help='Durable decision written before dispatch')
+    classify = commands.add_parser('classify-assignment')
+    classify.add_argument('--contract', required=True)
+    classify.add_argument('--policy')
+    classify.add_argument('--output', required=True)
     register = commands.add_parser('register-worker')
     register.add_argument('--surface',required=True,choices=['claude','codex'])
     register.add_argument('--registry',required=True)
@@ -373,6 +395,11 @@ def main(argv=None):
     run.add_argument('--recurring-seconds', type=int)
     run.add_argument('--scheduled-for', type=float,help='Due occurrence epoch for opt-in fixed scheduling')
     args = parser.parse_args(argv)
+    if args.command == 'classify-assignment':
+        result = policy_core.classify_assignment(read(args.contract), policy_core.load_policy(args.policy))
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0 if not result['gaps'] else 2
     if args.command == 'ensure-class':
         os.environ['COS_SURFACE']=args.surface
         import cos_cli_host
@@ -868,9 +895,13 @@ def main(argv=None):
         write(args.output, result)
         print(json.dumps(result, indent=2))
         return 0 if result.get('status') == 'verified' else 2
+    if not args.task_class and not args.assignment_contract:
+        parser.error('select requires an actual assignment contract or an explicit task class')
     result = selection(args.task_class, args.surface, read(args.catalog),
                        policy_core.load_policy(args.policy), read(args.reconciliation),
-                       read(args.owner_pick), read(args.failures, []), args.task_id)
+                       read(args.owner_pick), read(args.failures, []), args.task_id,
+                       assignment_contract=read(args.assignment_contract),
+                       comparable_observations=read(args.cost_observations), ranking_context=read(args.ranking_context))
     write(args.output, result)
     print(json.dumps(result, indent=2))
     return 0 if result['decision'].get('status') == 'selected' else 2
