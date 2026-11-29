@@ -31,6 +31,7 @@ Built and tuned for a product studio running several products (a COO per product
 - [The Communication VP](COMMUNICATION-VP.md): all your communication, learned send authority, botreeve as the bridge
 - [How it learns](HOW-IT-LEARNS.md)
 - [Add your own rules](OVERLAY.md): your private overlay, what goes upstream
+- [The answer page](PAGE.md): `cos page`, tables and charts, your own theme
 - [Models and costs](MODELS-AND-COSTS.md)
 - [With and without Jev](JEV.md): optional decision model, the tradeoff
 - [FAQ](FAQ.md)

@@ -99,6 +99,105 @@ class CosTest(unittest.TestCase):
                     ["--title", "T", "--fact"], ["--title", "T", "--bogus", "x"]):
             self.assertEqual(self.run_cos("page", *bad, "--no-open", ok=False).returncode, 2, bad)
 
+    def page_text(self, *args, ok=True):
+        r = self.run_cos("page", *args, "--no-open", ok=ok)
+        if not ok:
+            return r
+        self.assertNotIn("opened", r.stdout)
+        return r.stdout, open(r.stdout.split("page: ", 1)[1].splitlines()[0].strip(), encoding="utf-8").read()
+
+    def test_page_tables_and_charts(self):
+        out, page = self.page_text(
+            "--title", "Q", "--answer", "Yes <b>now</b>.",
+            "--table", "Name | Cost <x>", "--row", "A & B | 1,200", "--row", "C | 300",
+            "--bar-chart", "By <team>", "--unit", "h", "--point", "Ops <1> = 9.5", "--point", "Dev = 3",
+            "--line-chart", "Trend", "--point", "Mon = 10", "--point", "Tue = 12", "--point", "Wed = 11")
+        self.assertIn("theme: default", out)
+        self.assertIn('<p class="lead">Yes &lt;b&gt;now&lt;/b&gt;.</p>', page)
+        self.assertIn("<th scope=\"col\">Name</th>", page)
+        self.assertIn('<th scope="col" class="num">Cost &lt;x&gt;</th>', page)
+        self.assertIn('<td class="num">1,200</td>', page)
+        self.assertIn("A &amp; B", page)
+        self.assertIn('<span class="lbl">Ops &lt;1&gt;</span>', page)
+        self.assertIn('<span class="val">9.5 h</span>', page)
+        self.assertEqual(page.count('<svg class="line"'), 1)
+        self.assertEqual(page.count("Show as a table"), 2)
+        self.assertIn('class="endv"', page)
+        for raw in ("<b>now", "<team>", "<1>", "<x>"):
+            self.assertNotIn(raw, page)
+        self.assertNotIn("<button", page)           # nothing to answer, so no copy button
+        self.assertNotIn("<link", page)
+        self.assertNotRegex(page, r'(src|href)="(?!data:)[a-z]+:')
+        self.assertIn("default-src 'none'", page)
+
+    def test_page_bad_tables_and_charts(self):
+        for bad in (["--title", "T", "--point", "a = 1"], ["--title", "T", "--row", "a | b"],
+                    ["--title", "T", "--table", "a | b"], ["--title", "T", "--bar-chart", "C", "--point", "a = -1"],
+                    ["--title", "T", "--line-chart", "C", "--point", "a = 1"],
+                    ["--title", "T", "--bar-chart", "C", "--point", "no number"],
+                    ["--title", "T", "--bar-chart", "C"], ["--title", "T", "--unit", "h", "--fact", "x"],
+                    ["--title", "T", "--spec", self.p("missing.json")]):
+            self.assertEqual(self.page_text(*bad, ok=False).returncode, 2, bad)
+
+    def test_page_spec_file(self):
+        spec = self.p("page.json")
+        with open(spec, "w") as f:
+            json.dump({"title": "From spec", "answer": "A.", "facts": ["f1"],
+                       "tables": [{"caption": "T", "columns": ["a", "b"], "rows": [["1", "2"]]}],
+                       "charts": [{"type": "line", "title": "L", "unit": "$", "points": [["w1", 1000], ["w2", "1,500"]]}],
+                       "decisions": [{"question": "Pick?", "options": ["x", "y"]}]}, f)
+        _, page = self.page_text("--spec", spec, "--fact", "f2")
+        self.assertIn("<h1>From spec</h1>", page)
+        self.assertLess(page.index("<li>f1"), page.index("<li>f2"))
+        self.assertIn("$1,500", page)
+        self.assertEqual(page.count('type="checkbox"'), 2)
+        self.assertIn('id="copy"', page)
+        with open(spec, "w") as f:
+            json.dump({"title": "X", "charts": [{"type": "pie", "title": "P", "points": [["a", 1]]}]}, f)
+        self.assertEqual(self.page_text("--spec", spec, ok=False).returncode, 2)
+
+    def write_theme(self, css=None, logo=None, meta=None):
+        d = self.p("overlay", "page-theme")
+        os.makedirs(d, exist_ok=True)
+        for name, text in (("theme.css", css), ("logo.svg", logo), ("theme.json", meta)):
+            path = os.path.join(d, name)
+            if text is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, "w") as f:
+                    f.write(text)
+        with open(self.cfg, "a") as f:
+            f.write("overlay_dir: %s\n" % self.p("overlay"))
+
+    def test_page_overlay_theme(self):
+        logo = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+        css = ":root{--accent:#123456}\n@font-face{font-family:X;src:url(data:font/woff2;base64,AAAA)}\n"
+        self.write_theme(css, logo, '{"logo_alt": "Acme <Co>"}')
+        out, page = self.page_text("--title", "T", "--fact", "x")
+        self.assertIn("theme: overlay", out)
+        self.assertIn("--accent:#123456", page)
+        self.assertLess(page.index("@layer cos-default"), page.index("--accent:#123456"))
+        self.assertIn('<img class="logo" src="data:image/svg+xml;base64,', page)
+        self.assertIn('alt="Acme &lt;Co&gt;"', page)
+        refused = {"url(https://x.test/f.woff2)": ("p{background:url(https://x.test/f.woff2)}", None, None),
+                   "style breakout": ("p{}</style><script>alert(1)</script>", None, None),
+                   "@import": ("@import 'x.css';", None, None),
+                   "escape": ("p{content:'\\3c'}", None, None),
+                   "no theme.css": (None, logo, None),
+                   "bad json": (":root{}", None, "[1, 2"),
+                   "logo not svg": (":root{}", "<html></html>", None),
+                   "too big": (":root{}" + "x" * (600 * 1024), None, None)}
+        for why, (c, l, m) in refused.items():
+            self.write_theme(c, l, m)
+            out, page = self.page_text("--title", "T", "--fact", "x")
+            self.assertIn("theme: default (overlay theme", out, why)
+            self.assertIn("refused", out, why)
+            self.assertNotIn('class="logo"', page, why)
+            self.assertNotIn("alert(1)", page, why)
+            self.assertNotIn("x.test", page, why)
+            self.assertEqual(page.count("<style>"), 1, why)
+
     def test_owner_reply_config(self):
         self.assertIn("owner reply: text", self.run_cos("status").stdout)
         base = open(self.cfg).read()
