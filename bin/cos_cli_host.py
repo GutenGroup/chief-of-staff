@@ -826,6 +826,7 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
             outcome, result["status"] = "complete", "executed-unverified"
             result["answer"] = answer_text(surface, execution.get("stdout"))
             result["identity"] = ctx.adapters.identity(surface, execution)
+            result['identity_observed']=bool(result['identity'])
             try:
                 quality = check(result["answer"]) if check else None
                 if check and (type(quality) is not dict or type(quality.get('passed')) is not bool):

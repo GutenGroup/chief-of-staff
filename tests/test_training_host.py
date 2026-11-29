@@ -68,6 +68,20 @@ class ExecutionTest(unittest.TestCase):
         self.assertIn('independent_checker_model_unavailable',result['gaps'])
         self.assertEqual(self.calls,[])
 
+    def test_missing_or_malformed_identity_observation_never_admits(self):
+        real=self.execute
+        for flag in (None,False,'requested',1,'missing'):
+            with self.subTest(flag=flag):
+                self.checkpoint=None
+                def weak(*args):
+                    result=real(*args)
+                    if flag=='missing':result.pop('identity_observed')
+                    else:result['identity_observed']=flag
+                    return result
+                result=self.run_assessment(execute=weak)
+                self.assertEqual(result['status'],'pending')
+                self.assertIn('actual_assessment_observation_missing',result['gaps'])
+
     def test_checker_preflight_retry_reuses_actual_completed_answer(self):
         real=self.execute
         def refused(decision,task,prompt,session,role,check):

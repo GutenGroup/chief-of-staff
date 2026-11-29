@@ -10,7 +10,7 @@ from cos_management_host import management_source_gaps
 
 def _observation(run,surface):
     observed=run.get('observed') or {}
-    if (run.get('identity_observed') is False or not run.get('identity')
+    if (run.get('identity_observed') is not True or not run.get('identity')
         or run.get('audit',{}).get('fields',{}).get('model')!='match'
         or observed.get('evidence_kind')!='runtime_observation'):return None
     return dict(surface=surface,model=observed.get('model'),execution_id=run['identity'],
