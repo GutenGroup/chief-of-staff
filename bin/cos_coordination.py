@@ -17,6 +17,7 @@ claim rank). An assigned task admits only its assigned surface+owner. An expired
 the old process may still run, so it reads "expired_unreconciled" until the holder releases it or a
 fencing-aware command backend proves the barrier. Every denial carries execute:false.
 """
+import copy
 import hashlib
 import json
 import math
@@ -99,7 +100,7 @@ class Coordinator:
                 errs.append("unsupported: the local backend cannot coordinate across hosts (needs a command driver)")
             if fcntl is None:
                 errs.append("unsupported: local backend needs fcntl")
-            if any(m in os.path.abspath(self.dir).lower() for m in SYNCED_MARKERS):
+            if any(m in os.path.realpath(self.dir).lower() for m in SYNCED_MARKERS):
                 errs.append("unsupported: coordination_dir is a synced folder; local claims are same-host only")
         elif self.backend == "command":
             if not (isinstance(self.command, list) and self.command and all(isinstance(a, str) and a for a in self.command)):
@@ -194,6 +195,63 @@ class Coordinator:
         if self.backend == "command":
             return self._cmd("assign", task_id, to_surface, owner_id, by_surface=by_surface, reason=reason)
         return self._local(task_id, to_surface, owner_id, lambda st, now: self._assign(st, now, task_id, by_surface, to_surface, owner_id, reason))
+
+    def transition(self, op, state, request):
+        """Apply policy without IO; mutate state only when changed.
+
+        An authority must commit changed state atomically before returning
+        execute:true. This pure method makes no atomicity assertion.
+        """
+        request = request if isinstance(request, dict) else {}
+        task_id, surface, owner_id = (request.get(k) for k in ("task_id", "surface", "owner_id"))
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:
+            return bad, False
+        if request.get("op", op) != op or op not in ("acquire", "renew", "release", "assign"):
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "unsupported operation"), False
+        if not isinstance(state, dict):
+            return self._deny(task_id, surface, owner_id, "state_error", "state is not an object"), False
+        work = copy.deepcopy(state)
+        if not work:
+            work.update(task_id=task_id, counter=0)
+        try:
+            self._check_state(work, task_id)
+        except ValueError:
+            return self._deny(task_id, surface, owner_id, "state_error", "invalid stored task state"), False
+        try:
+            now = self.clock()
+            if not _finite(now):
+                raise ValueError("clock must be finite")
+            if op == "acquire":
+                lease = self._positive(request.get("lease_seconds", 900), "lease_seconds")
+                rec = self._positive(request.get("recurring_seconds"), "recurring_seconds", optional=True)
+                result, changed = self._acquire(work, now, task_id, surface, owner_id, lease, rec)
+            elif op in ("renew", "release"):
+                rid = request.get("receipt_id")
+                if not isinstance(rid, str) or not rid:
+                    raise ValueError("receipt_id required")
+                if op == "renew":
+                    lease = self._positive(request.get("lease_seconds", 900), "lease_seconds")
+                    result, changed = self._renew(work, now, task_id, surface, owner_id, rid, lease)
+                else:
+                    outcome = request.get("outcome", "complete")
+                    if not isinstance(outcome, str) or not outcome:
+                        raise ValueError("outcome required")
+                    result, changed = self._release(work, now, task_id, surface, owner_id, rid, outcome)
+            else:
+                by = request.get("by_surface")
+                bad = self._precheck(task_id, by, owner_id)
+                if bad:
+                    bad["surface"] = surface
+                    return bad, False
+                result, changed = self._assign(work, now, task_id, by, surface, owner_id, request.get("reason", ""))
+            self._check_state(work, task_id)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "invalid operation arguments"), False
+        if changed:
+            state.clear()
+            state.update(work)
+        return result, bool(changed)
 
     # -- local backend ------------------------------------------------------
     def _local(self, task_id, surface, owner_id, fn):

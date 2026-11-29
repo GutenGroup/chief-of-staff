@@ -2,6 +2,7 @@ import sys
 import subprocess
 import os
 import json
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,8 +24,14 @@ class RuntimeTests(unittest.TestCase):
     def test_duplicate_failure_is_one_check(self):
         failure = {'kind': 'quality_verification', 'passed': False, 'source': 'ci',
                    'evidence': 'run/123', 'task_id': 'task', 'run_id': '123'}
-        result = runtime.selection('chief', 'codex', {}, {}, None, failures=[failure, failure])
+        result = runtime.selection('chief', 'codex', {}, {}, None, failures=[failure, dict(failure, evidence="different detail")], task_id="task")
         self.assertEqual(result['quality_failures'], 1)
+
+    def test_other_task_cannot_escalate(self):
+        failure = {'kind':'quality_verification','passed':False,'source':'ci','evidence':'log',
+                   'task_id':'other','run_id':'123'}
+        result = runtime.selection('chief','codex',{}, {},None,failures=[failure],task_id='current')
+        self.assertEqual(result['quality_failures'],0)
 
     def test_cloud_capabilities_stay_separate(self):
         for surface in ('chatgpt', 'perplexity', 'botreeve'):
@@ -53,6 +60,36 @@ class RuntimeTests(unittest.TestCase):
                         cwd=str(Path(runtime.__file__).parent), capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), 'codex')
+
+    def test_lost_claim_never_spawns(self):
+        with patch.object(adapters.subprocess, 'Popen') as spawn:
+            with self.assertRaises(RuntimeError):
+                adapters.execute('codex','unused',{'status':'selected','model':'m','effort':'low'},
+                                 'prompt','.', 'out',lease_check=lambda:False)
+            spawn.assert_not_called()
+
+    def test_absent_tier_is_not_observed_null(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory)/'sessions'/'rollout-thread.jsonl'
+            session.parent.mkdir()
+            session.write_text(json.dumps({'type':'turn_context','timestamp':'2026-11-29T11:00:01Z',
+                                'payload':{'model':'m','effort':'low'}})+'\n')
+            with patch.dict(os.environ, {'CODEX_HOME':directory}):
+                result = adapters.observe('codex', {'stdout':json.dumps({'type':'thread.started','thread_id':'thread'})},
+                                          '2026-11-29T11:00:00Z')
+            self.assertNotIn('service_tier', result)
+            self.assertEqual(result['model'], 'm')
+
+    def test_local_claim_rejects_symlink_into_synced_folder(self):
+        from cos_coordination import Coordinator
+        with tempfile.TemporaryDirectory() as directory:
+            synced = Path(directory)/'Dropbox'/'claims'
+            synced.mkdir(parents=True)
+            link = Path(directory)/'local-claims'
+            link.symlink_to(synced)
+            coordinator = Coordinator({'primary_surface':'codex','enabled_surfaces':['codex'],
+                                       'coordination_dir':str(link)})
+            self.assertFalse(coordinator.status()['ok'])
 
     def test_receipt_atomic_write(self):
         with tempfile.TemporaryDirectory() as directory:

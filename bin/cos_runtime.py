@@ -35,15 +35,17 @@ def write(path, value):
 
 
 def selection(task_class, surface, catalog, policy, reconciliation, owner_pick=None,
-              failures=None):
+              failures=None, task_id=None):
     # Only actual quality checks count; provider transport/auth failures cannot buy escalation.
     unique_failures = set()
     for item in failures or []:
         if (item.get('kind') == 'quality_verification' and item.get('passed') is False
-                and item.get('source') and item.get('evidence')):
-            identity = json.dumps({'task': item.get('task_id'),
-                                   'check': item.get('check_id') or item.get('run_id'),
-                                   'source': item['source'], 'evidence': item['evidence']}, sort_keys=True)
+                and item.get('source') and item.get('evidence') and task_id
+                and item.get('task_id') == task_id and (item.get('check_id') or item.get('run_id'))):
+            check = item.get('check_id') or item.get('run_id')
+            identity = json.dumps({'task': item.get('task_id'), 'check':check,
+                                   'source': item['source'],
+                                   'evidence':None}, sort_keys=True)
             unique_failures.add(hashlib.sha256(identity.encode()).hexdigest())
     quality_failures = len(unique_failures)
     if reconciliation is None and not owner_pick:
@@ -72,11 +74,220 @@ def main(argv=None):
     select.add_argument('--reconciliation')
     select.add_argument('--owner-pick')
     select.add_argument('--failures')
+    select.add_argument('--task-id')
     select.add_argument('--output', required=True, help='Durable decision written before dispatch')
+    pending = commands.add_parser('pending-verification')
+    pending.add_argument('--state-dir', required=True)
+    pending.add_argument('--output', required=True)
+    coordinate = commands.add_parser('coordinate')
+    coordinate.add_argument('--config', required=True)
+    coordinate.add_argument('--request', required=True, help='JSON file with op and exact Coordinator request fields')
+    coordinate.add_argument('--output', required=True)
+    candidate = commands.add_parser('candidate')
+    candidate.add_argument('--surface', required=True, choices=['codex','claude'])
+    candidate.add_argument('--task-class', required=True)
+    candidate.add_argument('--catalog', required=True)
+    candidate.add_argument('--policy')
+    candidate.add_argument('--output', required=True)
+    refresh = commands.add_parser('refresh-catalog')
+    refresh.add_argument('--surface', required=True, choices=['codex', 'claude'])
+    refresh.add_argument('--previous')
+    refresh.add_argument('--validations', required=True)
+    refresh.add_argument('--policy')
+    refresh.add_argument('--output', required=True)
+    refresh.add_argument('--catalog-command', help='JSON argv for a supported catalog adapter; never shell text')
+    normalize = commands.add_parser('normalize')
+    normalize.add_argument('--surface', required=True, choices=['codex', 'claude'])
+    normalize.add_argument('--input', required=True)
+    normalize.add_argument('--source')
+    normalize.add_argument('--observed-at')
+    normalize.add_argument('--output', required=True)
+    reconcile = commands.add_parser('reconcile')
+    reconcile.add_argument('--catalog', required=True)
+    reconcile.add_argument('--previous')
+    reconcile.add_argument('--validations', required=True)
+    reconcile.add_argument('--policy')
+    reconcile.add_argument('--output', required=True)
+    audit = commands.add_parser('audit')
+    audit.add_argument('--selection', required=True)
+    audit.add_argument('--effective', required=True)
+    audit.add_argument('--capabilities', required=True)
+    audit.add_argument('--output', required=True)
+    run = commands.add_parser('run')
+    run.add_argument('--selection', required=True)
+    run.add_argument('--coordination-config', required=True)
+    run.add_argument('--task-id', required=True)
+    run.add_argument('--owner-id', required=True)
+    run.add_argument('--executable', required=True)
+    run.add_argument('--prompt-file', required=True)
+    run.add_argument('--cwd', required=True)
+    run.add_argument('--output', required=True)
+    run.add_argument('--session-id')
+    run.add_argument('--tool-policy')
+    run.add_argument('--recurring-seconds', type=int)
     args = parser.parse_args(argv)
+    if args.command == 'pending-verification':
+        pending = []
+        for path in sorted(Path(args.state_dir).expanduser().glob('runtime-jobs/*.result.json')):
+            receipt = read(path)
+            if receipt.get('execution',{}).get('returncode') == 0 and receipt.get('audit',{}).get('status') != 'verified':
+                pending.append({'task_id':receipt.get('task_id'), 'receipt':str(path),
+                                'verification_task_id':str(receipt.get('task_id'))+':settings-audit',
+                                'audit':receipt.get('audit'), 'repeat_execution':False})
+        result = {'pending':pending}
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0
+    if args.command == 'coordinate':
+        from cos_coordination import Coordinator
+        coordinator = Coordinator(read(args.config))
+        request = read(args.request)
+        operation = request.pop('op')
+        if operation not in ('status','acquire','renew','release','assign'):
+            parser.error('Unsupported coordination operation')
+        result = getattr(coordinator,operation)(**request)
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if result.get('accepted',result.get('ok',False)) else 2
+    if args.command == 'candidate':
+        catalog = read(args.catalog)
+        policy = policy_core.load_policy(args.policy)
+        # This describes a bounded validation probe, never an approved normal task.
+        now = datetime.now(timezone.utc)
+        observed = datetime.fromisoformat(catalog['observed_at'].replace('Z','+00:00'))
+        age = (now-observed).total_seconds()
+        if catalog.get('surface') != args.surface or age < -30 or age > policy['max_catalog_age_hours']*3600:
+            parser.error('A fresh matching catalog is required')
+        preferences = policy['classes'][args.task_class]['preferences'].get(args.surface, [])
+        candidates = []
+        for preference in preferences:
+            if policy_core._unusable(catalog, preference['model'], preference['effort'], now):
+                continue
+            if preference['effort'] in policy.get('never_automatic_efforts', ['ultra']):
+                continue
+            if preference['effort'] in policy['never_default_efforts'] and args.task_class not in policy['max_effort_classes']:
+                continue
+            model = policy_core._find(catalog, preference['model'])
+            candidates.append({'model':model['id'], 'effort':preference['effort'],
+                               'native_dispatch':{'model':model['id'], 'thinking':preference['effort']}
+                               if args.surface == 'codex' else None})
+        result = {'status':'validation_candidates', 'surface':args.surface, 'task_class':args.task_class,
+                  'catalog_version':catalog['version'], 'observed_at':stamp(),
+                  'automatic_dispatch_allowed':False, 'candidates':candidates}
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0 if candidates else 2
+    if args.command == 'run':
+        import cos_adapters
+        from cos_coordination import Coordinator
+        selected = read(args.selection)
+        surface = selected['surface']
+        decision = selected['decision']
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(selected['selected_at'].replace('Z','+00:00'))).total_seconds()
+        if decision.get('status') != 'selected' or age < -30 or age > 300:
+            parser.error('A fresh successful policy decision is required')
+        coordinator = Coordinator(read(args.coordination_config))
+        claim = coordinator.acquire(args.task_id, surface, args.owner_id,
+                                     recurring_seconds=args.recurring_seconds)
+        result = dict(selected, claim=claim, task_id=args.task_id)
+        write(args.output, result)
+        if not claim.get('execute'):
+            print(json.dumps(result, indent=2))
+            return 2
+        def renew():
+            receipt = coordinator.renew(args.task_id, surface, args.owner_id, claim['receipt_id'])
+            return receipt.get('accepted') is True and receipt.get('receipt_id') == claim['receipt_id']
+        outcome = 'failed'
+        try:
+            execution = cos_adapters.execute(surface, args.executable, decision,
+                         Path(args.prompt_file).read_text(), args.cwd, args.output+'.answer',
+                         args.session_id, lease_check=renew, tool_policy=read(args.tool_policy))
+            if not renew():
+                raise RuntimeError('Execution claim lost before accepting completed result')
+            result['dispatched'] = True
+            result['execution'] = execution
+            result['observed'] = cos_adapters.observe(surface, execution, selected['selected_at'])
+            if result['observed']:
+                caps = cos_adapters.CAPABILITIES[surface]
+                audit_caps = {kind:{field:caps.get(kind+'_'+field, False)
+                              for field in ('model','effort','service_tier')} for kind in ('select','observe')}
+                result['audit'] = policy_core.audit_effective(dict(decision, selected_at=selected['selected_at']),
+                                     result['observed'], audit_caps, not_before=selected['selected_at'])
+            else:
+                result['audit'] = {'status':'unverified', 'reason':'No actual runtime settings observation'}
+            outcome = 'complete' if execution['returncode'] == 0 else 'failed'
+        except Exception as error:
+            result['error'] = str(error)
+        finally:
+            result['release'] = coordinator.release(args.task_id, surface, args.owner_id,
+                                                     claim['receipt_id'], outcome=outcome)
+            write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0 if outcome == 'complete' and result.get('audit',{}).get('status') == 'verified' else 2
+    if args.command == 'refresh-catalog':
+        if args.catalog_command:
+            import subprocess
+            command = json.loads(args.catalog_command)
+            if not isinstance(command, list) or not command or not all(isinstance(x,str) for x in command):
+                parser.error('catalog-command must be a nonempty argv list')
+            response = subprocess.run(command, capture_output=True, text=True, timeout=120,
+                                      env=dict(os.environ, COS_SURFACE=args.surface))
+            response.check_returncode()
+            raw = json.loads(response.stdout)
+            if not raw.get('source') or not raw.get('observed_at') or raw.get('surface') != args.surface:
+                parser.error('Catalog adapter must return surface, source, observed_at and actual models')
+            catalog = policy_core.normalize_catalog(args.surface, raw['models'], raw['observed_at'], raw['source'])
+        elif args.surface == 'codex':
+            from cos_codex import AppServer
+            rows, cursor, seen = [], None, set()
+            with AppServer() as server:
+                while True:
+                    response = server.call('model/list', {'cursor':cursor, 'limit':100})
+                    rows += response['data']
+                    cursor = response.get('nextCursor')
+                    if not cursor:
+                        break
+                    if cursor in seen:
+                        raise RuntimeError('Catalog pagination repeated cursor')
+                    seen.add(cursor)
+            catalog = policy_core.normalize_catalog('codex', rows, stamp(), 'codex-app-server:model/list')
+        else:
+            parser.error('Claude needs an observed canonical-model catalog adapter; help aliases do not prove availability')
+        previous = read(args.previous)
+        state = policy_core.reconcile_catalog(previous, catalog, read(args.validations), policy_core.load_policy(args.policy))
+        result = {'catalog':catalog, 'reconciliation':state}
+        write(args.output, result)
+        write(args.output+'.catalog.json', catalog)
+        write(args.output+'.active.json', state)
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.command == 'normalize':
+        raw = read(args.input)
+        source = args.source or raw.get('source')
+        observed = args.observed_at or raw.get('observedAt') or raw.get('observed_at')
+        if not source or not observed:
+            parser.error('Actual catalog source and observed timestamp are required')
+        result = policy_core.normalize_catalog(args.surface, raw.get('raw', raw), observed, source)
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.command == 'reconcile':
+        result = policy_core.reconcile_catalog(read(args.previous), read(args.catalog),
+                         read(args.validations), policy_core.load_policy(args.policy))
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.command == 'audit':
+        selected = read(args.selection)
+        expected = dict(selected['decision'], selected_at=selected['selected_at'])
+        result = policy_core.audit_effective(expected, read(args.effective), read(args.capabilities),
+                                             not_before=selected['selected_at'])
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0 if result.get('status') == 'verified' else 2
     result = selection(args.task_class, args.surface, read(args.catalog),
                        policy_core.load_policy(args.policy), read(args.reconciliation),
-                       read(args.owner_pick), read(args.failures, []))
+                       read(args.owner_pick), read(args.failures, []), args.task_id)
     write(args.output, result)
     print(json.dumps(result, indent=2))
     return 0 if result['decision'].get('status') == 'selected' else 2

@@ -102,7 +102,7 @@ import cosconfig as C  # noqa: E402
 HOME = os.path.expanduser("~")
 FLAGS = getattr(C, "STATE", os.path.join(HOME, ".claude", "needs-input"))
 WINDOW_S = 300
-LIFECYCLE = frozenset(("running", "done", "failed", "rejected"))
+LIFECYCLE = frozenset(("running", "done", "failed", "rejected", "executed-unverified"))
 
 # Runner classes: the cheapest model that fits the job. A job must name one; nothing falls back to a default model.
 # Unattended workers get no network tools, no interpreters or package runners and no git push: they read, edit and
@@ -726,7 +726,31 @@ def run_one(path):
         append_report(job.get("project") or "unknown", "%s REJECTED %s" % (now(), name), err)
         return "rejected"
     klass = CLASS_ALIASES.get(job["class"].lower(), job["class"].lower())
-    model, effort, tools = CLASSES[klass]
+    task_class = {"search":"simple_search", "status":"triage", "monitor":"triage",
+                  "code":"coding", "multistep":"complex_coding", "design":"pure_design",
+                  "verify":"verification"}.get(klass, klass)
+    import cos_runtime
+    import cos_task_policy
+    surface = job.get("surface") or C.SURFACE
+    if surface not in C.ENABLED_SURFACES:
+        return "surface-not-enabled"
+    if surface == "codex":
+        print("queued-worker tool policy needs the supported native scoped-worker adapter; no CLI translation")
+        return "worker-policy-unavailable"
+    catalog_path = os.path.join(C.CATALOG_DIR, surface + ".json")
+    active_path = os.path.join(C.CATALOG_DIR, surface + ".active.json")
+    try:
+        decision = cos_runtime.selection(task_class, surface, cos_runtime.read(catalog_path),
+                     cos_task_policy.load_policy(C.TASK_POLICY_FILE if os.path.exists(C.TASK_POLICY_FILE) else None),
+                     cos_runtime.read(active_path))
+    except (OSError, ValueError) as error:
+        print("runtime policy unavailable: %s" % error)
+        return "policy-unavailable"
+    if decision["decision"].get("status") != "selected":
+        print(json.dumps(decision))
+        return "policy-blocked"
+    model, effort = decision["decision"]["model"], decision["decision"]["effort"]
+    tools = CLASSES[klass][2]
     cwd = job_cwd(job.get("repo", ""))
     os.makedirs(os.path.join(d, "running"), exist_ok=True)
     running = os.path.join(d, "running", name)
@@ -737,10 +761,32 @@ def run_one(path):
               "JOB BRIEF:\n%s\n" % (job["project"], job["brief"]))
     t0 = time.time()
     try:
-        rc, out = run_claude(prompt, model, effort, tools, cwd)
-    except (OSError, subprocess.SubprocessError) as e:
+        runtime_dir = os.path.join(FLAGS, "runtime-jobs")
+        os.makedirs(runtime_dir, exist_ok=True)
+        task_id = "queued-job:" + hashlib.sha256(json.dumps({"name":name, "project":job["project"],
+                  "brief":job["brief"], "repo":job.get("repo", ""), "class":klass}, sort_keys=True).encode()).hexdigest()
+        base = os.path.join(runtime_dir, hashlib.sha256(task_id.encode()).hexdigest())
+        cos_runtime.write(base + ".selection.json", decision)
+        cos_runtime.write(base + ".coordination.json", C.CONFIG)
+        with open(base + ".prompt.txt", "w") as handle:
+            handle.write(prompt)
+        executable = C.CONFIG.get(surface + "_binary") or (C.CLAUDE_BIN if surface == "claude" else shutil.which(surface) or surface)
+        deny = DENY + [action + "(//" + p.strip("/") + "/**)" for action in ("Edit", "Write")
+                       for p in (os.path.join(HOME,".claude"), os.path.join(HOME,".ssh"), os.path.join(cwd,".git"))]
+        cos_runtime.write(base + ".tools.json", {"allowed":scoped_tools(tools,cwd), "denied":deny})
+        rc = cos_runtime.main(["run", "--selection", base + ".selection.json",
+                  "--coordination-config", base + ".coordination.json", "--task-id", task_id,
+                  "--owner-id", C.MACHINE + ":job-worker", "--executable", executable,
+                  "--prompt-file", base + ".prompt.txt", "--cwd", cwd, "--output", base + ".result.json",
+                  "--tool-policy", base + ".tools.json"])
+        out = open(base + ".result.json").read()
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         rc, out = 1, "runner error: %s" % e
     status = "done" if rc == 0 else "failed"
+    if rc == 2 and "base" in locals() and os.path.exists(base + ".result.json"):
+        receipt = cos_runtime.read(base + ".result.json")
+        if receipt.get("execution", {}).get("returncode") == 0 and not receipt.get("error"):
+            status = "executed-unverified"
     os.makedirs(os.path.join(d, status), exist_ok=True)
     shutil.move(running, os.path.join(d, status, name))
     append_report(job["project"], "%s %s %s (%s %s, %ds)" % (now(), status.upper(), name, model, effort, time.time() - t0),
@@ -765,6 +811,8 @@ def cmd_run_jobs(once=True):
         if not files:
             break
         results.append(run_one(files[0]))
+        if results[-1] in ("policy-unavailable", "policy-blocked", "surface-not-enabled", "worker-policy-unavailable"):
+            break
         if once:
             break
     print("run-jobs: %s" % (", ".join(results) if results else "nothing queued"))

@@ -474,17 +474,49 @@ class CosTest(unittest.TestCase):
         r = self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: search\n\nFind the thing.\n"))
         self.assertIn("QUEUED:", r.stdout)
 
-    def test_run_jobs_runs_and_reports(self):
+    def seed_worker_policy(self):
+        # Synthetic provider fixtures verify wiring; these are not live acceptance receipts.
+        sys.path.insert(0, os.path.join(HERE, "bin"))
+        import cos_task_policy as policy
+        from datetime import datetime, timezone
+        observed = datetime.now(timezone.utc).isoformat()
+        catalog = policy.normalize_catalog("claude", [
+            {"id":"haiku", "supported_efforts":["low"]},
+            {"id":"sonnet", "supported_efforts":["low", "medium", "high"]}], observed, "test-fixture")
+        receipts = [{"provider":"claude", "model":model["id"], "effort":effort,
+                     "catalog_version":catalog["version"], "task_class":"coding", "test_passed":True,
+                     "source":"test-fixture", "validation_id":model["id"]+effort,
+                     "evidence_kind":"quality_verification", "observed_at":observed}
+                    for model in catalog["models"] for effort in model["supported_efforts"]]
+        active = policy.reconcile_catalog(None, catalog, receipts, policy.load_policy())
+        directory = self.p(".config", "chief-of-staff", "catalogs")
+        os.makedirs(directory, exist_ok=True)
+        for filename, value in (("claude.json",catalog),("claude.active.json",active)):
+            with open(os.path.join(directory,filename),"w") as handle:
+                json.dump(value,handle)
+
+    def test_run_jobs_requires_observed_settings_before_done(self):
+        self.seed_worker_policy()
         self.run_cos("init")
         self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: search\n\nFind the thing.\n"))
         out = self.run_cos("run-jobs").stdout
-        self.assertIn("done", out)
+        self.assertIn("executed-unverified", out)
         rep = open(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")).read()
-        self.assertIn("DONE", rep)
+        self.assertIn("EXECUTED-UNVERIFIED", rep)
+        self.assertIn("unverified", rep)
         self.assertIn("--model haiku", rep)
-        self.assertEqual(len(os.listdir(self.p("data", "fleet", "inbox", "box1", "done"))), 1)
+        self.assertEqual(len(os.listdir(self.p("data", "fleet", "inbox", "box1", "executed-unverified"))), 1)
+        self.assertIn("executed-unverified 1", self.run_cos("status").stdout)
+        import cos_runtime
+        output = self.p("pending-verification.json")
+        cos_runtime.main(["pending-verification", "--state-dir", self.p(".claude", "needs-input"), "--output", output])
+        with open(output) as handle:
+            pending = json.load(handle)["pending"]
+        self.assertEqual(len(pending), 1)
+        self.assertFalse(pending[0]["repeat_execution"])
 
     def test_worker_tools_are_locked_down(self):
+        self.seed_worker_policy()
         self.run_cos("init")
         self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: code\nmodel: opus\n\nFix it.\n"))
         self.run_cos("run-jobs")
@@ -499,6 +531,7 @@ class CosTest(unittest.TestCase):
         self.assertIn("/.claude/**", rep.split("--disallowedTools ", 1)[1])
 
     def test_job_repo_must_be_under_allowed_roots(self):
+        self.seed_worker_policy()
         code = self.p("code", "repo1")
         os.makedirs(code)
         outside = self.p("elsewhere")
