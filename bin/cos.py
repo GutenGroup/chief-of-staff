@@ -93,7 +93,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cosconfig as C  # noqa: E402
 
 HOME = os.path.expanduser("~")
-FLAGS = os.path.join(HOME, ".claude", "needs-input")
+FLAGS = getattr(C, "STATE", os.path.join(HOME, ".claude", "needs-input"))
 WINDOW_S = 300
 LIFECYCLE = frozenset(("running", "done", "failed", "rejected"))
 

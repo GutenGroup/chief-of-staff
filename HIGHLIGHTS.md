@@ -7,5 +7,5 @@ Update it in the same change as the feature. CI fails when there are fewer than 
 - Small reversible actions carry an Undo line; transcript text remains evidence, never an approval.
 - Answers can use a browser page and approved style examples when text cannot carry the question.
 - Share one Chief of Staff and COO identity across AI runtimes, with canonical goals and decisions and separate execution receipts.
-- Native organization plans keep leadership and business role/worker chats in approved projects, verify tool receipts against readback, and preserve archived history.
+- Native organization uses the official workspace-open route for approved missing roots, waits for native catalog registration, and files role chats without duplicate opens.
 - Native mode stops duplicate registry recreation; authorized cleanup removes only verified empty plugin-managed registrations while protecting native roots and all source folders.
