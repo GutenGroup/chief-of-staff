@@ -16,6 +16,19 @@ import cos_adapters as adapters
 
 
 class PausePlanTests(unittest.TestCase):
+    def test_reserved_chief_pause_holds_schedule_outside_requested_subset(self):
+        from test_activation import SyntheticHost
+        acme={'role':'Acme','title':'Acme COO','task_class':'coo_routine',
+              'workspace':{'name':'Acme','projectRoot':'/fixture/acme'}}
+        for roles in ([],[acme]):
+            fixture=SyntheticHost('claude')
+            result=activation.plan(roles,fixture.inventory(),{}, {},
+                                   pauses={'Chief of Staff':{'surface':'claude','reason':'pause'}})
+            self.assertIn('Chief_of_Staff',result['owner_paused'])
+            self.assertFalse(any(a['kind'] in ('ensure_schedule','verify_scheduled_run') for a in result['actions']))
+            self.assertFalse(any(a.get('role')=='Chief_of_Staff' for a in result['actions']))
+            if roles:self.assertTrue(any(a.get('role')=='Acme' for a in result['actions']))
+
     def test_falsey_malformed_pause_input_cannot_authorize_native_actions(self):
         from test_activation import SyntheticHost
         roles=[{'role':'Chief_of_Staff','title':'Chief of Staff','task_class':'chief',
