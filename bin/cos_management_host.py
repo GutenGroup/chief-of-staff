@@ -139,7 +139,7 @@ def prepare_management(*,root,roles,bindings,surface,host_id,now,scheduled_for,
     # This payload is management review input; knowledge answers run separately.
     public_plan=copy.deepcopy(plan)
     for row in public_plan['rows']:row.pop('expected_review',None)
-    return dict(plan=plan,source_paths=source_paths,review_input=dict(plan=public_plan,sources=list(snapshots.values()),source_excerpts=excerpts),
+    return dict(plan=plan,role_roster=roster,source_paths=source_paths,review_input=dict(plan=public_plan,sources=list(snapshots.values()),source_excerpts=excerpts),
                 access=access,source_gaps=source_gaps)
 
 
@@ -154,15 +154,22 @@ def accept_management(prepared,review,*,now=None,timeout=10,collector=collect_so
                     coverage=dict(prepared['plan']['coverage'],reviewed=False),accepted_review=None,
                     role_receipts=[],action_intents=[],gaps=[code],
                     grade=dict(passed=False,quality_measured=False,failure_kind='infrastructure'))
+    gaps=management_source_gaps(prepared,now=now,timeout=timeout,collector=collector)
+    if gaps:return pending(gaps[0])
+    return management.management_payload(prepared['plan'],review)
+
+
+def management_source_gaps(prepared,*,now=None,timeout=10,collector=collect_sources):
+    """Fresh source readback only, without manufacturing a management review."""
     now=now or datetime.now(timezone.utc).isoformat()
     age=(management._at(now)-management._at(prepared['plan']['as_of'])).total_seconds()
-    if age<0 or age>300:return pending('management_pass_expired_or_future')
-    if type(timeout) not in (int,float) or not 0<timeout<=60:return pending('management_readback_deadline_invalid')
+    if age<0 or age>300:return ['management_pass_expired_or_future']
+    if type(timeout) not in (int,float) or not 0<timeout<=60:return ['management_readback_deadline_invalid']
     deadline=time.monotonic()+timeout
     paths=list(prepared['source_paths'].items()); expected={s['source_id']:s for s in prepared['review_input']['sources']}
     for offset in range(0,len(paths),64):
         remaining=deadline-time.monotonic()
-        if remaining<=0:return pending('management_source_readback_deadline')
+        if remaining<=0:return ['management_source_readback_deadline']
         actual=collector(dict(paths[offset:offset+64]),timeout=min(remaining,60),required=[])['snapshots']
         for sid,path in paths[offset:offset+64]:
             row=actual.get(sid,{})
@@ -170,5 +177,5 @@ def accept_management(prepared,review,*,now=None,timeout=10,collector=collect_so
             if state=='changed':state='unavailable'
             revision=('partial:'+event_digest([row.get('file_observation_id'),row.get('excerpts',[])]) if state=='partial' else row.get('revision'))
             if state!=expected[sid]['read_state'] or revision!=expected[sid]['revision']:
-                return pending('management_source_changed_or_unavailable:'+sid)
-    return management.management_payload(prepared['plan'],review)
+                return ['management_source_changed_or_unavailable:'+sid]
+    return []
