@@ -56,7 +56,10 @@ def register_worker(registry, observation, approved_roots, archive_manifest=None
         return gap('invalid_registry_roles')
     if any(not _text(w.get('threadId')) or not _text(w.get('hostId', 'local')) for w in workers):
         return gap('invalid_registry_workers')
-    known = {r.get('role') for r in roles}
+    role_names = [r['role'] for r in roles]
+    if len(set(role_names)) != len(role_names):
+        return gap('duplicate_canonical_role')
+    known = set(role_names)
     known.add('Chief_of_Staff')
     role = observation['ownerRole']
     if role not in known:
@@ -66,6 +69,9 @@ def register_worker(registry, observation, approved_roots, archive_manifest=None
     if chief is not None and (not isinstance(chief, dict) or not _text(chief.get('threadId')) or not _text(chief.get('hostId', 'local'))):
         return gap('invalid_chief_identity')
     role_rows = roles + ([chief] if isinstance(chief, dict) else [])
+    role_identities = [_identity(r) for r in role_rows]
+    if len(set(role_identities)) != len(role_identities):
+        return gap('duplicate_role_chat_identity')
     if key in {_identity(r) for r in role_rows}:
         return gap('role_chat_is_not_worker')
     if observation.get('archived') is True or observation.get('doNotRestore') is True:

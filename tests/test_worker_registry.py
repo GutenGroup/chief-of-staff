@@ -54,3 +54,11 @@ class WorkerRegistryTests(unittest.TestCase):
             current=copy.deepcopy(self.registry);result=self.call()
             self.assertFalse(result['ok']);self.assertEqual(self.registry,current)
             self.registry=before
+
+    def test_duplicate_canonical_roles_and_role_chat_identities_fail_closed(self):
+        self.registry['roles'].append({'role':'Product','threadId':'other-coo','hostId':'local'})
+        self.assertEqual(self.call()['gaps'],['duplicate_canonical_role'])
+        self.registry['roles'][-1]={'role':'Other','threadId':'coo','hostId':'local'}
+        self.assertEqual(self.call()['gaps'],['duplicate_role_chat_identity'])
+        self.registry['roles'].pop();self.registry['chief']['threadId']='coo'
+        self.assertEqual(self.call()['gaps'],['duplicate_role_chat_identity'])
