@@ -82,4 +82,100 @@ class OrganizationTest(unittest.TestCase):
         self.assertFalse(O.verify(p, receipts, self.snapshot)['verified'])
 
 
+
+class WorkspaceOpenTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(os.path.join(self.tmp.name, 'Acme'))
+        os.mkdir(self.root)
+        self.layout = {'workspaces': [{'name': 'Acme', 'projectRoot': self.root, 'roles': ['Acme']}]}
+        self.registry = {'roles': [{'role': 'Acme', 'threadId': 'coo'}]}
+        self.snapshot = {'capturedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'complete': True,
+            'projects': [], 'threads': [{'id': 'coo', 'projectId': None}],
+            'capabilities': {'moveThread': True, 'openWorkspace': True,
+                             'workspaceOpenCommand': ['/installed/codex', 'app']}}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_delayed_native_catalog_then_role_move_and_idempotency(self):
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(len(p['operations']), 1)
+        op = p['operations'][0]
+        self.assertEqual(op['tool'], 'codex_app')
+        self.assertEqual(op['argv'], ['/installed/codex', 'app', self.root])
+        receipt = {'planId': p['planId'], 'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                   'tool': op['tool'], 'arguments': op['arguments'], 'ok': True}
+        self.snapshot['capturedAt'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        result = O.verify(p, [receipt], self.snapshot)
+        self.assertFalse(result['verified'])
+        self.assertEqual(result['pendingWorkspaceRoots'], [self.root])
+        self.registry['organizationReceipts'] = [receipt]
+        pending = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(pending['operations'], [])  # never reopen from an early unchanged catalog
+        self.assertTrue(any(g['kind'] == 'pending-workspace-open' for g in pending['gaps']))
+        self.snapshot['projects'] = [{'projectId': 'native-acme', 'label': 'Acme', 'path': self.root}]
+        self.snapshot['capturedAt'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.assertTrue(O.verify(p, [receipt], self.snapshot)['verified'])
+        next_plan = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(next_plan['operations'][0]['tool'], 'move_thread_to_project')
+        self.assertEqual(next_plan['operations'][0]['arguments']['projectId'], 'native-acme')
+        self.snapshot['threads'][0]['projectId'] = 'native-acme'
+        final = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(final['operations'], [])
+        self.assertTrue(final['inSync'])
+
+    def test_existing_canonical_root_is_reused_even_when_label_drifted(self):
+        self.snapshot['projects'] = [{'id': 'existing', 'name': 'Old label', 'roots': [{'path': self.root}]}]
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertFalse(any(op['tool'] == 'codex_app' for op in p['operations']))
+        self.assertEqual(p['operations'][0]['arguments']['projectId'], 'existing')
+        self.assertTrue(any(g['kind'] == 'rename-project' for g in p['gaps']))
+
+    def test_existing_name_at_different_root_and_ambiguous_roots_do_not_duplicate(self):
+        self.snapshot['projects'] = [{'id': 'other', 'name': 'Acme', 'roots': [{'path': self.tmp.name}]}]
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(p['operations'], [])
+        self.assertEqual(p['gaps'][0]['kind'], 'project-root-mismatch')
+        self.snapshot['projects'] = [{'id': 'one', 'name': 'Acme', 'path': self.root},
+                                     {'id': 'two', 'name': 'Acme copy', 'path': self.root}]
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(p['operations'], [])
+        self.assertEqual(p['gaps'][0]['kind'], 'ambiguous-project')
+
+    def test_explicit_native_id_cannot_override_approved_root(self):
+        self.layout['workspaces'][0]['projectId'] = 'wrong'
+        self.snapshot['projects'] = [{'id': 'wrong', 'name': 'Acme', 'path': self.tmp.name}]
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(p['operations'], [])
+        self.assertEqual(p['gaps'][0]['kind'], 'project-id-root-conflict')
+
+    def test_stale_pending_requires_explicit_capped_retry(self):
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=900)).isoformat()
+        first = {'tool': 'codex_app', 'arguments': {'path': self.root}, 'planId': 'first', 'ok': True, 'observedAt': old}
+        self.registry['organizationReceipts'] = [first]
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(p['operations'], [])
+        self.assertEqual(p['gaps'][0]['kind'], 'workspace-open-timeout')
+        self.registry['workspaceOpenRetries'] = [{'path': self.root, 'afterPlanId': 'first', 'approved': True}]
+        self.assertEqual(O.plan(self.layout, self.snapshot, self.registry)['operations'][0]['tool'], 'codex_app')
+        self.registry['organizationReceipts'].append(dict(first, planId='second'))
+        self.registry['workspaceOpenRetries'].append({'path': self.root, 'afterPlanId': 'second', 'approved': True})
+        p = O.plan(self.layout, self.snapshot, self.registry)
+        self.assertEqual(p['operations'], [])
+        self.assertEqual(p['gaps'][0]['kind'], 'workspace-open-attempt-limit')
+
+    def test_duplicate_approved_roots_do_not_emit_two_open_requests(self):
+        self.layout['workspaces'].append({'name': 'Acme Growth', 'projectRoot': self.root, 'roles': ['Acme_Growth']})
+        with self.assertRaises(ValueError): O.plan(self.layout, self.snapshot, self.registry)
+
+    def test_unobserved_capability_or_unapproved_root_never_opens_workspace(self):
+        self.snapshot['capabilities'].pop('openWorkspace')
+        self.assertEqual(O.plan(self.layout, self.snapshot, self.registry)['operations'], [])
+        self.snapshot['capabilities']['openWorkspace'] = True
+        self.layout['workspaces'][0].pop('projectRoot')
+        self.assertEqual(O.plan(self.layout, self.snapshot, self.registry)['operations'], [])
+
+
 if __name__ == '__main__': unittest.main()
