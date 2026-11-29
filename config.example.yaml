@@ -84,3 +84,7 @@ plugin_maintenance_role: Chief_of_Staff_Plugin
 # One per-user controller; existing native role identities must not be cloned.
 cli_controller_label: com.chiefofstaff.controller
 cli_controller_seconds: 1800   # finite interval >= 60 seconds; one timer for all enabled delegates
+
+# Optional shared fixed-schedule epoch, identical on every enabled surface/host.
+# Bind to the established scheduler record when one exists; never derive from local wake time.
+# maintenance_schedule_anchor: 0
