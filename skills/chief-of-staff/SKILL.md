@@ -182,8 +182,9 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
    charter, or the owner's own typed words. A quote can be stale: read the live source (`cos precheck`) first; a
    finding already handled or overruled is dropped. Save the cursors only after step 5a, with `cos.py transcripts record <id> <lastActivityAt>`.
 4. **Model and effort audit** for the actual task, not a role title or inherited chat default:
-   classify it with the provider-neutral task policy (`simple_search`, `coding`, `complex_coding`, `judgment`,
-   `advanced_research`, `chief`, `coo_routine`, `coo_planning`, `verification`, or the explicit security/risk class).
+   classify it with the provider-neutral task policy (`simple_search`, `triage`, `coding`, `complex_coding`,
+   `advanced_research`, `chief`, `judgment`, `pure_design`, `coo_routine`, `coo_planning`, `verification`,
+   `security_review`, or `risk_high`).
    Refresh actual provider catalogs when stale, reconcile class-scoped quality approvals, and persist the task-bound
    `cos runtime select` receipt before dispatch. New canonical models and efforts are probe candidates, not automatic
    choices; the Plugin COO evaluates catalog-review tasks and makes evidenced policy updates through normal review.

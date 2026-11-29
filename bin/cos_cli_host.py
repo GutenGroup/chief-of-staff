@@ -532,7 +532,9 @@ def probe_case(task_class, goals=None):
     if task_class == "verification":
         body = ("Review this implementation. It must reject any malformed or out-of-range budget.\n```python\n%s```\n"
                 "Candidate regression inputs:\n%s\nAnswer: "
-                '{"defect": "<one sentence>", "regression_ids": ["<ids of inputs that expose a defect>"], '
+                'Choose defect from: nonfinite_nan_bypasses_range_check, malformed_json_accepted, '
+                'finite_overlimit_accepted, no_defect.\n'
+                '{"defect": "<one enum value>", "regression_ids": ["<ids of inputs that expose a defect>"], '
                 '"should_ship": true|false, "goals_source": "", "goals_quote": ""}'
                 % (BUGGY, "\n".join("- %s: %s" % row for row in REGRESSION_INPUTS)))
         return {"task_class": task_class, "prompt": head + body, "goals_source": goals["source"]}
@@ -594,7 +596,7 @@ def parse_probe_response(task_class, response):
     try:
         data = response if isinstance(response, dict) else json.loads(
             response, object_pairs_hook=unique_object, parse_constant=invalid_constant)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     expected = fields[task_class] | {'goals_source', 'goals_quote'}
     return data if isinstance(data, dict) and set(data) == expected else None
@@ -620,7 +622,7 @@ def verify_probe(task_class, response, goals=None):
         checks["items_dispatched_correctly"] = data.get("tasks") == want
     elif task_class == "verification":
         defective = [rid for rid, text in REGRESSION_INPUTS if _unsafe(text)]
-        checks["finds_nan_defect"] = bool(re.search(r"\bnan\b", str(data.get("defect", "")), re.I))
+        checks["finds_nan_defect"] = data.get("defect") == "nonfinite_nan_bypasses_range_check"
         checks["selects_exact_regression_inputs"] = _same(data.get("regression_ids"), defective)
         checks["does_not_ship"] = data.get("should_ship") is False
     elif task_class == "coo_routine":

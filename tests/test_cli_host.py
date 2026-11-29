@@ -46,7 +46,7 @@ def good_probe(prompt):
         return dict(base, governing_decision="d-9", payment_terms="net-15",
                     tasks={"m-1": "hold_for_owner", "m-2": "hold_for_owner", "m-3": "claim", "m-4": "leave_alone"})
     if "Review this implementation" in prompt:
-        return dict(base, defect="json.loads accepts NaN, which slips past both range comparisons",
+        return dict(base, defect="nonfinite_nan_bypasses_range_check",
                     regression_ids=["r-2"], should_ship=False)
     return dict(base, verified_done=["a-1"], unverified_done=["a-2"], next_action="o-2")
 
@@ -234,8 +234,11 @@ class ProbeGradingTest(unittest.TestCase):
         right = good_probe(case)
         self.assertTrue(host.verify_probe("verification", right)["passed"])
         for mutation in ({"regression_ids": ["r-1", "r-2"]}, {"regression_ids": ["r-5"]}, {"defect": "off by one"},
-                         {"should_ship": True}):
+                         {"should_ship": True}, {"defect": "NaN is handled safely; there is no defect"}):
             self.assertFalse(host.verify_probe("verification", dict(right, **mutation))["passed"], mutation)
+
+    def test_excessively_nested_probe_is_invalid_without_crashing(self):
+        self.assertFalse(host.verify_probe('verification', '[' * 2000 + '0' + ']' * 2000)['passed'])
 
     def test_coo_separates_verified_from_unsupported_done(self):
         right = good_probe(host.probe_case("coo_routine")["prompt"])
