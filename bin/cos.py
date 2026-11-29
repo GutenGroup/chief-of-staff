@@ -3,6 +3,7 @@
 
 Provider-neutral runtime
   cos.py runtime --help             policy selection, provider dispatch, shared leases and effective audit
+  cos.py paths                      actual runtime/data/state paths for this surface, as JSON
 
 Setup and housekeeping
   cos.py init                       create the data folders and per-project files (never overwrites)
@@ -498,7 +499,7 @@ def jev_key_present():
 
 
 DECIDED_MAX = 12  # same limit as the Workspace panel
-PROMPTS_LINE = "running with prompts: the system will stop for approvals; switch to bypass for full autonomy"
+PROMPTS_LINE = "native host consent is preserved; existing role grants govern routine work"
 
 
 def _read_json(path, default=None):
@@ -3056,6 +3057,10 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 2
     cmd, rest = argv[0], argv[1:]
+    if cmd == 'paths':
+        print(json.dumps(dict(runtime_dir=C.RUNTIME, data_root=C.ROOT, fleet_dir=C.FLEET,
+                              surface=C.SURFACE, state_dir=C.surface_state_dir(C.SURFACE))))
+        return 0
     if cmd == "init":
         return cmd_init()
     if cmd == "add-project":

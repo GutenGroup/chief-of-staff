@@ -134,6 +134,18 @@ class CosTest(unittest.TestCase):
     def p(self, *parts):
         return os.path.join(self.home, *parts)
 
+    def test_paths_exposes_actual_runtime_and_surface_without_role_creation(self):
+        result = json.loads(self.run_cos('paths').stdout)
+        self.assertEqual(result['data_root'], self.p('data'))
+        self.assertEqual(result['surface'], 'claude')
+        self.assertTrue(os.path.isabs(result['runtime_dir']))
+        self.assertFalse(os.path.exists(self.p('data','Context')))
+
+    def test_full_role_instructions_use_actual_runtime_not_a_claude_dependency(self):
+        for name in ('chief-of-staff','project-coo','production-vp','communication-vp','helm'):
+            with open(os.path.join(HERE,'skills',name,'SKILL.md')) as handle:
+                self.assertFalse('~/.claude/chief-of-staff' in handle.read(),name)
+
     def test_init_creates_files_and_is_idempotent(self):
         self.run_cos("init")
         charter = self.p("data", "Context", "Acme", "COO_CHARTER.md")
