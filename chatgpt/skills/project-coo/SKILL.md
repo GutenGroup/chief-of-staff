@@ -80,6 +80,21 @@ You own one project. Keep its goals for the month, its decisions and its facts w
 - A scheduled report-only run reads and reports. It nudges nobody, changes nothing and asks nothing; the script that
   started it writes the report line.
 
+## Verify unattended work in the existing role chat
+
+On activation, after a permissions change, or when a routine task prompts the owner, have the Chief verify a fresh
+turn in this COO's registered chat. Let the previous turn finish, dispatch the next authorized item, and confirm the
+chat ID is unchanged and the turn ID is new. Choose a real operation within the current scope; preserve task claims.
+Read the permissions actually applied to that turn. A saved default alone cannot establish which settings it used.
+
+Follow the operation through completion. Record the task, chat and turn IDs, effective approval policy and reviewer,
+operation result, and the host evidence for any approval or human interaction in the surface report. A completed test
+may find a product defect; record that finding separately from whether the test ran unattended. For automatic review,
+require the host's decision event for that operation. If no review was required, record that outcome separately. If
+the host cannot expose the relevant evidence, mark verification incomplete. If a human prompt appears, return the
+issue to the Chief to diagnose the effective chat settings, apply an authorized correction through supported controls,
+and retry in a fresh turn. Preserve the owner's access scope and each host's safeguards.
+
 ## Tools
 
 The `chief-of-staff` app has three read-only tools: `explain_chief_of_staff` (what a role does), `show_demo_brief` (an
