@@ -1,0 +1,306 @@
+{
+  "version": 1,
+  "max_catalog_age_hours": 24,
+  "max_validation_age_hours": 24,
+  "never_automatic_efforts": ["ultra"],
+  "default_service_tier": null,
+  "never_default_efforts": [
+    "max",
+    "ultra"
+  ],
+  "max_effort_classes": [
+    "security_review",
+    "risk_high"
+  ],
+  "escalation": {
+    "min_quality_failures": 2,
+    "count_only": "quality verification failures (tests, CI, lint, review); never transport or auth failures"
+  },
+  "classes": {
+    "simple_search": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6-luna",
+            "effort": "low"
+          },
+          {
+            "model": "gpt-5.6-luna",
+            "effort": "low"
+          }
+        ],
+        "claude": [
+          {
+            "model": "haiku",
+            "effort": "low"
+          },
+          {
+            "model": "sonnet",
+            "effort": "low"
+          }
+        ]
+      },
+      "escalate_to": "coding"
+    },
+    "triage": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6-luna",
+            "effort": "low"
+          },
+          {
+            "model": "gpt-5.6-luna",
+            "effort": "low"
+          }
+        ],
+        "claude": [
+          {
+            "model": "haiku",
+            "effort": "low"
+          },
+          {
+            "model": "sonnet",
+            "effort": "low"
+          }
+        ]
+      },
+      "escalate_to": "coding"
+    },
+    "coding": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.1-sol",
+            "effort": "low"
+          },
+          {
+            "model": "gpt-6.2-sol",
+            "effort": "low"
+          }
+        ],
+        "claude": [
+          {
+            "model": "sonnet",
+            "effort": "low"
+          }
+        ]
+      },
+      "escalate_to": "complex_coding"
+    },
+    "complex_coding": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-sol",
+            "effort": "medium"
+          },
+          {
+            "model": "gpt-6.1-sol",
+            "effort": "medium"
+          }
+        ],
+        "claude": [
+          {
+            "model": "sonnet",
+            "effort": "medium"
+          }
+        ]
+      },
+      "escalate_to": "advanced_research"
+    },
+    "advanced_research": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "high"
+          },
+          {
+            "model": "gpt-6-astra",
+            "effort": "high"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "high"
+          }
+        ]
+      }
+    },
+    "chief": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "medium"
+          },
+          {
+            "model": "gpt-6-astra",
+            "effort": "medium"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "medium"
+          }
+        ]
+      }
+    },
+    "judgment": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "medium"
+          },
+          {
+            "model": "gpt-6-astra",
+            "effort": "medium"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "medium"
+          }
+        ]
+      }
+    },
+    "pure_design": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "medium"
+          },
+          {
+            "model": "gpt-6-astra",
+            "effort": "medium"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "medium"
+          }
+        ]
+      }
+    },
+    "coo_routine": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.1-sol",
+            "effort": "low"
+          },
+          {
+            "model": "gpt-6.2-sol",
+            "effort": "low"
+          }
+        ],
+        "claude": [
+          {
+            "model": "haiku",
+            "effort": "low"
+          },
+          {
+            "model": "sonnet",
+            "effort": "low"
+          }
+        ]
+      },
+      "escalate_to": "coo_planning"
+    },
+    "coo_planning": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-sol",
+            "effort": "medium"
+          },
+          {
+            "model": "gpt-6.1-sol",
+            "effort": "medium"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "medium"
+          }
+        ]
+      }
+    },
+    "verification": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-sol",
+            "effort": "high"
+          },
+          {
+            "model": "gpt-6.1-sol",
+            "effort": "high"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "high"
+          }
+        ]
+      }
+    },
+    "security_review": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "max"
+          },
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "xhigh"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "max"
+          },
+          {
+            "model": "opus",
+            "effort": "xhigh"
+          }
+        ]
+      }
+    },
+    "risk_high": {
+      "preferences": {
+        "codex": [
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "max"
+          },
+          {
+            "model": "gpt-6.2-astra",
+            "effort": "xhigh"
+          }
+        ],
+        "claude": [
+          {
+            "model": "opus",
+            "effort": "max"
+          },
+          {
+            "model": "opus",
+            "effort": "xhigh"
+          }
+        ]
+      }
+    }
+  }
+}

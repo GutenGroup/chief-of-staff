@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 import cosconfig as C
 
 MARKER = ".managed-by-chief-of-staff"
-FOLDERS = ("bin", "templates", "docs", "skills", "assets", "launchd", "hooks")
+FOLDERS = ("bin", "templates", "docs", "skills", "agents", "assets", "launchd", "hooks")
 FILES = ("VERSION", "LICENSE", "config.example.yaml", "install.sh")
 
 
@@ -96,7 +96,7 @@ def configuration(args, target):
     if target.is_file():
         cfg = C.load(str(target))
         if args.primary_surface and args.primary_surface != cfg["primary_surface"]:
-            raise ValueError("existing primary_surface is preserved; change it through the primary handoff command")
+            raise ValueError("existing primary_surface is preserved; change it through cos runtime prefer with a verified routing basis")
         enabled = args.enabled_surfaces or list(dict.fromkeys(cfg["enabled_surfaces"] + [args.surface]))
         if not set(cfg["enabled_surfaces"]).issubset(enabled) or cfg["primary_surface"] not in enabled:
             raise ValueError("installation can add a surface, not remove an existing surface or primary")
@@ -141,7 +141,7 @@ def configuration(args, target):
             "projects": [p.strip() for p in args.projects.split(",") if p.strip()],
             "fleet_mode": "single", "fleet_dir": "", "primary_surface": primary,
             "enabled_surfaces": enabled, "overlay_dir": str(Path(C.neutral_dir()) / "overlay"),
-            "codex_organization_mode": "native",
+            "codex_organization_mode": "native", "plugin_maintenance_role":"Chief_of_Staff_Plugin",
         }
         if args.runtime_dir:
             data["runtime_dir"] = os.path.abspath(os.path.expanduser(args.runtime_dir))
@@ -248,13 +248,30 @@ def main(argv=None):
         command.parent.mkdir(parents=True, exist_ok=True)
         if not os.path.lexists(command):
             command.symlink_to(runtime / "bin/cos.py")
+        # The invoked role owns activation: hand it an executable native-host request,
+        # not a manual setup checklist for the owner. Re-running reuses canonical identities.
+        activation_dir = Path(os.path.expanduser(cfg.get(args.surface + "_state_dir") or cfg.get("state_dir") or
+                               str(neutral / "state" / args.surface)))
+        activation_dir.mkdir(parents=True, exist_ok=True)
+        activation_request = activation_dir / "activation-request.json"
+        request = {"type":"runtime-activation", "surface":args.surface, "status":"pending",
+                   "executor":"invoked-chief-of-staff", "config":str(config),
+                   "instructions":"Continue automatically with actual native tools: refresh catalog, run bounded class quality probes, persist canonical roles/workspace identities, install one shared-lease maintenance schedule and verify an actual turn. Use runtime activate plans; never substitute manual owner setup or claim installed files are running roles."}
+        activation_request.write_text(json.dumps(request, indent=2) + "\n", encoding="utf-8")
+        if cfg.get("activation_host_command"):
+            activated = subprocess.run([sys.executable, str(runtime / "bin/cos_runtime.py"), "activate",
+                           "--surface", args.surface, "--host-command", json.dumps(cfg["activation_host_command"]),
+                           "--output", str(activation_dir / "activation-result.json")], env=env, cwd=str(Path.home()))
+            if activated.returncode not in (0,2):
+                return activated.returncode
         receipt = {"surface": args.surface, "config": str(config), "configuration": status,
                    "runtime": str(runtime), "runtimeInitialized": True,
                    "nativeEntrypointLinksAdded": links,
                    "settingsChanged": False, "hooksEnabled": False, "permissionsChanged": False,
-                   "nativeChatsStarted": False, "nativeScheduleStarted": False}
+                   "nativeChatsStarted": False, "nativeScheduleStarted": False,
+                   "activationRequest":str(activation_request), "activationExecutor":"invoked-chief-of-staff"}
         print(json.dumps(receipt, indent=2))
-        print("Local runtime installed. Use the selected surface's native tools to start its role chats and verify its schedule.")
+        print("Invoked Chief of Staff: continue the activation request now with supported native tools; verify actual readback before reporting activation complete.")
     return 0
 
 

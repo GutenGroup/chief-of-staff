@@ -1,19 +1,22 @@
 # Chief of Staff
 
-**Built to run unattended.** The plugin is designed for Claude Code in **bypass permissions** mode: sessions act without
-permission prompts. You turn that mode on yourself; the plugin never changes it. Only the hard stops, `[legal]`
-(signing, accepting terms), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not
-order, in one packet), reach you, each as a ready-to-act packet.
-Everything else the system researches, decides and does, then reports with an undo line. Full contract:
-[docs/AUTONOMY.md](docs/AUTONOMY.md).
+**One Chief of Staff identity across supported local AI runtimes.** Shared goals, decisions and lessons stay canonical;
+each surface keeps its own native chats, tools and execution state. The preferred primary is the front desk; every
+enabled surface is a full delegate. Atomic task leases prevent duplicate work.
 
-Bypass mode lets sessions use tools without permission prompts; to turn it off, pick another mode in the app's
-permission-mode picker (or remove `"defaultMode": "bypassPermissions"` from your `~/.claude/settings.json`), and the
-system keeps working but stops for each approval. Bypass stays the recommended mode.
+The runtime supports standalone Codex, standalone Claude, or either as the preferred primary with the other enabled.
+The invoked Chief completes setup using supported native tools: class-specific quality probes, persistent roles,
+approved workspace grouping and one verified maintenance schedule. Installing files alone is not activation.
+Your sign-in, configuration and permission controls are preserved. Task-class policy chooses models and effort from
+actual catalogs, records selected versus observed settings, and evaluates new models before adoption. Web/cloud
+products have separate capability boundaries. See [runtime behavior](docs/RUNTIME.md).
 
-**Known limit (1.7.x):** on a large data root, `cos precheck` does not reach the reports or the decision journal, so its "no recorded decision" is not proof. Read those yourself. A fix is planned for 1.8.0.
+Only `[legal]`, `[money]` and big or irreversible steps you did not order reach you as ready packets. Everything else
+the system researches, decides and does, then reports with its source and undo line. [Autonomy contract](docs/AUTONOMY.md).
 
-An operating layer for Claude Code. One **Chief of Staff** session watches all your other sessions. A **Production VP**
+**Known limit:** on a large data root, `cos precheck` does not reach the reports or the decision journal, so its "no recorded decision" is not proof. Read those yourself. The role must read those sources directly when checking a decision.
+
+An operating layer with a shared core and runtime-specific adapters. One **Chief of Staff** session watches all your other sessions. A **Production VP**
 and a **Communication VP** (all your messages in and out) come standard. You choose your own **COOs**, one per product or area of your work, and the Chief of Staff guides you
 through that. The COOs hand the real work to cheap **worker** sessions.
 You only see a short brief and the decisions that need you, each one a click-through dialog with a recommendation.
@@ -22,12 +25,12 @@ Built and tuned for a product studio running several products (a COO per product
 
 ```
 you
- └─ Chief of Staff          (Opus, medium)   one session titled "⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐", loops every 30 min
-     ├─ Production VP       (Opus, medium)   standard: supervises the product COOs
-     │   └─ product COOs    (Sonnet, low)    one per product or business line YOU choose, "<Name> COO"
-     │       └─ workers     (Haiku/Sonnet)   do the actual work, report to their COO
-     ├─ Communication VP    (Opus, medium)   standard: every message in and out, for every role
-     └─ other COOs          (Sonnet, low)    optional: IT, admin, growth, personal; report to the Chief of Staff
+ └─ Chief of Staff          (chief policy)   one session titled "⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐", loops every 30 min
+     ├─ Production VP       (chief policy)   standard: supervises the product COOs
+     │   └─ product COOs    (COO task policy)    one per product or business line YOU choose, "<Name> COO"
+     │       └─ workers     (worker task policy)   do the actual work, report to their COO
+     ├─ Communication VP    (chief policy)   standard: every message in and out, for every role
+     └─ other COOs          (COO task policy)    optional: IT, admin, growth, personal; report to the Chief of Staff
 ```
 
 ## What it does
@@ -65,7 +68,7 @@ In Claude Code:
 
 The Workspace panel comes standard in the desktop app: the Chief of Staff installs it on its first run, or run
 `claude plugin install workspace-sidebar@chief-of-staff`.
-Then start a session titled **⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐** (Opus, medium) and send `/chief-of-staff`. It sets up your COOs with you.
+Then start a session titled **⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐** (chief policy) and send `/chief-of-staff`. It sets up your COOs with you.
 
 ## ChatGPT edition
 

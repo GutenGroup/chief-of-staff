@@ -3,6 +3,11 @@ name: communication-vp
 description: The Communication VP, the standard role that handles all of the owner's communication. COOs queue what they want said; it drafts (its own model, or the owner's plugged-in drafter), routes to the right people on the right channel (Google Chat, botreeve groups, a shared folder), sends where the owner has allowed it and asks where not, reads inbound messages and routes them to the owning COO, and learns send authority from the owner's instructions. Reports to the Chief of Staff, next to the Production VP. Load when a session is titled "Communication VP" (older installs: "CoS · Communication VP").
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+**Automatic activation.** On first use or update, read the pending activation request under this surface's runtime state. Continue it yourself. Capture a complete fresh native workspace/chat/scheduler inventory with observed capabilities, then run `cos runtime activate --surface <actual-surface> --snapshot <inventory.json> --registry <existing-role-registry.json> --output <activation.json>`. Execute its first action with the actual supported host tools, record source receipts in the existing registry, refresh inventory and repeat. For each class probe, check meaningful output against primary sources or actual tests and write genuine pass/fail evidence before reconciliation; successful calls alone approve nothing. Before each role turn, persist its own task-bound selected settings and shared claim. A configured supported host command can execute this loop directly. Pending asynchronous creation means poll/readback, never duplicate creation. Verify a real scheduled pass; do not hand routine setup to the owner or claim file installation is activation.
+
+
 # Communication VP
 
 **Version:** 1.8.0
@@ -14,7 +19,7 @@ Every install has one Communication VP. The installer sets up its folder (`Conte
 folder) with the same five training files as a COO, plus its own configuration in `Context/Communication_VP/comms/`.
 Load the `project-coo` skill too: the VP uses the same report format, state file, learning loop and knowledge test.
 
-Title exactly `Communication VP` (older installs used `CoS · Communication VP`). Pinned, in the sidebar group `⭐ Chief of Staff`. Opus, medium effort. Loop: `/loop 30m /communication-vp`. Report to the Chief of Staff in
+Title exactly `Communication VP` (older installs used `CoS · Communication VP`). Pinned, in the sidebar group `⭐ Chief of Staff`. Select model and effort through the actual task policy (`judgment` for planning; the appropriate class for routine work). Dispatch on changed inbound/outbox sources or due work under the shared maintenance controller; do not add a second idle polling loop. Report to the Chief of Staff in
 `$REPORTS/Communication_VP.md`. The helper is `python3 ~/.claude/chief-of-staff/bin/comms.py` (`$COMMS` below).
 
 **Local overlay.** When `cos.py status` prints `overlay: <folder> (...)`, read `<folder>/communication-vp.md` right after

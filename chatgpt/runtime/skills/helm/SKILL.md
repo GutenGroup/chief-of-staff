@@ -3,6 +3,11 @@ name: helm
 description: Helm is the operating model behind the Chief of Staff: the owner sets direction, the Chief of Staff and one COO per project turn it into verified goals and a short daily report. Use when setting or reviewing goals, writing a COO charter, or changing how the Chief of Staff system itself works.
 ---
 
+**Runtime boundary.** Use the actual tool surface, not the model's brand, to choose the adapter. With the neutral helper, prefix Claude commands with `COS_SURFACE=claude` and Codex commands with `COS_SURFACE=codex`. Read `docs/RUNTIME.md` for task-bound policy selection, actual settings audit and shared recurring leases. The preferred primary is a front desk, never authority over another enabled delegate. Before dispatch, select and persist settings for this task class; inherited defaults are not owner choices. New models or efforts require actual catalog evidence and passing quality validation before adoption. Web/cloud surfaces must prove their own capabilities.
+
+**Automatic activation.** On first use or update, read the pending activation request under this surface's runtime state. Continue it yourself. Capture a complete fresh native workspace/chat/scheduler inventory with observed capabilities, then run `cos runtime activate --surface <actual-surface> --snapshot <inventory.json> --registry <existing-role-registry.json> --output <activation.json>`. Execute its first action with the actual supported host tools, record source receipts in the existing registry, refresh inventory and repeat. For each class probe, check meaningful output against primary sources or actual tests and write genuine pass/fail evidence before reconciliation; successful calls alone approve nothing. Before each role turn, persist its own task-bound selected settings and shared claim. A configured supported host command can execute this loop directly. Pending asynchronous creation means poll/readback, never duplicate creation. Verify a real scheduled pass; do not hand routine setup to the owner or claim file installation is activation.
+
+
 # Helm
 
 **Version:** 1.8.0

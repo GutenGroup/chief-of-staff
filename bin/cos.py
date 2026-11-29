@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """cos.py - the small command-line helper behind the Chief of Staff skills.
 
+Provider-neutral runtime
+  cos.py runtime --help             policy selection, provider dispatch, shared leases and effective audit
+
 Setup and housekeeping
   cos.py init                       create the data folders and per-project files (never overwrites)
   cos.py add-project <Name> [--reports-to vp|cos]
@@ -70,7 +73,7 @@ Chief of Staff tick guard (keeps the 30-minute loop and the sidebar ticker from 
 
 Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folder every machine shares)
   cos.py submit <job.md> [--to M]   validate a job file and queue it in <fleet>/inbox/<M>/ (default: this machine)
-  cos.py run-jobs [--all]           run the next queued job (--all: every one) with `claude -p`, cheapest model that fits
+  cos.py run-jobs [--all]           run the next explicitly profiled native worker through policy selection, claims and verification
   cos.py merge-briefs               front desk: merge every machine's brief into <fleet>/status/fleet-brief.json
 
 Kill switch for run-jobs: touch ~/.claude/cos-jobs-off
@@ -90,32 +93,29 @@ import unicodedata
 import webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+# Surface must be fixed before config chooses provider-isolated state. The legacy
+# compatibility entrypoint remains Claude even when the preferred front desk is Codex.
+if len(sys.argv) > 1 and sys.argv[1].startswith("codex-"):
+    os.environ["COS_SURFACE"] = "codex"
+elif len(sys.argv) > 1 and sys.argv[1] == "runtime" and "--surface" in sys.argv:
+    at = sys.argv.index("--surface")
+    if at + 1 < len(sys.argv):
+        os.environ["COS_SURFACE"] = sys.argv[at + 1]
+elif "/.claude/chief-of-staff/" in os.path.abspath(__file__):
+    os.environ.setdefault("COS_SURFACE", "claude")
+
 import cosconfig as C  # noqa: E402
 
 HOME = os.path.expanduser("~")
 FLAGS = getattr(C, "STATE", os.path.join(HOME, ".claude", "needs-input"))
 WINDOW_S = 300
-LIFECYCLE = frozenset(("running", "done", "failed", "rejected"))
+LIFECYCLE = frozenset(("running", "done", "failed", "rejected", "executed-unverified"))
 
 # Runner classes: the cheapest model that fits the job. A job must name one; nothing falls back to a default model.
 # Unattended workers get no network tools, no interpreters or package runners and no git push: they read, edit and
 # commit locally. Pushing, running code and anything irreversible stay with a COO or the owner.
-READ_TOOLS = ["Read", "Glob", "Grep", "Bash(ls:*)", "Bash(wc:*)",
-              "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git status:*)"]
-EDIT_TOOLS = READ_TOOLS + ["Edit", "Write", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git checkout:*)",
-                           "Bash(git switch:*)"]
-# Belt and braces only: the allow-list above is what limits a worker.
-DENY = ["Bash(rm:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(curl:*)", "Bash(wget:*)", "WebFetch", "WebSearch"]
-CLASSES = {
-    "search": ("haiku", "low", READ_TOOLS),
-    "status": ("haiku", "low", READ_TOOLS),
-    "triage": ("haiku", "low", READ_TOOLS),
-    "monitor": ("haiku", "low", READ_TOOLS),
-    "code": ("sonnet", "low", EDIT_TOOLS),
-    "multistep": ("sonnet", "medium", EDIT_TOOLS),
-    "design": ("opus", "medium", EDIT_TOOLS),
-    "verify": ("sonnet", "high", READ_TOOLS),
-}
+# Legacy class names remain accepted; model/effort comes exclusively from task policy.
+CLASSES = frozenset(("search", "status", "triage", "monitor", "code", "multistep", "design", "verify"))
 CLASS_ALIASES = {"implement": "code", "build": "code", "mechanical": "code"}
 JOB_TIMEOUT = 90 * 60
 
@@ -150,7 +150,8 @@ def template(name):
 
 # ---------------------------------------------------------------- setup
 def project_folder(name):
-    return re.sub(r"[^\w.-]+", "_", name.strip()).strip("_") or "Project"
+    folder = re.sub(r"[^\w.-]+", "_", name.strip()).strip("_")
+    return folder if folder and folder not in (".", "..") else "Project"
 
 
 VP_FOLDER = "Production_VP"
@@ -187,7 +188,10 @@ def cmd_init():
     made += init_project("Production VP", charter="VP_CHARTER.md")
     made += init_project("Communication VP", reports_to="cos", charter="COMMS_CHARTER.md")
     for p in C.PROJECTS:
-        made += init_project(p)
+        maintenance = project_folder(p) == C.CONFIG.get("plugin_maintenance_role")
+        made += init_project(p, reports_to="cos" if maintenance else "vp",
+                             charter="PLUGIN_COO_CHARTER.md" if maintenance else "COO_CHARTER.md")
+        onboard(project_folder(p))
     onboard(COS_FOLDER)
     onboard(VP_FOLDER)
     onboard(COMMS_FOLDER)
@@ -323,16 +327,16 @@ def cmd_learn_due(force=False):
         did.append("weekly review %s: written to coo-reports/_coo-training-%s.md (rc %d)" % (target, target, r.returncode))
     period = today.strftime("%Y-%m")
     stamp = os.path.join(st, "knowledge-test-%s.started" % period)
-    if not os.path.exists(stamp) and os.environ.get("COS_NO_KNOWLEDGE_TEST") != "1":
-        log = os.path.join(st, "knowledge-test-%s.log" % period)
-        with open(log, "a") as lf:
-            subprocess.Popen([sys.executable, os.path.join(here, "coo_knowledge_test.py"), "--all", "--real",
-                              "--period", period, "--write"], stdout=lf, stderr=subprocess.STDOUT,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
-        atomic_write(stamp, now() + "\n")
-        did.append("monthly knowledge test %s: started in the background (log: status/knowledge-test-%s.log)" % (period, period))
+    assessment = os.path.join(C.FLEET, "assessment-tasks", "coo-knowledge-%s.json" % period)
+    if not os.path.exists(assessment) and os.environ.get("COS_NO_KNOWLEDGE_TEST") != "1":
+        atomic_write(assessment, json.dumps({"type":"knowledge-assessment", "entity":"Chief of Staff", "timestamp":now(),
+            "task_id":"coo:knowledge:" + period, "period":period, "status":"pending", "ownerRole":VP_FOLDER,
+            "surface":C.SURFACE, "answererClass":"coo_routine", "graderClass":"verification", "differentModelsRequired":True,
+            "requiresSharedClaim":True, "legacyStartedMarker":stamp if os.path.exists(stamp) else None,
+            "instruction":"Precheck existing period scorecards/results before any run. Use supported native roles and current provider task policy: a COO answers from its five training files; a distinct verified model grades against actual cited source. Never invoke another provider implicitly, fake a passing score, or duplicate a completed assessment. Persist actual results and targeted training followup."}, indent=2))
+        did.append("monthly knowledge assessment %s: queued for provider-neutral Production VP" % period)
     kt = ("off (COS_NO_KNOWLEDGE_TEST=1)" if os.environ.get("COS_NO_KNOWLEDGE_TEST") == "1" else
-          "started" if os.path.exists(stamp) else "not started")
+          "queued for native assessment" if os.path.exists(assessment) else "not started")
     print("\n".join(did) if did else "nothing due (weekly review %s %s; knowledge test %s %s)" % (
         week, "done" if os.path.exists(tr(week)) else "due on Sunday", period, kt))
     return 0
@@ -653,8 +657,9 @@ def cmd_submit(path, to=None):
     if not target:
         print("REJECTED: bad target machine name")
         return 2
-    dest = os.path.join(C.FLEET, "inbox", target, "%s-%s-job.md" % (
-        now().replace(":", "-"), project_folder(job["project"])))
+    import uuid
+    dest = os.path.join(C.FLEET, "inbox", target, "%s-%s-%s-job.md" % (
+        now().replace(":", "-"), project_folder(job["project"]), uuid.uuid4().hex[:12]))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.copyfile(path, dest)
     print("QUEUED: %s" % dest)
@@ -687,27 +692,6 @@ def append_report(project, heading, body):
     return p
 
 
-def scoped_tools(tools, cwd):
-    """File tools only work inside the job's folder (`//` = absolute path in Claude Code permission rules)."""
-    root = "/" + os.path.realpath(cwd).rstrip("/") + "/**"
-    out = []
-    for t in tools:
-        out.append("%s(%s)" % (t, root) if t in ("Read", "Edit", "Write", "Glob", "Grep") else t)
-    return out
-
-
-def run_claude(prompt, model, effort, tools, cwd):
-    deny = DENY + ["Edit(//%s/**)" % p.strip("/") for p in (os.path.join(HOME, ".claude"), os.path.join(HOME, ".ssh"))]
-    deny += ["Write(//%s/**)" % p.strip("/") for p in (os.path.join(HOME, ".claude"), os.path.join(HOME, ".ssh"))]
-    # git hooks and config would run at the allowed `git commit`
-    gitdir = os.path.join(os.path.realpath(cwd), ".git").strip("/")
-    deny += ["Edit(//%s/**)" % gitdir, "Write(//%s/**)" % gitdir]
-    cmd = [C.CLAUDE_BIN, "-p", "--model", model, "--effort", effort, "--output-format", "text",
-           "--allowedTools", ",".join(scoped_tools(tools, cwd)), "--disallowedTools", ",".join(deny)]
-    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=JOB_TIMEOUT)
-    return r.returncode, (r.stdout or r.stderr or "").strip()
-
-
 def run_one(path):
     d = os.path.dirname(path)
     job = parse_job(path)
@@ -719,8 +703,65 @@ def run_one(path):
         append_report(job.get("project") or "unknown", "%s REJECTED %s" % (now(), name), err)
         return "rejected"
     klass = CLASS_ALIASES.get(job["class"].lower(), job["class"].lower())
-    model, effort, tools = CLASSES[klass]
+    task_id = job.get("task_id") or "queued-job:" + hashlib.sha256(json.dumps({"name":name, "project":job["project"],
+                  "brief":job["brief"], "repo":job.get("repo", ""), "class":klass, "profile":job.get("execution_profile")}, sort_keys=True).encode()).hexdigest()
+    task_class = {"search":"simple_search", "status":"triage", "monitor":"triage",
+                  "code":"coding", "multistep":"complex_coding", "design":"pure_design",
+                  "verify":"verification"}.get(klass, klass)
+    import cos_runtime
+    import cos_task_policy
+    surface = job.get("surface") or C.SURFACE
+    if surface not in C.ENABLED_SURFACES:
+        return "surface-not-enabled"
+    if surface == "claude" and os.environ.get("CLAUDECODE"):
+        print("Queued Claude work needs the existing external runner or supported native subagent; nesting guard remains intact")
+        return "requires-external-runner"
+    native_profile = (job.get("execution_profile") == "native-user-config" or
+                      surface == "codex" and job.get("execution_profile") == "native-workspace-write")
+    if not native_profile:
+        print("Legacy scoped-worker policy cannot be enforced with inherited CLI grants/MCP tools; keep queued or use a proven scoped host adapter. New authorized jobs declare their native profile explicitly.")
+        return "worker-policy-unavailable"
+    if not job.get("task_id"):
+        print("New native-profile work needs task_id from its canonical work item, shared across delegates")
+        return "missing-stable-task-id"
+    catalog_path = os.path.join(C.CATALOG_DIR, surface + ".json")
+    active_path = os.path.join(C.CATALOG_DIR, surface + ".active.json")
+    try:
+        decision = cos_runtime.selection(task_class, surface, cos_runtime.read(catalog_path),
+                     cos_task_policy.load_policy(C.TASK_POLICY_FILE if os.path.exists(C.TASK_POLICY_FILE) else None),
+                     cos_runtime.read(active_path), task_id=task_id)
+    except (OSError, ValueError) as error:
+        print("runtime policy unavailable: %s" % error)
+        return "policy-unavailable"
+    if decision["decision"].get("status") != "selected":
+        print(json.dumps(decision))
+        return "policy-blocked"
+    model, effort = decision["decision"]["model"], decision["decision"]["effort"]
+    owner_role = job.get("owner_role") or project_folder(job["project"])
+    if owner_role not in {folder for _title,folder,_up in role_rows()}:
+        return "unknown-worker-owner"
     cwd = job_cwd(job.get("repo", ""))
+    original_repo = cwd
+    layout_path = C.CONFIG.get(surface + "_organization_layout") or C.CONFIG.get("workspace_layout")
+    layout = cos_runtime.read(layout_path, {}) if layout_path and os.path.exists(os.path.expanduser(layout_path)) else {}
+    approved = {owner_role: [os.path.realpath(workspace["projectRoot"]) for workspace in layout.get("workspaces", [])
+                            if owner_role in workspace.get("roles", []) and workspace.get("projectRoot")]}
+    if job.get("repo"):
+        requested = os.path.realpath(os.path.expanduser(job["repo"]))
+        if os.path.isdir(requested) and any(requested == root or requested.startswith(root + os.sep) for root in approved[owner_role]):
+            cwd = original_repo = requested
+        elif requested != cwd:
+            os.makedirs(os.path.join(d, "rejected"), exist_ok=True)
+            shutil.move(path, os.path.join(d, "rejected", name))
+            append_report(job["project"], now() + " REJECTED " + name,
+                          "Requested native-worker repository is outside approved roots; no worker was dispatched.")
+            return "rejected"
+    extra_directories = []
+    if approved[owner_role] and not any(cwd == root or cwd.startswith(root + os.sep) for root in approved[owner_role]):
+        project_root = approved[owner_role][0]
+        cwd = os.path.join(project_root, ".workers", hashlib.sha256(task_id.encode()).hexdigest()[:16])
+        os.makedirs(cwd, exist_ok=True)
+        extra_directories = [original_repo, project_root]
     os.makedirs(os.path.join(d, "running"), exist_ok=True)
     running = os.path.join(d, "running", name)
     shutil.move(path, running)
@@ -730,10 +771,54 @@ def run_one(path):
               "JOB BRIEF:\n%s\n" % (job["project"], job["brief"]))
     t0 = time.time()
     try:
-        rc, out = run_claude(prompt, model, effort, tools, cwd)
-    except (OSError, subprocess.SubprocessError) as e:
+        runtime_dir = os.path.join(C.surface_state_dir(surface), "runtime-jobs")
+        os.makedirs(runtime_dir, exist_ok=True)
+        base = os.path.join(runtime_dir, hashlib.sha256(task_id.encode()).hexdigest())
+        cos_runtime.write(base + ".selection.json", decision)
+        cos_runtime.write(base + ".coordination.json", C.CONFIG)
+        if extra_directories:
+            prompt += "\nAuthorized repository: %s\nTask workspace: %s\nRead repository instructions first; isolate changes in an appropriate task worktree and run the declared checks there.\n" % (original_repo,cwd)
+        with open(base + ".prompt.txt", "w") as handle:
+            handle.write(prompt)
+        if surface == "codex":
+            from cos_codex import codex_bin
+            executable = C.CONFIG.get("codex_binary") or codex_bin()
+        else:
+            executable = C.CONFIG.get("claude_binary") or C.CLAUDE_BIN
+        run_arguments = ["run", "--selection", base + ".selection.json",
+                  "--coordination-config", base + ".coordination.json", "--task-id", task_id,
+                  "--owner-id", C.MACHINE + ":job-worker", "--executable", executable,
+                  "--prompt-file", base + ".prompt.txt", "--cwd", cwd, "--output", base + ".result.json"]
+        if job.get("execution_profile") == "native-workspace-write":
+            run_arguments += ["--execution-profile", "workspace-write"]
+        run_arguments += ["--owner-role", owner_role]
+        for directory in extra_directories:
+            run_arguments += ["--add-dir", directory]
+        registry_reference = os.path.join(C.surface_state_dir(surface), "role-registry-reference.json")
+        reference = cos_runtime.read(registry_reference, {}) if os.path.exists(registry_reference) else {}
+        registry_path = C.CONFIG.get(surface + "_role_registry") or C.CONFIG.get("role_registry") or reference.get("registryPath")
+        if registry_path and approved[owner_role]:
+            cos_runtime.write(base + ".roots.json", approved)
+            run_arguments += ["--worker-registry", registry_path, "--approved-roots", base + ".roots.json"]
+        archive_path = C.CONFIG.get(surface + "_archive_manifest")
+        if archive_path:
+            run_arguments += ["--archive-manifest",os.path.expanduser(archive_path)]
+        run_arguments += ["--runtime-host-id",C.CONFIG.get(surface + "_runtime_host_id") or "local"]
+        if job.get("verification_command"):
+            run_arguments += ["--verification-command",job["verification_command"]]
+        for artifact in json.loads(job.get("required_artifacts") or "[]"):
+            run_arguments += ["--required-artifact",artifact]
+        rc = cos_runtime.main(run_arguments)
+        out = json.dumps(cos_runtime.public_receipt(cos_runtime.read(base + ".result.json"),base + ".result.json"),indent=2)
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         rc, out = 1, "runner error: %s" % e
     status = "done" if rc == 0 else "failed"
+    if rc == 2 and "base" in locals() and os.path.exists(base + ".result.json"):
+        receipt = cos_runtime.read(base + ".result.json")
+        if (receipt.get("execution", {}).get("returncode") == 0 and not receipt.get("error")
+                and receipt.get("quality",{}).get("status") != "failed"
+                and receipt.get("release",{}).get("outcome") == "complete"):
+            status = "executed-unverified"
     os.makedirs(os.path.join(d, status), exist_ok=True)
     shutil.move(running, os.path.join(d, status, name))
     append_report(job["project"], "%s %s %s (%s %s, %ds)" % (now(), status.upper(), name, model, effort, time.time() - t0),
@@ -758,6 +843,8 @@ def cmd_run_jobs(once=True):
         if not files:
             break
         results.append(run_one(files[0]))
+        if results[-1] in ("policy-unavailable", "policy-blocked", "surface-not-enabled", "worker-policy-unavailable", "requires-external-runner", "unknown-worker-owner", "missing-stable-task-id"):
+            break
         if once:
             break
     print("run-jobs: %s" % (", ".join(results) if results else "nothing queued"))
@@ -1461,6 +1548,9 @@ def main(argv):
         return cmd_savings(rest)
     if cmd == "list-coos":
         return cmd_list_coos()
+    if cmd == "runtime":
+        import cos_runtime
+        return cos_runtime.main(rest)
     if cmd.startswith("codex-"):
         # Help and argument validation must not create caches through lazy helper imports.
         sys.dont_write_bytecode = True

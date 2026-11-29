@@ -196,8 +196,13 @@ SURFACE = os.environ.get("COS_SURFACE") or PRIMARY_SURFACE
 if SURFACE not in ("claude", "codex"):
     raise ValueError("COS_SURFACE must be claude or codex")
 _legacy_config = os.path.abspath(config_path()) == os.path.abspath(os.path.expanduser("~/.claude/cos-config.yaml"))
-STATE = os.path.abspath(os.path.expanduser(CONFIG.get(SURFACE + "_state_dir") or CONFIG.get("state_dir") or
-            ("~/.claude/needs-input" if _legacy_config and SURFACE == "claude" else os.path.join(neutral_dir(), "state", SURFACE))))
+def surface_state_dir(surface):
+    if surface not in ("claude", "codex"):
+        raise ValueError("unknown execution surface")
+    return os.path.abspath(os.path.expanduser(CONFIG.get(surface + "_state_dir") or CONFIG.get("state_dir") or
+            ("~/.claude/needs-input" if _legacy_config and surface == "claude" else os.path.join(neutral_dir(), "state", surface))))
+
+STATE = surface_state_dir(SURFACE)
 RUNTIME = os.path.abspath(os.path.expanduser(CONFIG.get("runtime_dir") or os.path.join(neutral_dir(), "runtime")))
 COORDINATION = os.path.abspath(os.path.expanduser(CONFIG.get("coordination_dir") or os.path.join(neutral_dir(), "coordination")))
 TASK_POLICY_FILE = os.path.abspath(os.path.expanduser(CONFIG.get("task_policy_file") or os.path.join(neutral_dir(), "task-policy.json")))
@@ -206,6 +211,9 @@ ROOT, FLEET, MACHINE = resolve(CONFIG)
 MACHINE = re.sub(r"[^\w-]+", "", str(MACHINE))[:64] or "this-machine"  # one safe path component
 OWNER = CONFIG.get("owner_name") or "you"
 PROJECTS = [str(p) for p in CONFIG.get("projects") or []]
+if CONFIG.get("plugin_maintenance_role") == "Chief_of_Staff_Plugin" and not any(
+        re.sub(r"[\s_]+", "_", p).casefold() == "chief_of_staff_plugin" for p in PROJECTS):
+    PROJECTS.append("Chief of Staff Plugin")
 MODE = CONFIG.get("fleet_mode") or "single"
 CLAUDE_BIN = CONFIG.get("claude_bin") or "claude"
 OVERLAY = os.path.abspath(os.path.expanduser(os.environ.get("COS_OVERLAY") or CONFIG.get("overlay_dir")
