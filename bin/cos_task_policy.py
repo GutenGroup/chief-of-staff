@@ -7,7 +7,7 @@ available and supported. New models/efforts are candidates until a matching vali
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 DEFAULT_POLICY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "task-policy.json")
 
@@ -34,6 +34,31 @@ def _iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ") if dt else None
 
 
+def _stamp(value):
+    """Evidence timestamps must identify a timezone; do not guess one from a host."""
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if isinstance(value, datetime) and value.tzinfo is None:
+        raise ValueError("evidence timestamp needs timezone")
+    stamp = _utc(value)
+    if stamp is None:
+        raise ValueError("evidence timestamp is missing")
+    return stamp
+
+
+def _fresh(value, now, seconds, not_before=None):
+    try:
+        stamp = _stamp(value)
+        return 0 <= (now - stamp).total_seconds() <= seconds and (not_before is None or stamp >= _stamp(not_before))
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return False
+
+
+def _explicit_owner(pick, now):
+    return bool(pick and pick.get("origin") in ("owner", "explicit_owner") and pick.get("source")
+                and pick.get("record_id") and _fresh(pick.get("observed_at"), now, float("inf")))
+
+
 def _efforts(raw):
     """Efforts as a sorted-stable list; None when the raw model does not say (unknown, not empty)."""
     for key in ("supportedReasoningEfforts", "supported_efforts", "efforts"):
@@ -50,14 +75,18 @@ def _efforts(raw):
 def normalize_catalog(surface, raw_models, observed_at, source):
     """Raw provider model list -> versioned catalog. The version hashes content only, so a refresh
     with unchanged models keeps the same version (observed_at is recorded, not hashed)."""
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("catalog observation source is required")
+    observed = _stamp(observed_at)
     rows = raw_models.get("data", []) if isinstance(raw_models, dict) else (raw_models or [])
     models = []
     for r in rows:
-        mid = r.get("id") or r.get("model") or r.get("name") or r.get("alias")
+        original_id = r.get("id") or r.get("model") or r.get("name") or r.get("alias")
+        mid = r.get("canonical_id") or r.get("canonicalId") or original_id
         if not mid:
             continue
         up = r.get("upgradeInfo") or {}
-        aliases = sorted({a for a in ([r.get("alias")] + list(r.get("aliases") or [])) if a and a != mid})
+        aliases = sorted({a for a in ([original_id, r.get("alias")] + list(r.get("aliases") or [])) if a and a != mid})
         tiers = r.get("serviceTiers") if r.get("serviceTiers") is not None else r.get("service_tiers")
         models.append({
             "id": mid,
@@ -74,11 +103,13 @@ def normalize_catalog(surface, raw_models, observed_at, source):
         })
     models.sort(key=lambda m: m["id"])
     digest = hashlib.sha256(json.dumps(models, sort_keys=True).encode()).hexdigest()[:12]
-    return {"schema": 1, "surface": surface, "source": source, "observed_at": _iso(_utc(observed_at)),
+    return {"schema": 1, "surface": surface, "source": source, "observed_at": _iso(observed),
             "version": f"cat-{digest}", "models": models}
 
 
 def _find(catalog, name):
+    if not isinstance(name, str) or not name.strip():
+        return None
     n = (name or "").lower()
     for m in catalog["models"]:
         if n in {m["id"].lower(), (m["canonical_id"] or "").lower(), *(a.lower() for a in m["aliases"])}:
@@ -110,22 +141,29 @@ def _pairs(entries):
 
 def reconcile_catalog(previous, observed, validation_receipts, policy, now=None):
     """previous: an earlier reconcile result (or None). Returns {active, candidates, retired, changes, ...}.
-    Baseline pairs are approved on first sight; everything else is a candidate until a passing receipt for the
-    same surface/model/effort/catalog version exists. Active pairs stay active until they disappear or retire."""
-    now = _utc(now) or _utc(observed["observed_at"])
+    New pairs are candidates until fresh quality evidence matches the surface/model/effort/catalog version.
+    Approved pairs stay active until they disappear or retire. Mutable preferences cannot approve a pair."""
+    now = _utc(now) or datetime.now(timezone.utc)
+    max_age = policy["max_catalog_age_hours"] * 3600
+    if not _fresh(observed.get("observed_at"), now, max_age):
+        raise ValueError("catalog evidence is stale, future-dated or invalid")
     prev = previous or {}
-    p_active, p_cand, p_ret = _pairs(prev.get("active")), _pairs(prev.get("candidates")), _pairs(prev.get("retired"))
+    if prev and prev.get("surface") != observed["surface"]:
+        raise ValueError("previous reconciliation belongs to another surface")
+    p_active = _pairs(prev.get("active")) if prev.get("approval_schema") == 2 else set()
+    p_cand, p_ret = _pairs(prev.get("candidates")), _pairs(prev.get("retired"))
     usable = _usable_pairs(observed, now)
-    baseline = {(e["model"], e["effort"]) for c in policy["classes"].values()
-                for e in c["preferences"].get(observed["surface"], [])}
     validated = {(r["model"], r["effort"]) for r in (validation_receipts or [])
                  if r.get("provider") == observed["surface"] and r.get("test_passed") is True
-                 and r.get("catalog_version") == observed["version"] and r.get("source")}
+                 and r.get("catalog_version") == observed["version"] and r.get("source")
+                 and r.get("validation_id") and r.get("evidence_kind") == "quality_verification"
+                 and (r.get("task_class") or r.get("task")) in policy["classes"]
+                 and _fresh(r.get("observed_at"), now, policy.get("max_validation_age_hours", policy["max_catalog_age_hours"]) * 3600)}
     active, cand, retired, reasons = set(), set(), {}, {}
     for pair in usable:
         if pair in p_active:
             active.add(pair)
-        elif pair in validated or (not previous and pair in baseline):
+        elif pair in validated:
             active.add(pair)
         else:
             cand.add(pair)
@@ -145,7 +183,8 @@ def reconcile_catalog(previous, observed, validation_receipts, policy, now=None)
             key = (pair[0], before, state, reasons.get(pair) or ("validated" if state == "active" and pair in validated else None))
             changes.setdefault(key, []).append(pair[1])
     return {
-        "surface": observed["surface"], "catalog_version": observed["version"], "observed_at": observed["observed_at"],
+        "approval_schema": 2, "surface": observed["surface"], "catalog_version": observed["version"], "observed_at": observed["observed_at"],
+        "valid_until": _iso(_stamp(observed["observed_at"]) + timedelta(seconds=max_age)),
         "active": _group(active), "candidates": _group(cand),
         "retired": _retired_entries(retired, reasons),
         "changes": [{"model": k[0], "from": k[1], "to": k[2], "reason": k[3], "efforts": sorted(v)}
@@ -174,7 +213,8 @@ def _result(status, task_class, catalog, **kw):
     return base
 
 
-def select_task(task_class, surface, catalog, policy, owner_pick=None, verification_failures=0, now=None):
+def select_task(task_class, surface, catalog, policy, owner_pick=None, verification_failures=0, now=None,
+                reconciliation=None, validation_receipts=None):
     """Pick a validated model/effort for a task class. service_tier is always None (no Fast/priority default).
     verification_failures counts real quality failures only (never transport/auth). Returns a result whose
     model is None with a `gap` when nothing valid exists — it never invents or silently switches."""
@@ -184,11 +224,17 @@ def select_task(task_class, surface, catalog, policy, owner_pick=None, verificat
         return _result("gap", task_class, catalog, gap=_gap("unknown_task_class"))
     if catalog.get("surface") != surface:
         return _result("gap", task_class, catalog, gap=_gap("catalog_surface_mismatch", catalog_surface=catalog.get("surface")))
-    age_h = (now - _utc(catalog["observed_at"])).total_seconds() / 3600
-    stale = age_h > policy["max_catalog_age_hours"]
+    fresh = _fresh(catalog.get("observed_at"), now, policy["max_catalog_age_hours"] * 3600)
+    age_h = (now - _utc(catalog["observed_at"])).total_seconds() / 3600 if fresh else None
+    stale = not fresh
 
-    if owner_pick and owner_pick.get("origin") not in ("inherited", "host_default"):
-        return _owner(task_class, catalog, owner_pick, cls, stale, now)
+    if owner_pick and owner_pick.get("origin") in ("owner", "explicit_owner") and not _explicit_owner(owner_pick, now):
+        return _result("gap", task_class, catalog, owner_pick=True, intent=owner_pick,
+                       gap=_gap("owner_pick_provenance_missing"), notes=["owner claim kept as intent; do not substitute another model"])
+    if _explicit_owner(owner_pick, now):
+        result = _owner(task_class, catalog, owner_pick, cls, stale, now)
+        result["selected_at"] = _iso(now)
+        return result
 
     effective = task_class
     notes = []
@@ -200,12 +246,22 @@ def select_task(task_class, surface, catalog, policy, owner_pick=None, verificat
     intent = prefs[0] if prefs else None
     if stale:
         return _result("stale", task_class, catalog, effective_class=effective, escalated=effective != task_class,
-                       gap=_gap("stale_catalog", age_hours=round(age_h, 1), max_hours=policy["max_catalog_age_hours"]),
+                       gap=_gap("stale_catalog", age_hours=age_h, max_hours=policy["max_catalog_age_hours"]),
                        intent=intent, notes=notes + ["intent only; not verified against a fresh catalog"])
+    if not reconciliation or reconciliation.get("approval_schema") != 2 or reconciliation.get("surface") != surface or reconciliation.get("catalog_version") != catalog["version"]:
+        return _result("gap", task_class, catalog, gap=_gap("catalog_not_reconciled"))
+    if not _fresh(reconciliation.get("observed_at"), now, policy["max_catalog_age_hours"] * 3600):
+        return _result("gap", task_class, catalog, gap=_gap("stale_reconciliation"))
+    active = _pairs(reconciliation.get("active"))
     allow_max = effective in policy["max_effort_classes"] or task_class in policy["max_effort_classes"]
     skipped = []
     for i, p in enumerate(prefs):
         why = _unusable(catalog, p["model"], p["effort"], now)
+        m = _find(catalog, p["model"])
+        if not why and (m["id"], p["effort"]) not in active:
+            why = "pair_not_validated"
+        if not why and p["effort"] in policy.get("never_automatic_efforts", ["ultra"]):
+            why = "effort_requires_explicit_owner"
         if not why and p["effort"] in policy["never_default_efforts"] and not allow_max:
             why = "max_effort_not_allowed_for_class"
         if why:
@@ -215,7 +271,7 @@ def select_task(task_class, surface, catalog, policy, owner_pick=None, verificat
         return _result("selected", task_class, catalog, effective_class=effective, escalated=effective != task_class,
                        model=m["id"], aliases=[m["canonical_id"], *m["aliases"]] if m["canonical_id"] else m["aliases"],
                        effort=p["effort"], effort_support="catalog", source="fallback" if i else "policy",
-                       fallback=bool(i), notes=notes + ([f"preferred choice unavailable: {skipped[0]['reason']}"] if i else []))
+                       fallback=bool(i), selected_at=_iso(now), notes=notes + ([f"preferred choice unavailable: {skipped[0]['reason']}"] if i else []))
     return _result("gap", task_class, catalog, effective_class=effective, escalated=effective != task_class,
                    gap=_gap("no_valid_choice", tried=skipped), notes=notes)
 
@@ -253,18 +309,23 @@ def _owner(task_class, catalog, pick, cls, stale, now):
     return r
 
 
-def audit_effective(expected, effective, capabilities, owner_pick=None):
+def audit_effective(expected, effective, capabilities, owner_pick=None, now=None, max_age_seconds=300, not_before=None):
     """Compare what was requested with what was ACTUALLY observed (model/effort/service_tier).
     effective: {model, effort, service_tier, source, observed_at} or None. capabilities: {"select": {...},
     "observe": {...}} of booleans per field. A field with no observation capability or no source+timestamp is
     "unverified" — never a pass. An owner pick outranks `expected`; drift from it is corrected toward the pick."""
     want = dict(expected)
-    protected = bool(owner_pick and owner_pick.get("origin") not in ("inherited", "host_default"))
+    now = _utc(now) or datetime.now(timezone.utc)
+    protected = _explicit_owner(owner_pick, now)
     if protected:
+        expected_names = [expected.get("model"), *expected.get("aliases", [])]
+        normalized_aliases = expected_names if str(owner_pick.get("model")).lower() in {str(v).lower() for v in expected_names} else []
         want = {"model": owner_pick.get("model"), "effort": owner_pick.get("effort"), "service_tier": owner_pick.get("service_tier"),
-                "aliases": []}
+                "aliases": normalized_aliases}
     eff = effective or {}
-    stamped = bool(eff.get("source") and eff.get("observed_at"))
+    stamped = bool(eff.get("source") and eff.get("evidence_kind") == "runtime_observation"
+                   and want.get("model") and eff.get("model") and expected.get("status", "selected") == "selected"
+                   and _fresh(eff.get("observed_at"), now, max_age_seconds, not_before or expected.get("selected_at")))
     can_obs, can_sel = capabilities.get("observe", {}), capabilities.get("select", {})
     fields, intents, observed = {}, [], {}
     for f in ("model", "effort", "service_tier"):
