@@ -1,6 +1,8 @@
 {
   "version": 1,
   "max_catalog_age_hours": 24,
+  "max_validation_age_hours": 24,
+  "never_automatic_efforts": ["ultra"],
   "default_service_tier": null,
   "never_default_efforts": [
     "max",
