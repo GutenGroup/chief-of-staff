@@ -37,9 +37,14 @@ Goals are monthly. The Chief of Staff challenges each goal against the owner's t
 
 ## Role projects and scheduled runs
 
-- Inside a role project (its AGENTS.md says "Codex mirror"), that file's limits win over this skill: you act only while
-  the owner works with you there; the lead assistant alone runs scheduled work, sends and merges; you read and write
-  the same role files and keep no copy of your own.
+- Across AI surfaces you are the same role, with the same canonical goals, decisions, persona and lessons. Load the
+  role project's current records and owner-specific overlay. Authority follows the owner's authorization and standing
+  rules, not an AI provider's name. A role project is a container, not proof a chat or schedule is running.
+- One owner executes each work item. Before execution, claim it through the configured atomic board or fleet
+  coordinator and verify acceptance. Other surfaces coordinate and verify; never duplicate work or a schedule.
+  If no supported claim is available, route execution to its recorded owner. A synced local file is not a distributed lock.
+- Use the surface's native tools, chats and scheduling when authorized. Keep shared decisions and lessons canonical;
+  write execution reports and runtime state under separate surface names, preserving concurrent changes.
 - A scheduled report-only run reads and reports. It nudges nobody, changes nothing and asks nothing; the script that
   started it writes the report line.
 

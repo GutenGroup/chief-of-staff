@@ -146,6 +146,54 @@ class CodexTest(unittest.TestCase):
         self.run_cos("codex-report")
         self.assertIn("SKIP", self.run_cos("tick-peek"))
 
+    def test_workspace_map_groups_related_roles_without_combining_identity(self):
+        mapping = self.p("workspaces.json")
+        with open(mapping, "w") as f:
+            json.dump({"Acme": "Acme business", "Beta": "Acme business"}, f)
+        with open(self.p(".claude", "cos-config.yaml"), "a") as f:
+            f.write("codex_workspace_map: %s\n" % mapping)
+        self.run_cos("codex-sync")
+        projects = self.projects()
+        self.assertEqual(len(projects), 4)
+        grouped = next(p for p in projects if p["name"] == "Acme business")
+        with open(os.path.join(grouped["roots"][0]["path"], "AGENTS.md")) as f:
+            text = f.read()
+        self.assertIn("Context/Acme/GOALS.md", text)
+        self.assertIn("Context/Beta/GOALS.md", text)
+        self.assertIn("separate standing chat", text)
+        self.assertNotIn("You are the Acme COO", text)
+        self.assertNotIn("You are the Beta COO", text)
+        self.assertIn("Apply this section only", text)
+        self.run_cos("codex-sync", "--check")
+
+    def test_role_roster_fingerprint_changes_with_canonical_goals(self):
+        rows = json.loads(self.run_cos("codex-roster"))["roles"]
+        acme = next(r for r in rows if r["role"] == "Acme")
+        self.assertEqual(acme["title"], "Acme COO")
+        self.assertIn(self.p("data", "fleet", "coo-reports", "Acme.md"), acme["sourceFiles"])
+        self.assertIn(self.p("data", "Context", "Acme", "GOALS.md"), acme["sourceFiles"])
+        with open(self.p("data", "Context", "Acme", "GOALS.md"), "a") as f:
+            f.write("\nA new canonical goal\n")
+        changed = next(r for r in json.loads(self.run_cos("codex-roster"))["roles"] if r["role"] == "Acme")
+        self.assertNotEqual(acme["sourceFingerprint"], changed["sourceFingerprint"])
+        self.assertFalse(os.path.exists(self.p("projects.json")))
+
+    def test_new_dated_decision_changes_role_fingerprint(self):
+        def fingerprint():
+            return next(r for r in json.loads(self.run_cos("codex-roster"))["roles"] if r["role"] == "Acme")["sourceFingerprint"]
+        before = fingerprint()
+        directory = self.p("data", "Context", "Acme", "decisions")
+        os.makedirs(directory)
+        with open(os.path.join(directory, "2030-01-01.md"), "w") as f:
+            f.write("New owner decision\n")
+        self.assertNotEqual(before, fingerprint())
+
+    def test_sync_help_has_no_side_effects(self):
+        text = self.run_cos("codex-sync", "--help")
+        self.assertIn("usage:", text)
+        self.assertFalse(os.path.exists(self.p("projects.json")))
+        self.assertFalse(os.path.exists(self.p("mirrors")))
+
     def test_sync_mirrors_roles_and_removes_only_its_own(self):
         hand = {"id": "h1", "name": "Acme COO", "roots": [{"path": self.p("mine")}], "metadata": {}}
         json.dump([hand], open(self.p("projects.json"), "w"))
@@ -156,8 +204,8 @@ class CodexTest(unittest.TestCase):
         self.run_cos("codex-sync", "--check")
         self.assertNotIn("  ", self.run_cos("codex-sync"))     # second run changes nothing
         text = open(self.p("mirrors", "Acme", "AGENTS.md")).read()
-        for want in ("chief-of-staff:project-coo", "Context/Acme/GOALS.md", "COO_LESSONS.md", "coo-reports/Acme.md",
-                     "Never create an automation", "sends or merges"):
+        for want in ("chief-of-staff:project-coo", "Context/Acme/GOALS.md", "COO_LESSONS.md", "coo-reports/Acme.Codex.md",
+                     "One identity", "configured atomic work-board", "native authorized chats", "_COO_STATE.Codex.md", "coo-reports/Acme.Codex.md"):
             self.assertIn(want, text)
         self.assertIn("chief-of-staff:production-vp", open(self.p("mirrors", "Production_VP", "AGENTS.md")).read())
         with open(self.p("mirrors", "Beta", "notes.txt"), "w") as f:
