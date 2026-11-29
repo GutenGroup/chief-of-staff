@@ -18,6 +18,7 @@ the old process may still run, so it reads "expired_unreconciled" until the hold
 fencing-aware command backend proves the barrier. Every denial carries execute:false.
 """
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -69,6 +70,7 @@ class Coordinator:
         self.backend = c.get("coordination_backend") or "local"
         self.scope = c.get("coordination_scope") or ("local" if self.backend == "local" else "cross-host")
         self.command = c.get("coordination_command")
+        self.defect_authority = c.get("coordination_defect_authority") is True
         self.timeout = 30.0
         self._timeout_error = None
         raw = c.get("coordination_timeout_seconds")
@@ -208,19 +210,87 @@ class Coordinator:
             return self._cmd("assign", task_id, to_surface, owner_id, by_surface=by_surface, reason=reason)
         return self._local(task_id, to_surface, owner_id, lambda st, now: self._assign(st, now, task_id, by_surface, to_surface, owner_id, reason))
 
-    def transition(self, op, state, request):
+    def defect_snapshot(self, task_id, surface, owner_id, receipt_id):
+        """Read lifecycle state only for the exact live ledger holder."""
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:return bad
+        if self.backend == 'command':
+            if not self.defect_authority:
+                return self._deny(task_id,surface,owner_id,'unsupported','command authority lacks configured lifecycle support')
+            return self._cmd('defect_snapshot',task_id,surface,owner_id,receipt_id=receipt_id)
+        request=dict(task_id=task_id,surface=surface,owner_id=owner_id,receipt_id=receipt_id)
+        return self._local(task_id,surface,owner_id,lambda st,clock:self.transition('defect_snapshot',st,request))
+
+    def defect_transition(self, task_id, surface, owner_id, receipt_id, *, event,
+                          roster, trusted_receipts, policy=None):
+        """Admit IDs-only events under the existing task fence; never product effects.
+
+        Local trusted context comes from actual host tools. A remote authority
+        resolves the IDs AGAIN through its own trusted adapter, outside request
+        JSON. Client proof objects and policy overrides are never serialized.
+        """
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:return bad
+        request=dict(task_id=task_id,surface=surface,owner_id=owner_id,receipt_id=receipt_id,event=event)
+        if self.backend == 'command':
+            if not self.defect_authority:
+                return self._deny(task_id,surface,owner_id,'unsupported','command authority lacks configured lifecycle support')
+            return self._cmd('defect_transition',task_id,surface,owner_id,receipt_id=receipt_id,event=event)
+        context=dict(roster=roster,trusted_receipts=trusted_receipts,policy=policy)
+        return self._local(task_id,surface,owner_id,lambda st,clock:self.transition('defect_transition',st,request,trusted_context=context))
+
+    def _defect(self,st,clock,task_id,surface,owner_id,receipt_id,event=None,context=None):
+        claim,error=self._holder(st,clock,task_id,surface,owner_id,receipt_id,False)
+        if error:return error,False
+        if event is None:
+            receipt=self._receipt(st,claim,False,'workflow_snapshot',clock)
+            receipt['workflow']=copy.deepcopy(st.get('defect_workflow'))
+            return receipt,False
+        if (type(context) is not dict or not {'roster','trusted_receipts'}<=set(context)
+            or set(context)-{'roster','trusted_receipts','policy'}):
+            return self._deny(task_id,surface,owner_id,'unsupported','actual authority readback context required'),False
+        if (type(context['roster']) is not list or type(context['trusted_receipts']) is not list
+            or context.get('policy') is not None and type(context['policy']) is not dict):
+            return self._deny(task_id,surface,owner_id,'proof_rejected','invalid authority readback context'),False
+        from cos_defect_host import defect_task_id
+        selected_ids=event.get('receipt_ids') if type(event.get('receipt_ids')) is list else []
+        sources=[p for p in context['trusted_receipts'] if type(p) is dict and p.get('receipt_id') in selected_ids]
+        binding=(st.get('defect_workflow') or {}).get('resource') or (sources[0].get('resource') if sources else None)
+        if task_id!=defect_task_id(binding):
+            return self._deny(task_id,surface,owner_id,'identity_mismatch','defect task key must bind the canonical origin/repository/record'),False
+        from cos_defects import transition_defect
+        result=transition_defect(st.get('defect_workflow'),event,roster=context['roster'],
+                                 trusted_receipts=context['trusted_receipts'],policy=context.get('policy'),
+                                 now=datetime.fromtimestamp(clock,timezone.utc).isoformat())
+        if result.get('ok') is not True:
+            denied=self._deny(task_id,surface,owner_id,'proof_rejected','lifecycle proof not admitted')
+            denied['gaps']=result.get('gaps',[])
+            return denied,False
+        changed=st.get('defect_workflow')!=result['state']
+        st['defect_workflow']=result['state']
+        receipt=self._receipt(st,claim,False,'workflow_committed',clock)
+        receipt.update(workflow=copy.deepcopy(result['state']),actions=result['actions'],gaps=result['gaps'])
+        return receipt,changed
+
+    def transition(self, op, state, request, *, trusted_context=None):
         """Apply policy without IO; mutate state only when changed.
 
-        An authority must commit changed state atomically before returning
-        execute:true. This pure method makes no atomicity assertion.
+        An authority must commit changed state atomically before returning an
+        accepted receipt (not merely before execute:true). trusted_context is a
+        separate actual-tool admission result, never deserialized request data.
+        This pure method makes no atomicity assertion.
         """
         request = request if isinstance(request, dict) else {}
         task_id, surface, owner_id = (request.get(k) for k in ("task_id", "surface", "owner_id"))
         bad = self._precheck(task_id, surface, owner_id)
         if bad:
             return bad, False
-        if request.get("op", op) != op or op not in ("acquire", "renew", "release", "assign"):
+        if request.get("op", op) != op or op not in ("acquire", "renew", "release", "assign", "defect_snapshot", "defect_transition"):
             return self._deny(task_id, surface, owner_id, "invalid_argument", "unsupported operation"), False
+        if op in ('defect_snapshot','defect_transition'):
+            allowed={'op','task_id','surface','owner_id','receipt_id'} | ({'event'} if op=='defect_transition' else set())
+            if set(request)-allowed:
+                return self._deny(task_id,surface,owner_id,'invalid_argument','serialized trust/context fields are forbidden'),False
         if not isinstance(state, dict):
             return self._deny(task_id, surface, owner_id, "state_error", "state is not an object"), False
         work = copy.deepcopy(state)
@@ -234,7 +304,13 @@ class Coordinator:
             now = self.clock()
             if not _finite(now):
                 raise ValueError("clock must be finite")
-            if op == "acquire":
+            if op in ('defect_snapshot','defect_transition'):
+                rid=request.get('receipt_id')
+                if not isinstance(rid,str) or not rid:raise ValueError('receipt_id required')
+                event=request.get('event')
+                if op=='defect_transition' and not isinstance(event,dict):raise ValueError('event required')
+                result,changed=self._defect(work,now,task_id,surface,owner_id,rid,event, trusted_context)
+            elif op == "acquire":
                 lease = self._positive(request.get("lease_seconds", 900), "lease_seconds")
                 rec = self._positive(request.get("recurring_seconds"), "recurring_seconds", optional=True)
                 scheduled = self._scheduled(request.get("scheduled_for"), rec, now)
@@ -307,6 +383,8 @@ class Coordinator:
         ctr = st.get("counter")
         if not isinstance(ctr, int) or isinstance(ctr, bool) or ctr < 0:
             raise ValueError("counter is not a non-negative integer")
+        if st.get('defect_workflow') is not None and type(st['defect_workflow']) is not dict:
+            raise ValueError('invalid stored defect workflow')
         claim = st.get("claim")
         if claim is not None:
             if not isinstance(claim, dict):
@@ -489,7 +567,7 @@ class Coordinator:
                "execute": bool(accepted and op == "acquire" and resp.get("execute") is True),
                "owner": resp.get("owner"), "status": str(resp.get("status") or ("accepted" if accepted else "denied")),
                "reason": resp.get("reason") if isinstance(resp.get("reason"), str) else None}
-        for field in ("next_due_at", "scheduled_for", "recurring_mode", "outcome"):
+        for field in ("next_due_at", "scheduled_for", "recurring_mode", "outcome", "workflow", "actions", "gaps"):
             if field in resp:
                 out[field] = resp[field]
         return out
@@ -507,13 +585,13 @@ class Coordinator:
             if op == "acquire" and req.get("scheduled_for") is not None:
                 if resp.get("recurring_mode") != "fixed" or not _finite(resp.get("scheduled_for")) or resp["scheduled_for"] != req["scheduled_for"]:
                     return "backend did not honor the exact fixed occurrence"
-            if op in ("acquire", "renew", "release"):
+            if op in ("acquire", "renew", "release", "defect_snapshot", "defect_transition"):
                 rid = resp.get("receipt_id")
                 if not isinstance(rid, str) or not rid:
                     return "accepted response lacks receipt_id"
                 if op != "acquire" and rid != req.get("receipt_id"):
                     return "response receipt_id does not match the request"
-            if op in ("acquire", "renew"):
+            if op in ("acquire", "renew", "defect_snapshot", "defect_transition"):
                 ft = resp.get("fencing_token")
                 if not _valid_token(ft):
                     return "accepted response fencing_token is missing or not a positive integer / safe opaque string"
@@ -526,4 +604,19 @@ class Coordinator:
                 return "response expires_at is not a finite number"
             if "next_due_at" in resp and resp["next_due_at"] is not None and not _finite(resp["next_due_at"]):
                 return "response next_due_at is not a finite number"
+        if resp.get('accepted') is True and op in ('defect_snapshot','defect_transition'):
+            workflow=resp.get('workflow')
+            if workflow is not None and not isinstance(workflow,dict):return 'invalid lifecycle snapshot'
+            if op=='defect_transition':
+                event=req.get('event',{})
+                if not isinstance(workflow,dict) or not isinstance(workflow.get('events'),list):return 'invalid lifecycle event history'
+                from cos_defects import PHASES
+                if workflow.get('phase') not in PHASES:return 'invalid lifecycle phase'
+                if (not isinstance(workflow,dict) or workflow.get('schema')!='defect-workflow/1'
+                    or workflow.get('defect_id')!=event.get('defect_id')
+                    or not any(isinstance(e,dict) and e.get('event_id')==event.get('event_id') for e in workflow.get('events',[]))):
+                    return 'authority did not admit the exact lifecycle event'
+                actions=resp.get('actions')
+                if not isinstance(actions,list) or any(not isinstance(a,dict) or a.get('executes') is not False or a.get('authorizes') is not False for a in actions):
+                    return 'lifecycle intentions cannot authorize effects'
         return None

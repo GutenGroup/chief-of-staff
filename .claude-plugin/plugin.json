@@ -1,7 +1,7 @@
 {
   "name": "chief-of-staff",
   "version": "1.8.0",
-  "description": "An operating layer for Claude Code: one Chief of Staff session watches every other session, a Production VP and a Communication VP come standard, you choose your own COOs through a guided interview, and cheap worker sessions do the work. Built to run unattended in bypass permissions mode: it decides and does the work itself, and only legal, money and big or irreversible decisions reach you, as ready-to-click packets.",
+  "description": "A shared Chief of Staff operating layer for supported AI surfaces: project COOs, Production and Communication VPs, verified task delegation and source-backed follow-through. Respects host permissions and owner-reserved legal, money and irreversible decisions.",
   "author": {
     "name": "Guten Group"
   },

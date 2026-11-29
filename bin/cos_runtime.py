@@ -35,28 +35,43 @@ def write(path, value):
 
 
 def selection(task_class, surface, catalog, policy, reconciliation, owner_pick=None,
-              failures=None, task_id=None):
-    # Only actual quality checks count; provider transport/auth failures cannot buy escalation.
-    unique_failures = set()
+              failures=None, task_id=None, assignment_contract=None,
+              comparable_observations=None, ranking_context=None):
+    # Use the same attempt-level counter as the policy, including legacy verified-run receipts.
+    observations = []
     for item in failures or []:
-        if (item.get('kind') == 'quality_verification' and item.get('passed') is False
-                and item.get('source') and item.get('evidence') and task_id
-                and item.get('task_id') == task_id and (item.get('check_id') or item.get('run_id'))):
-            check = item.get('check_id') or item.get('run_id')
-            identity = json.dumps({'task': item.get('task_id'), 'check':check,
-                                   'source': item['source'],
-                                   'evidence':None}, sort_keys=True)
-            unique_failures.add(hashlib.sha256(identity.encode()).hexdigest())
-    quality_failures = len(unique_failures)
-    if reconciliation is None and not owner_pick:
+        if not isinstance(item, dict):
+            continue
+        if item.get('kind') == 'quality_verification':
+            item = dict(item, kind='independent_verification',
+                        outcome='failed' if item.get('passed') is False else 'unknown',
+                        failure_class=item.get('failure_class', 'quality' if item.get('evidence') else 'unknown'),
+                        check=item.get('check_id') or item.get('evidence'))
+        observations.append(item)
+    counted = policy_core.count_quality_failures(observations if task_id else [], task_id)
+    quality_failures = counted['count'] if task_id else 0
+    classification = (policy_core.classify_assignment(assignment_contract, policy)
+                      if assignment_contract is not None else None)
+    requested_class = task_class
+    if classification is not None:
+        task_class = classification['task_class']
+    if classification is not None and classification['gaps']:
+        decision = {'status': 'gap', 'model': None, 'gap': {'code': 'assignment_contract_incomplete'}}
+    elif classification is not None and classification['executor'] == 'deterministic':
+        decision = {'status': 'deterministic_plan', 'model': None, 'effort': None,
+                    'gap': None, 'execution_authorized': False}
+    elif reconciliation is None and not owner_pick:
         decision = {'status': 'gap', 'model': None, 'gap': {'code': 'missing_reconciliation'}}
     else:
         decision = policy_core.select_task(task_class, surface, catalog, policy,
                     owner_pick=owner_pick, verification_failures=quality_failures,
-                    reconciliation=reconciliation)
+                    reconciliation=reconciliation, comparable_observations=comparable_observations,
+                    ranking_context=ranking_context)
     result = {'schema': 1, 'selected_at': stamp(), 'surface': surface,
               'task_class': task_class, 'task_id':task_id, 'decision': decision, 'dispatched': False,
-              'observed': None, 'quality_failures': quality_failures,'owner_pick_record':owner_pick}
+              'observed': None, 'quality_failures': quality_failures,'owner_pick_record':owner_pick,
+              'quality_failure_evidence': counted, 'assignment_classification': classification,
+              'requested_class': requested_class}
     if decision.get('status') == 'selected':
         result['native_dispatch'] = (dict({'model':decision['model']}, **({'thinking':decision['effort']} if decision.get('effort') is not None else {}))
                                      if surface == 'codex' else None)
@@ -95,6 +110,139 @@ def registry_reference(state_dir, surface):
     return {}
 
 
+def role_execution_task(role):
+    return 'chief-of-staff:role-execution:' + role
+
+
+def role_uncertainty_path(state_dir, surface, role, task_id=None):
+    import hashlib
+    path = Path(state_dir) / 'uncertain-executions' / surface / hashlib.sha256(role.encode()).hexdigest()
+    return path / (hashlib.sha256(task_id.encode()).hexdigest() + '.json') if task_id else path
+
+
+def pending_role_uncertainty(state_dir, surface, role):
+    pending = []
+    for path in role_uncertainty_path(state_dir, surface, role).glob('*.json'):
+        try:
+            record = read(path)
+            if not isinstance(record, dict):
+                raise ValueError('Invalid uncertainty record')
+        except (OSError, ValueError):
+            record = {'status': 'outcome-unknown', 'reason': 'uncertainty_record_unreadable'}
+        if record.get('execution_kind')=='worker':
+            continue
+        pending.append({'source': str(path), 'receipt': record})
+    return pending
+
+
+def record_role_uncertainty(state_dir, surface, role, result):
+    result = dict(result, ownerRole=role, surface=surface, execution_kind='role',observed_at=stamp())
+    path = role_uncertainty_path(state_dir, surface, role, result['task_id'])
+    write(path, result)
+    return str(path)
+
+
+def worker_uncertainty_path(state_dir,surface,task_id):
+    import hashlib
+    return Path(state_dir)/'uncertain-workers'/surface/(hashlib.sha256(task_id.encode()).hexdigest()+'.json')
+
+
+def pending_worker_uncertainty(state_dir,surface,task_id):
+    path=worker_uncertainty_path(state_dir,surface,task_id)
+    if not path.exists():return None
+    try:
+        record=read(path)
+        if not isinstance(record,dict):raise ValueError('Invalid worker uncertainty record')
+    except (OSError,ValueError):
+        record={'status':'outcome-unknown','reason':'uncertainty_record_unreadable'}
+    return {'source':str(path),'receipt':record}
+
+
+def record_worker_uncertainty(state_dir,surface,result):
+    path=worker_uncertainty_path(state_dir,surface,result['task_id'])
+    write(path,dict(result,surface=surface,execution_kind='worker',observed_at=stamp()))
+    return str(path)
+
+
+def reconcile_execution(config, state_dir, surface, role, evidence, now=None, receipt_path=None,execution_kind='role'):
+    """Explicit independently verified readback, never a timeout-based no-effect guess."""
+    from cos_coordination import Coordinator
+    task_id = evidence.get('task_id')
+    if not isinstance(task_id, str) or not task_id:
+        raise ValueError('Matching execution task identity required')
+    if execution_kind not in ('role','worker','probe'):
+        raise ValueError('Unsupported execution kind')
+    if role is None and not receipt_path and execution_kind!='worker':
+        raise ValueError('An explicit uncertain execution receipt is required')
+    path = (worker_uncertainty_path(state_dir,surface,task_id) if execution_kind=='worker'
+            else role_uncertainty_path(state_dir,surface,role,task_id) if role and execution_kind=='role'
+            else Path(receipt_path))
+    if execution_kind=='worker' and receipt_path and not path.exists() and not Path(str(path)+'.reconciled').exists():
+        path=Path(receipt_path)
+    import fcntl
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        completed=read(str(path)+'.reconciled') if Path(str(path)+'.reconciled').exists() else None
+        original = path.read_bytes() if path.exists() else None
+        record = json.loads(original) if original is not None else completed
+        if not isinstance(record,dict):
+            raise ValueError('Existing uncertain execution evidence required')
+        claim = record.get('claim', {})
+        observed = now or datetime.now(timezone.utc)
+        if (evidence.get('evidence_kind') != 'execution_effects_readback' or evidence.get('verified') is not True
+                or evidence.get('execution_stopped') is not True
+                or evidence.get('surface') != surface or evidence.get('role') != role
+                or record.get('surface') != surface or record.get('ownerRole') != role
+                or record.get('task_id')!=task_id or claim.get('task_id')!=task_id or claim.get('surface')!=surface
+                or record.get('status')!='outcome-unknown' or record.get('claim_retained') is not True
+                or evidence.get('receipt_id') != claim.get('receipt_id')
+                or not evidence.get('source') or not evidence.get('check_id')
+                or evidence.get('resolution') not in ('complete', 'no_effects')
+                or not policy_core._fresh(evidence.get('observed_at'), observed, 300)):
+            raise ValueError('Fresh source-backed matching execution effects readback required')
+        gate = record.get('role_claim')
+        if record.get('execution_kind','role')!=execution_kind:
+            raise ValueError('Execution kind does not match the uncertain record')
+        if gate and (not role or execution_kind!='role' or gate.get('task_id')!=role_execution_task(role)
+                     or gate.get('surface')!=surface or gate.get('owner_id')!=claim.get('owner_id')
+                     or gate.get('accepted') is not True or gate.get('execute') is not True):
+            raise ValueError('Role execution gate does not match the uncertain execution')
+        if policy_core._stamp(evidence['observed_at']) < policy_core._stamp(record['observed_at']):
+            raise ValueError('Readback must follow the uncertain execution')
+        if completed and completed.get('claim',{}).get('receipt_id')==claim.get('receipt_id'):
+            if completed['reconciliation']['evidence']['resolution']!=evidence['resolution']:
+                raise ValueError('Completed reconciliation cannot change resolution')
+            return dict(completed['reconciliation'],status='already-reconciled')
+        coordinator = Coordinator(config)
+        outcome = 'complete' if evidence['resolution'] == 'complete' else 'failed'
+        import hashlib
+        receipt_key=hashlib.sha256(claim['receipt_id'].encode()).hexdigest()
+        journal_path=str(path)+'.task-release-'+receipt_key
+        journal=read(journal_path) if Path(journal_path).exists() else None
+        if journal and (journal.get('receipt_id')!=claim['receipt_id'] or journal.get('outcome')!=outcome):
+            raise ValueError('Existing reconciliation release belongs to another resolution')
+        released=journal['release'] if journal else coordinator.release(task_id,surface,claim['owner_id'],claim['receipt_id'],outcome=outcome)
+        result = {'status': 'reconciliation-held', 'task_id': task_id, 'release': released, 'evidence': evidence}
+        if released.get('accepted') is not True:
+            return result
+        if not journal:
+            write(journal_path,{'receipt_id':claim['receipt_id'],'outcome':outcome,'release':released})
+        if gate:
+            result['role_release'] = coordinator.release(gate['task_id'], surface, gate['owner_id'],
+                                                         gate['receipt_id'], outcome='released')
+            if result['role_release'].get('accepted') is not True:
+                return result
+        if path.read_bytes() != original:
+            return dict(result, reason='uncertainty_record_changed')
+        result.update(status='reconciled',retry_authorized=evidence['resolution']=='no_effects')
+        archive=str(path)+'.reconciled-'+receipt_key
+        if not Path(archive).exists():
+            write(archive,dict(record,reconciliation=result))
+        write(str(path) + '.reconciled', dict(record, reconciliation=result))
+        if execution_kind in ('role','worker'):path.unlink()
+        return result
+
+
 def public_receipt(result,path):
     """Compact control-plane report; full event evidence remains in the durable receipt."""
     decision=result.get('decision',{})
@@ -116,6 +264,9 @@ def public_receipt(result,path):
                     answer=event['item'].get('text','')
     except ValueError:answer=execution.get('stdout','')[-8000:]
     return {'task_id':result.get('task_id'),'surface':result.get('surface'),'task_class':result.get('task_class'),
+            'status':result.get('status'),'effect_outcome':result.get('effect_outcome'),
+            'claim_retained':result.get('claim_retained',False),'pending':result.get('pending'),
+            'role_claim':result.get('role_claim'),'uncertainty_source':result.get('uncertainty_source'),
             'dispatched':result.get('dispatched',False),'selected':{key:decision.get(key) for key in ('model','effort','service_tier','source','catalog_version')},
             'runtime_identity':result.get('runtime_identity'),'claim':result.get('claim'),'release':result.get('release'),
             'execution_returncode':execution.get('returncode'),'answer':str(answer)[-8000:],'quality':quality,'settings_audit':result.get('audit'),
@@ -126,11 +277,27 @@ def public_receipt(result,path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    ensure = commands.add_parser('ensure-class',help='Validate only the requested task class before selection')
+    ensure.add_argument('--surface',required=True,choices=['claude','codex'])
+    ensure.add_argument('--task-class',required=True)
+    ensure.add_argument('--task-id',required=True)
+    ensure.add_argument('--output',required=True)
+    reconcile = commands.add_parser('reconcile-execution', help='Resolve an uncertain effect from independent readback')
+    reconcile.add_argument('--surface', required=True, choices=['claude','codex'])
+    reconcile.add_argument('--role')
+    reconcile.add_argument('--execution-kind',choices=['role','worker','probe'],default='role')
+    reconcile.add_argument('--receipt',help='Explicit receipt for an execution without a canonical owner role')
+    reconcile.add_argument('--evidence', required=True)
+    reconcile.add_argument('--coordination-config', required=True)
+    reconcile.add_argument('--output', required=True)
     cli_host = commands.add_parser('cli-host', help='Supported persistent CLI session and OS scheduler fallback')
     cli_host.add_argument('arguments', nargs=argparse.REMAINDER)
     select = commands.add_parser('select')
     select.add_argument('--surface', required=True, choices=['codex', 'claude'])
-    select.add_argument('--task-class', required=True)
+    select.add_argument('--task-class')
+    select.add_argument('--assignment-contract', help='Source-backed actual assignment contract JSON')
+    select.add_argument('--cost-observations')
+    select.add_argument('--ranking-context')
     select.add_argument('--catalog', required=True)
     select.add_argument('--policy')
     select.add_argument('--reconciliation')
@@ -138,6 +305,10 @@ def main(argv=None):
     select.add_argument('--failures')
     select.add_argument('--task-id')
     select.add_argument('--output', required=True, help='Durable decision written before dispatch')
+    classify = commands.add_parser('classify-assignment')
+    classify.add_argument('--contract', required=True)
+    classify.add_argument('--policy')
+    classify.add_argument('--output', required=True)
     register = commands.add_parser('register-worker')
     register.add_argument('--surface',required=True,choices=['claude','codex'])
     register.add_argument('--registry',required=True)
@@ -164,6 +335,13 @@ def main(argv=None):
     pending = commands.add_parser('pending-verification')
     pending.add_argument('--state-dir', required=True)
     pending.add_argument('--output', required=True)
+    defects = commands.add_parser('defects',help='Read or admit an IDs-only defect event through the configured trusted authority')
+    defects.add_argument('--surface',required=True,choices=['codex','claude'])
+    defects.add_argument('--task-id',required=True)
+    defects.add_argument('--owner-id',required=True)
+    defects.add_argument('--claim-receipt',required=True)
+    defects.add_argument('--event',help='IDs-only event JSON; omitted reads the held workflow')
+    defects.add_argument('--output',required=True)
     coordinate = commands.add_parser('coordinate')
     coordinate.add_argument('--config', required=True)
     coordinate.add_argument('--request', required=True, help='JSON file with op and exact Coordinator request fields')
@@ -224,6 +402,27 @@ def main(argv=None):
     run.add_argument('--recurring-seconds', type=int)
     run.add_argument('--scheduled-for', type=float,help='Due occurrence epoch for opt-in fixed scheduling')
     args = parser.parse_args(argv)
+    if args.command == 'classify-assignment':
+        result = policy_core.classify_assignment(read(args.contract), policy_core.load_policy(args.policy))
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0 if not result['gaps'] else 2
+    if args.command == 'ensure-class':
+        os.environ['COS_SURFACE']=args.surface
+        import cos_cli_host
+        result=cos_cli_host.ensure_validated_class(cos_cli_host.Ctx.from_cosconfig(),args.surface,args.task_class,args.task_id)
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if result['status']=='selected' else 2
+    if args.command == 'reconcile-execution':
+        os.environ['COS_SURFACE'] = args.surface
+        import cosconfig as C
+        result = reconcile_execution(read(args.coordination_config), C.surface_state_dir(args.surface),
+                                     args.surface, args.role, read(args.evidence),receipt_path=args.receipt,
+                                     execution_kind=args.execution_kind)
+        write(args.output, result)
+        print(json.dumps(result, indent=2))
+        return 0 if result['status'] in ('reconciled','already-reconciled') else 2
     if args.command == 'cli-host':
         import cos_cli_host
         return cos_cli_host.main(args.arguments)
@@ -342,10 +541,13 @@ def main(argv=None):
             if not workspace.get('projectRoot'):
                 raise ValueError('Approved workspace needs an unambiguous canonical root')
             role['workspace']=workspace
-        cos_activation.prepare_workspaces(roles,C.RUNTIME)
+        pauses=lambda:cos_activation.load_role_pauses(C.surface_state_dir(args.surface),roles,args.surface)
+        paused=pauses()
+        active_roles=[r for r in roles if r['role'] not in paused]
+        cos_activation.prepare_workspaces(active_roles,C.RUNTIME)
         host_command=json.loads(args.host_command) if args.host_command else C.CONFIG.get('activation_host_command')
         if host_command:
-            result=cos_activation.drive(roles,cos_activation.CommandHost(host_command,args.surface,registry_path=args.registry or C.CONFIG.get(args.surface+'_role_registry') or C.CONFIG.get('role_registry')))
+            result=cos_activation.drive(roles,cos_activation.CommandHost(host_command,args.surface,registry_path=args.registry or C.CONFIG.get(args.surface+'_role_registry') or C.CONFIG.get('role_registry')),pauses=pauses)
         else:
             if not args.snapshot:
                 parser.error('Invoked Chief must capture actual native inventory or use a configured supported host adapter')
@@ -369,19 +571,19 @@ def main(argv=None):
             if catalog_path.exists() and active_path.exists():
                 catalog,active=read(catalog_path),read(active_path)
                 policy=policy_core.load_policy(C.TASK_POLICY_FILE if Path(C.TASK_POLICY_FILE).exists() else None)
-                for role in roles:
+                for role in active_roles:
                     task_class=role['task_class']
                     selections[task_class]=selection(task_class,args.surface,catalog,policy,active,
                                                        task_id='chief-of-staff:activate:'+role['role'])
             if catalog_path.exists(): snapshot['catalogVersion']=read(catalog_path).get('version')
-            result=cos_activation.plan(roles,snapshot,registry,selections)
+            result=cos_activation.plan(roles,snapshot,registry,selections,pauses=paused)
             result['registryPath']=str(Path(registry_path).expanduser())
             result['executor']='invoked-chief-of-staff-native-tools'
-            result['continueAutomatically']=not result['activated']
-            if not catalog_path.exists():
+            if active_roles and not catalog_path.exists():
                 result['actions'].insert(0,{'kind':'refresh_catalog','surface':args.surface,
                      'catalogDirectory':C.CATALOG_DIR,'requiresActualProviderEvidence':True,
                      'instruction':'Use supported provider catalog API or bounded canonical-alias resolution probe; preserve user auth/config. Persist source/timestamp and supported efforts. Do not approve candidates from catalog support.'})
+            result['continueAutomatically']=bool(result['actions'])
         write(args.output,result)
         print(json.dumps(result,indent=2))
         return 0 if result.get('activated') else 2
@@ -402,6 +604,33 @@ def main(argv=None):
         write(args.output,result)
         print(json.dumps(result,indent=2))
         return 0
+    if args.command == 'defects':
+        os.environ['COS_SURFACE']=args.surface
+        import cosconfig as C
+        from cos_coordination import Coordinator
+        from cos_role_sources import collect_sources
+        from cos_learning import LearningCommand
+        coordinator=Coordinator(dict(C.CONFIG,coordination_dir=C.COORDINATION))
+        if not args.event:
+            result=coordinator.defect_snapshot(args.task_id,args.surface,args.owner_id,args.claim_receipt)
+        elif coordinator.backend!='command' or not coordinator.defect_authority:
+            result=dict(accepted=False,execute=False,status='pending',claim_retained=True,
+                        gaps=['defect_readback_capability_unavailable'],task_id=args.task_id)
+        else:
+            snapshot=collect_sources({'event':str(Path(args.event).expanduser())},timeout=3)['snapshots'].get('event',{})
+            try:
+                if snapshot.get('read_state')!='read':raise ValueError('event unavailable or partial')
+                event=LearningCommand._json(snapshot['body'])
+                if type(event) is not dict or set(event)!={'event_id','kind','defect_id','receipt_ids'}:
+                    raise ValueError('only exact event and proof IDs are allowed')
+                result=coordinator.defect_transition(args.task_id,args.surface,args.owner_id,args.claim_receipt,
+                                                    event=event,roster=None,trusted_receipts=None)
+            except (ValueError,TypeError):
+                result=dict(accepted=False,execute=False,status='pending',claim_retained=True,
+                            gaps=['defect_event_invalid_or_unavailable'],task_id=args.task_id)
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if result.get('accepted') is True else 2
     if args.command == 'coordinate':
         from cos_coordination import Coordinator
         coordinator = Coordinator(read(args.config))
@@ -483,11 +712,23 @@ def main(argv=None):
         surface = selected['surface']
         decision = selected['decision']
         coordinator = Coordinator(read(args.coordination_config))
+        import cosconfig as C
+        worker_state=C.surface_state_dir(surface)
+        pending=pending_worker_uncertainty(worker_state,surface,args.task_id)
+        if pending:
+            result=dict(selected,status='not_executed',execution_kind='worker',
+                        pending={'reason':'task_outcome_requires_reconciliation','execution':pending})
+            write(args.output,result)
+            print(json.dumps(public_receipt(result,args.output),indent=2))
+            return 2
         claim = coordinator.acquire(args.task_id, surface, args.owner_id,
                                      recurring_seconds=args.recurring_seconds,scheduled_for=args.scheduled_for)
-        result = dict(selected, claim=claim, task_id=args.task_id)
+        result = dict(selected,claim=claim,task_id=args.task_id,ownerRole=args.owner_role,execution_kind='worker')
         write(args.output, result)
         if not claim.get('execute'):
+            result.update(status='not_executed',pending={'reason':'task_claim_not_acquired',
+                                                        'claim_status':claim.get('status')})
+            write(args.output,result)
             print(json.dumps(result, indent=2))
             return 2
         def renew():
@@ -506,8 +747,10 @@ def main(argv=None):
                          Path(args.prompt_file).read_text(), args.cwd, args.output+'.answer',
                          args.session_id, lease_check=renew, tool_policy=read(args.tool_policy),
                          execution_profile=args.execution_profile,additional_directories=args.add_dir)
+            if execution.get('returncode') != 0:
+                raise cos_adapters.ExecutionUncertain('provider_nonzero_exit',execution)
             if not renew():
-                raise RuntimeError('Execution claim lost before accepting completed result')
+                raise cos_adapters.ExecutionUncertain('lease_lost_before_result_acceptance',execution)
             result['dispatched'] = True
             result['execution'] = execution
             outcome = 'complete' if execution['returncode'] == 0 else 'failed'
@@ -561,7 +804,7 @@ def main(argv=None):
                 quality.update(status='unverified',error=str(error))
             result['quality'] = quality
             if not renew():
-                raise RuntimeError('Execution lease lost during verification')
+                raise cos_adapters.ExecutionUncertain('lease_lost_during_verification',execution)
             try:
                 result['observed'] = cos_adapters.observe(surface, execution, selected['selected_at'])
             except Exception as error:
@@ -575,6 +818,20 @@ def main(argv=None):
                                      result['observed'], audit_caps, owner_pick=selected.get('owner_pick_record'),not_before=selected['selected_at'])
             else:
                 result['audit'] = {'status':'unverified', 'reason':'No actual runtime settings observation'}
+        except cos_adapters.ExecutionUncertain as error:
+            outcome = 'unknown'
+            result.update(status='outcome-unknown',effect_outcome='unknown',claim_retained=True,
+                          dispatched=True,execution=error.execution,error=str(error),
+                          observed_at=stamp(),
+                          pending={'reason':'execution_effects_readback_required','receipt':args.output,
+                                   'task_id':args.task_id,'execution_kind':'worker'})
+            observed_id=cos_adapters.identity(surface,error.execution)
+            result['runtime_identity']={'threadId':observed_id or args.session_id,'identity_observed':bool(observed_id),
+                                       'known_resume_id':args.session_id,
+                                       'hostId':args.runtime_host_id,'source':error.execution.get('event_source') if observed_id else None,
+                                       'kind':surface+'-cli'}
+            result['audit']={'status':'unverified','reason':'Interrupted execution is not accepted evidence of completion'}
+            result['uncertainty_source']=record_worker_uncertainty(worker_state,surface,result)
         except Exception as error:
             if outcome == 'complete':
                 result['audit'] = {'status':'unverified','reason':'Audit failed after successful execution'}
@@ -582,8 +839,9 @@ def main(argv=None):
             else:
                 result['error'] = str(error)
         finally:
-            result['release'] = coordinator.release(args.task_id, surface, args.owner_id,
-                                                     claim['receipt_id'], outcome=outcome)
+            if outcome != 'unknown':
+                result['release'] = coordinator.release(args.task_id, surface, args.owner_id,
+                                                         claim['receipt_id'], outcome=outcome)
             write(args.output, result)
         print(json.dumps(public_receipt(result,args.output), indent=2))
         return 0 if (outcome == 'complete' and result.get('audit',{}).get('status') == 'verified'
@@ -671,9 +929,13 @@ def main(argv=None):
         write(args.output, result)
         print(json.dumps(result, indent=2))
         return 0 if result.get('status') == 'verified' else 2
+    if not args.task_class and not args.assignment_contract:
+        parser.error('select requires an actual assignment contract or an explicit task class')
     result = selection(args.task_class, args.surface, read(args.catalog),
                        policy_core.load_policy(args.policy), read(args.reconciliation),
-                       read(args.owner_pick), read(args.failures, []), args.task_id)
+                       read(args.owner_pick), read(args.failures, []), args.task_id,
+                       assignment_contract=read(args.assignment_contract),
+                       comparable_observations=read(args.cost_observations), ranking_context=read(args.ranking_context))
     write(args.output, result)
     print(json.dumps(result, indent=2))
     return 0 if result['decision'].get('status') == 'selected' else 2

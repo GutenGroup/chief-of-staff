@@ -3,6 +3,7 @@
 
 Provider-neutral runtime
   cos.py runtime --help             policy selection, provider dispatch, shared leases and effective audit
+  cos.py paths                      actual runtime/data/state paths for this surface, as JSON
 
 Setup and housekeeping
   cos.py init                       create the data folders and per-project files (never overwrites)
@@ -13,17 +14,37 @@ Setup and housekeeping
   cos.py layout                     print the expected sidebar layout: the Chief of Staff title, the group, every role title
   cos.py sidebar                    write ~/.claude/needs-input/sidebar.json for the Workspace panel
   cos.py precheck "<topic>" [--session ID] [--days 14]
-                                    look before any ask, send or access change: no model call; searches DECISIONS.md,
-                                    charters, lessons, the overlay, knowledge_sources, recent reports and the comms
-                                    log; prints dated hits (newest first) and writes needs-input/precheck/<session>.json
+                                    look before any ask, send or access change: no model call; searches per source,
+                                    match first (rg, else a full walk): decisions, journal, charters and lessons, the
+                                    overlay, recent reports and the comms log, then knowledge_sources; ranks by match,
+                                    then non-future date; writes needs-input/precheck/<session>.json with complete
+                                    true/false. Dated files under Context/<role>/decisions/ and every decision_sources
+                                    folder (config) count as decisions. Discovery, search and reads run in one killable
+                                    process group under ONE total budget (COS_PRECHECK_BUDGET_S, finite and above zero).
+                                    A cut search (time, file, byte, kill or error) is complete:false, exit 3, keeps
+                                    only real partial hits, and the ask gate refuses it
   cos.py autonomy-drill [--model M] [--votes N] [--dry-run]
                                     score the scenarios in tests/autonomy_cases.yaml on a cheap model; writes
                                     needs-input/autonomy-drill.json (--dry-run only validates the case file)
   cos.py decided "<line>" [--session ID]
                                     log one decided item (what, source, undo) to the ask ledger for the weekly review
-  cos.py actions <findings.json>    sort transcript findings into run (small, reversible, with an undo line) and held
-                                    (everything else, one packet); writes needs-input/action-queue.json
-  cos.py actions clear <key>...     drop held actions the owner answered
+  cos.py actions <findings.json>    sort transcript findings into run (small, reversible, with an undo line, reach self or
+                                    team, or prod/public/access with a basis that names the exact step) and held
+                                    (everything else, one packet); every finding needs a reach (self team public prod
+                                    money access); the key is session + quote; writes needs-input/action-queue.json
+  cos.py actions clear <key>...     drop held actions the owner answered (an old key still works)
+  cos.py actions done <key>... --effect "<confirmed effect>" | failed|unknown <key>... [--note T]
+                                    the run ledger: a confirmed key is skipped on every later pass, however reworded;
+                                    a run action never confirmed is VERIFY-LIVE, never rerun blind; every old key
+                                    resolves to the one stable key, and a failed or unknown report after a confirmed
+                                    one exits 3 (contradictory) and never downgrades it
+  cos.py transcripts plan <sessions.json> | record <id> <lastActivityAt> | clip <messages.json>
+                                    step 3a: which sessions to read (real lastActivityAt, running first, caps) and
+                                    bounded message text marked typed or machine
+  cos.py sessions archive-check <sessions.json> | resume-check <role> --weekly-pct N | pause|unpause <role>
+                                    step 1 archive verdicts (idle over 24 h, system-started, no open work) and the
+                                    resume gate (no recorded pause, weekly use under 100%, usage known)
+  cos.py goals [GOALS.md...]        step 5b: START only for a goal status dated within 7 days; HOLD otherwise
   cos.py page --title T [--answer A] [--fact F]... [--table "H1 | H2" [--row "a | b"]...]...
               [--bar-chart T | --line-chart T [--unit U] [--point "Label = 12"]...]...
               [--decision Q | --decision-many Q [--option O]...]... [--spec FILE.json] [--out FILE] [--no-open]
@@ -76,16 +97,26 @@ Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folde
   cos.py run-jobs [--all]           run the next explicitly profiled native worker through policy selection, claims and verification
   cos.py merge-briefs               front desk: merge every machine's brief into <fleet>/status/fleet-brief.json
 
+A worker whose effect is unknown (receipt effect_outcome unknown, claim retained) is parked in inbox/<M>/outcome-unknown:
+shown by status and run-jobs, never requeued, replayed or released automatically.
 Kill switch for run-jobs: touch ~/.claude/cos-jobs-off
 """
+import contextlib
 import datetime
+import errno
+import fnmatch
 import glob
 import hashlib
+import html
 import json
+import math
 import os
 import pathlib
 import re
+import select
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import time
@@ -110,14 +141,17 @@ import cosconfig as C  # noqa: E402
 HOME = os.path.expanduser("~")
 FLAGS = getattr(C, "STATE", os.path.join(HOME, ".claude", "needs-input"))
 WINDOW_S = 300
-LIFECYCLE = frozenset(("running", "done", "failed", "rejected", "executed-unverified"))
+# outcome-unknown: the worker may have acted and its result was never confirmed; the claim stays held, the job is parked
+# for a live check and is never requeued, replayed or counted as failed.
+LIFECYCLE = frozenset(("running", "done", "failed", "rejected", "executed-unverified", "outcome-unknown"))
 
 # Runner classes: the cheapest model that fits the job. A job must name one; nothing falls back to a default model.
 # Unattended workers get no network tools, no interpreters or package runners and no git push: they read, edit and
 # commit locally. Pushing, running code and anything irreversible stay with a COO or the owner.
 # Legacy class names remain accepted; model/effort comes exclusively from task policy.
-CLASSES = frozenset(("search", "status", "triage", "monitor", "code", "multistep", "design", "verify"))
-CLASS_ALIASES = {"implement": "code", "build": "code", "mechanical": "code"}
+CLASSES = frozenset(("search", "status", "triage", "monitor", "code", "multistep", "design", "verify", "advanced_research"))
+CLASS_ALIASES = {"implement": "code", "build": "code", "mechanical": "code", "research": "advanced_research",
+                 "coding": "code", "simple_search": "search", "basic_search": "search"}
 JOB_TIMEOUT = 90 * 60
 
 
@@ -213,13 +247,17 @@ VP_SKILLS = {COS_FOLDER: "chief-of-staff", VP_FOLDER: "production-vp", COMMS_FOL
 
 
 def role_rows():
-    """(title, Context folder, reports to) for every role: the one list of who exists."""
+    """Canonical configured roles; historical charter reads share one bounded pass."""
+    from cos_role_sources import load_role_bindings,resolve_role_sources,collect_sources
     rows = [("Chief of Staff", COS_FOLDER, "owner"), ("Production VP", VP_FOLDER, "Chief of Staff"),
             ("Communication VP", COMMS_FOLDER, "Chief of Staff")]
+    aliases=load_role_bindings(C.CONFIG.get(C.SURFACE+'_role_sources') or C.CONFIG.get('role_sources_file'))
+    paths={project_folder(p):resolve_role_sources(C.ROOT,project_folder(p),aliases.get(project_folder(p)))['charter'] for p in C.PROJECTS}
+    snapshots=collect_sources(paths,timeout=5,required=[])['snapshots'] if paths else {}
     for p in C.PROJECTS:
-        ch = os.path.join(C.ROOT, "Context", project_folder(p), "COO_CHARTER.md")
-        txt = open(ch, encoding="utf-8").read() if os.path.exists(ch) else ""
-        rows.append((p + " COO", project_folder(p), "Chief of Staff" if "Chief of Staff, directly" in txt else "Production VP"))
+        folder=project_folder(p);row=snapshots.get(folder,{})
+        text=(row.get('body') or '') if row.get('read_state')=='read' else ''
+        rows.append((p + " COO", folder, "Chief of Staff" if "Chief of Staff, directly" in text else "Production VP"))
     return rows
 
 
@@ -465,7 +503,7 @@ def jev_key_present():
 
 
 DECIDED_MAX = 12  # same limit as the Workspace panel
-PROMPTS_LINE = "running with prompts: the system will stop for approvals; switch to bypass for full autonomy"
+PROMPTS_LINE = "native host consent is preserved; existing role grants govern routine work"
 
 
 def _read_json(path, default=None):
@@ -522,6 +560,9 @@ def cmd_status():
     print("mode: %s\nmachine: %s\nowner: %s\ndata root: %s\nfleet dir: %s\nprojects: %s\njobs: %s" % (
         C.MODE, C.MACHINE, C.OWNER, C.ROOT, C.FLEET, ", ".join(C.PROJECTS) or "(none)",
         ", ".join("%s %d" % kv for kv in q.items())))
+    if q.get("outcome-unknown"):
+        print("FOLLOW-UP: %d worker job(s) outcome-unknown (claim held, effect unconfirmed, never requeued): check live "
+              "in %s" % (q["outcome-unknown"], os.path.join(C.FLEET, "inbox", C.MACHINE, "outcome-unknown")))
     styles = [p for p in C.CONFIG.get("owner_style_examples") or [] if os.path.isfile(p)]   # a missing file is ignored
     print("owner style examples: %s" % ("; ".join(styles) or "none"))
     print("clear at: Chief of Staff %(cos)d, Production VP %(vp)d, COOs %(coo)d tokens" % C.CLEAR_AT)
@@ -693,6 +734,50 @@ def append_report(project, heading, body):
     return p
 
 
+def cli_worker_project(surface, owner_role):
+    """(registry_path, project_root, why) for a worker whose owner role has an observed, verified CLI session, read ONLY
+    from the trusted local CLI role registry reference (the one the CLI host writes). ("", "", "") when there is no CLI
+    reference, so nothing here applies (a native host's registry is never read or inferred). ("", "", why) when the
+    reference is a CLI one but does not prove this role: the caller keeps the task queued and visible instead of
+    falling back to the shared data folder. The role's exact row supplies the project root; nothing is guessed."""
+    import cos_runtime, cos_worker_runtime
+    try:
+        ref = cos_runtime.registry_reference(C.surface_state_dir(surface), surface)
+    except (OSError, ValueError):
+        return "", "", "the local CLI role registry reference is unreadable"
+    if not ref or ref.get("kind") != "cli":
+        return "", "", ""
+    path = ref.get("registryPath")
+    if ref.get("surface") != surface or ref.get("machine") != C.MACHINE or not isinstance(path, str) or not path:
+        return "", "", "the CLI registry reference is for another surface or machine, or has no registry path"
+    path = os.path.realpath(os.path.expanduser(path))
+    if any(marker in path.lower() for marker in cos_worker_runtime.SYNCED):
+        return "", "", "the CLI registry is in a synced folder; a local registry is required"
+    try:
+        registry = cos_runtime.read(path)
+    except (OSError, ValueError):
+        return "", "", "the CLI registry file is missing or unreadable"
+    if (not isinstance(registry, dict) or registry.get("kind") != "cli" or registry.get("surface") != surface
+            or registry.get("machine") != C.MACHINE or not isinstance(registry.get("roles", []), list)):
+        return "", "", "the CLI registry is malformed or belongs to another surface or machine"
+    rows = [r for r in list(registry.get("roles", [])) + [registry.get("chief")]
+            if isinstance(r, dict) and r.get("role") == owner_role]
+    if len(rows) != 1:
+        return "", "", "the CLI registry has %d rows for role %s, need exactly one" % (len(rows), owner_role)
+    row, check = rows[0], rows[0].get("cliVerification")
+    if (row.get("kind") != "cli" or row.get("surface") != surface or row.get("hostId") != "local"
+            or not isinstance(row.get("threadId"), str) or not row["threadId"].strip()
+            or row.get("archived") or row.get("doNotRestore")
+            or not isinstance(check, dict) or check.get("passed") is not True
+            or not check.get("source") or not check.get("verified_at")
+            or not isinstance(row.get("cwd"), str) or not os.path.isabs(row["cwd"])):
+        return "", "", "role %s has no observed, verified, active CLI session with a project folder" % owner_role
+    root = os.path.realpath(row["cwd"])
+    if not os.path.isdir(root) or any(marker in root.lower() for marker in cos_worker_runtime.SYNCED):
+        return "", "", "the project folder of role %s is missing or in a synced folder" % owner_role
+    return path, root, ""
+
+
 def run_one(path):
     d = os.path.dirname(path)
     job = parse_job(path)
@@ -710,7 +795,6 @@ def run_one(path):
                   "code":"coding", "multistep":"complex_coding", "design":"pure_design",
                   "verify":"verification"}.get(klass, klass)
     import cos_runtime
-    import cos_task_policy
     surface = job.get("surface") or C.SURFACE
     if surface not in C.ENABLED_SURFACES:
         return "surface-not-enabled"
@@ -725,19 +809,6 @@ def run_one(path):
     if not job.get("task_id"):
         print("New native-profile work needs task_id from its canonical work item, shared across delegates")
         return "missing-stable-task-id"
-    catalog_path = os.path.join(C.CATALOG_DIR, surface + ".json")
-    active_path = os.path.join(C.CATALOG_DIR, surface + ".active.json")
-    try:
-        decision = cos_runtime.selection(task_class, surface, cos_runtime.read(catalog_path),
-                     cos_task_policy.load_policy(C.TASK_POLICY_FILE if os.path.exists(C.TASK_POLICY_FILE) else None),
-                     cos_runtime.read(active_path), task_id=task_id)
-    except (OSError, ValueError) as error:
-        print("runtime policy unavailable: %s" % error)
-        return "policy-unavailable"
-    if decision["decision"].get("status") != "selected":
-        print(json.dumps(decision))
-        return "policy-blocked"
-    model, effort = decision["decision"]["model"], decision["decision"]["effort"]
     owner_role = job.get("owner_role") or project_folder(job["project"])
     if owner_role not in {folder for _title,folder,_up in role_rows()}:
         return "unknown-worker-owner"
@@ -747,6 +818,15 @@ def run_one(path):
     layout = cos_runtime.read(layout_path, {}) if layout_path and os.path.exists(os.path.expanduser(layout_path)) else {}
     approved = {owner_role: [os.path.realpath(workspace["projectRoot"]) for workspace in layout.get("workspaces", [])
                             if owner_role in workspace.get("roles", []) and workspace.get("projectRoot")]}
+    cli_registry = ""
+    if not layout_path and not (C.CONFIG.get(surface + "_role_registry") or C.CONFIG.get("role_registry")):
+        # no configured native layout or registry: the CLI host's own verified registry may supply the project root
+        cli_registry, cli_root, why = cli_worker_project(surface, owner_role)
+        if why:
+            print("worker project root pending for %s on %s; the queued task was not run: %s" % (owner_role, surface, why))
+            return "worker-root-pending"
+        if cli_root:
+            approved[owner_role] = [cli_root]
     if job.get("repo"):
         requested = os.path.realpath(os.path.expanduser(job["repo"]))
         if os.path.isdir(requested) and any(requested == root or requested.startswith(root + os.sep) for root in approved[owner_role]):
@@ -757,6 +837,13 @@ def run_one(path):
             append_report(job["project"], now() + " REJECTED " + name,
                           "Requested native-worker repository is outside approved roots; no worker was dispatched.")
             return "rejected"
+    runtime_dir = os.path.join(C.surface_state_dir(surface), "runtime-jobs")
+    base = os.path.join(runtime_dir, hashlib.sha256(task_id.encode()).hexdigest())
+    decision, problem = ensure_class_selection(cos_runtime, surface, task_class, task_id, runtime_dir, base)
+    if decision is None:  # pending, malformed or contradictory: the queued task stays queued and unexecuted
+        print("class validation pending for %s on %s; the queued task was not run: %s" % (task_class, surface, problem))
+        return "policy-blocked"
+    model, effort = decision["decision"]["model"], decision["decision"]["effort"]
     extra_directories = []
     if approved[owner_role] and not any(cwd == root or cwd.startswith(root + os.sep) for root in approved[owner_role]):
         project_root = approved[owner_role][0]
@@ -772,9 +859,6 @@ def run_one(path):
               "JOB BRIEF:\n%s\n" % (job["project"], job["brief"]))
     t0 = time.time()
     try:
-        runtime_dir = os.path.join(C.surface_state_dir(surface), "runtime-jobs")
-        os.makedirs(runtime_dir, exist_ok=True)
-        base = os.path.join(runtime_dir, hashlib.sha256(task_id.encode()).hexdigest())
         cos_runtime.write(base + ".selection.json", decision)
         cos_runtime.write(base + ".coordination.json", C.CONFIG)
         if extra_directories:
@@ -796,7 +880,8 @@ def run_one(path):
         for directory in extra_directories:
             run_arguments += ["--add-dir", directory]
         reference = cos_runtime.registry_reference(C.surface_state_dir(surface),surface)
-        registry_path = C.CONFIG.get(surface + "_role_registry") or C.CONFIG.get("role_registry") or reference.get("registryPath")
+        registry_path = (cli_registry or C.CONFIG.get(surface + "_role_registry") or C.CONFIG.get("role_registry")
+                         or reference.get("registryPath"))
         if registry_path and approved[owner_role]:
             cos_runtime.write(base + ".roots.json", approved)
             run_arguments += ["--worker-registry", registry_path, "--approved-roots", base + ".roots.json"]
@@ -813,17 +898,131 @@ def run_one(path):
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         rc, out = 1, "runner error: %s" % e
     status = "done" if rc == 0 else "failed"
-    if rc == 2 and "base" in locals() and os.path.exists(base + ".result.json"):
-        receipt = cos_runtime.read(base + ".result.json")
+    receipt, result_path = {}, (base + ".result.json") if "base" in locals() else ""
+    if result_path and os.path.exists(result_path):
+        try:
+            receipt = cos_runtime.read(result_path)
+        except (OSError, ValueError):
+            receipt = {}
+        receipt = receipt if isinstance(receipt, dict) else {}
+    problems = unknown_outcome_problems(receipt, task_id, rc)
+    if problems is not None:  # the runtime says the effect is unknown: park it, whatever else the receipt claims
+        status = "outcome-unknown"
+        out = unknown_outcome_report(receipt, problems, result_path, out)
+        atomic_write(os.path.join(d, status, name + ".outcome.json"), json.dumps(
+            {"task_id": receipt.get("task_id"), "expected_task_id": task_id, "claim": receipt.get("claim"),
+             "effect_outcome": receipt.get("effect_outcome"), "claim_retained": receipt.get("claim_retained"),
+             "status": receipt.get("status"), "receipt_problems": problems, "full_evidence": result_path,
+             "parked_at": now(), "replay": "never automatic; the claim is not released by this runner"}, indent=1))
+    elif rc == 2 and receipt:
         if (receipt.get("execution", {}).get("returncode") == 0 and not receipt.get("error")
                 and receipt.get("quality",{}).get("status") != "failed"
                 and receipt.get("release",{}).get("outcome") == "complete"):
             status = "executed-unverified"
     os.makedirs(os.path.join(d, status), exist_ok=True)
     shutil.move(running, os.path.join(d, status, name))
-    append_report(job["project"], "%s %s %s (%s %s, %ds)" % (now(), status.upper(), name, model, effort, time.time() - t0),
-                  out[:20000])
+    heading = ("%s %s %s (selected %s %s, effective settings not observed, %ds)" if status == "outcome-unknown"
+               else "%s %s %s (%s %s, %ds)") % (now(), status.upper(), name, model, effort or "model-only", time.time() - t0)
+    append_report(job["project"], heading, out[:20000])
     return status
+
+
+def ensure_class_selection(cos_runtime, surface, task_class, task_id, runtime_dir, base):
+    """The one class-validation entry before ordinary dispatch: `cos_runtime ensure-class` for ONLY this task's class.
+    Returns (selection, "") when the runtime answered rc 0, status selected and no gaps with a fresh selection for
+    exactly this surface/class/task that also passes the runtime's own `validate_execution_selection` (fresh selected_at,
+    catalog_version, supported decision, stable task binding); otherwise (None, why). An owner-picked model with no
+    effort is accepted only with the owner record the policy core protects; no effort is ever invented. The returned
+    selection is used as the decision; the old active catalog is never reread here. Nothing is approved on a missing
+    command, rc 2, or a malformed or contradictory answer. Call it before the job is dequeued or a worker folder made."""
+    output = base + ".ensure-class.json"
+    try:
+        os.makedirs(runtime_dir, exist_ok=True)
+        if os.path.exists(output):
+            os.remove(output)  # a stale answer must never stand in for this invocation's
+        rc = cos_runtime.main(["ensure-class", "--surface", surface, "--task-class", task_class,
+                               "--task-id", task_id, "--output", output])
+    except SystemExit:
+        return None, "ensure-class is not available in this runtime"
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as error:
+        return None, "ensure-class failed: %s" % error
+    try:
+        response = cos_runtime.read(output)
+    except (OSError, ValueError):
+        return None, "ensure-class returned no readable answer (rc %s)" % rc
+    if not isinstance(response, dict):
+        return None, "ensure-class answer is not an object (rc %s)" % rc
+    pending = response.get("pending")
+    gaps = json.dumps(pending) if pending else "none reported"
+    if rc != 0 or response.get("status") != "selected" or pending != []:
+        return None, "rc %s, status %s, gaps %s" % (rc, response.get("status"), gaps)
+    chosen = response.get("selection")
+    verdict = chosen.get("decision") if isinstance(chosen, dict) else None
+    if (not isinstance(verdict, dict) or verdict.get("status") != "selected"
+            or chosen.get("surface") != surface or chosen.get("task_class") != task_class
+            or chosen.get("task_id") != task_id or chosen.get("dispatched") is True
+            or not isinstance(verdict.get("model"), str) or not verdict["model"]):
+        return None, "ensure-class selection does not match this surface, class and task, or is not a selection"
+    effort = verdict.get("effort")
+    if effort is None:
+        if not _owner_model_only(chosen, verdict):
+            return None, "ensure-class selection has no effort and no owner-pick provenance for a model-only choice"
+    elif not isinstance(effort, str) or not effort.strip():
+        return None, "ensure-class selection has an invalid effort"
+    try:  # the runtime's own check: fresh selected_at, catalog_version, supported decision and stable task binding
+        cos_runtime.validate_execution_selection(chosen, task_id)
+    except (ValueError, TypeError, AttributeError, KeyError) as error:
+        return None, "ensure-class selection failed the runtime's execution check: %s" % error
+    return chosen, ""
+
+
+def _owner_model_only(chosen, verdict):
+    """True only for an owner-picked model without an effort: the decision says so AND the selection carries the
+    explicit owner record the policy core protects, for this very model. Anything else with no effort is not a choice."""
+    import cos_task_policy
+    record = chosen.get("owner_pick_record")
+    return (verdict.get("owner_pick") is True and verdict.get("source") == "owner_pick"
+            and isinstance(record, dict) and record.get("effort") is None and record.get("model") == verdict.get("model")
+            and cos_task_policy._explicit_owner(record, datetime.datetime.now(datetime.timezone.utc)))
+
+
+def unknown_outcome_problems(receipt, task_id, rc):
+    """None when the receipt does not say the effect is unknown. Otherwise the list of ways this one is not the
+    contract (effect_outcome unknown, claim_retained true, status outcome-unknown, the task's own id, a held claim and
+    a partial execution receipt); an empty list is a well-formed receipt. Any problem is shown, never hidden."""
+    if not isinstance(receipt, dict) or (receipt.get("effect_outcome") != "unknown"
+                                         and receipt.get("status") != "outcome-unknown"):
+        return None
+    bad = []
+    if receipt.get("effect_outcome") != "unknown":
+        bad.append("effect_outcome is not unknown")
+    if receipt.get("status") != "outcome-unknown":
+        bad.append("status is not outcome-unknown")
+    if receipt.get("claim_retained") is not True:
+        bad.append("claim_retained is not true")
+    if receipt.get("task_id") != task_id:
+        bad.append("task_id does not match the job's task")
+    claim = receipt.get("claim")
+    if not isinstance(claim, dict) or not claim.get("receipt_id"):
+        bad.append("no held claim receipt_id")
+    if not isinstance(receipt.get("execution"), dict):
+        bad.append("no partial execution receipt")
+    release = receipt.get("release")
+    if isinstance(release, dict) and (release.get("accepted") is True or release.get("outcome") == "complete"):
+        bad.append("a release is recorded although the claim is retained")
+    if rc != 2:
+        bad.append("return code %s, expected 2" % rc)
+    return bad
+
+
+def unknown_outcome_report(receipt, problems, result_path, public):
+    head = ["FOLLOW-UP: outcome unknown. The worker may have acted; the claim is still held for task %s."
+            % receipt.get("task_id"),
+            "Check the effect live from the partial receipt, then record it. Never replay or release the claim blind.",
+            "Receipt: %s" % result_path]
+    if problems:
+        head.append("RECEIPT IDENTITY INVALID, nothing is treated as success: %s" % "; ".join(problems))
+    return "\n".join(head) + "\n\n" + public
 
 
 def is_job_file(path):
@@ -846,12 +1045,15 @@ def cmd_run_jobs(once=True, surface=None, native_only=False):
         if not files:
             break
         results.append(run_one(files[0]))
-        if results[-1] in ("policy-unavailable", "policy-blocked", "surface-not-enabled", "worker-policy-unavailable", "requires-external-runner", "unknown-worker-owner", "missing-stable-task-id"):
+        if results[-1] in ("policy-unavailable", "policy-blocked", "surface-not-enabled", "worker-policy-unavailable", "requires-external-runner", "unknown-worker-owner", "missing-stable-task-id", "worker-root-pending"):
             deferred.add(files[0])
             continue
         if once:
             break
     print("run-jobs: %s" % (", ".join(results) if results else "nothing queued"))
+    if "outcome-unknown" in results:
+        print("run-jobs: FOLLOW-UP %d job(s) parked as outcome-unknown: claim held, no replay; check the effect live "
+              "(see the job report)" % results.count("outcome-unknown"))
     return 0
 
 
@@ -939,84 +1141,793 @@ STOP_WORDS = frozenset("the and for with from that this what when where which sh
                        "have has had are was were not you your our any can will".split())
 TEXT_EXT = (".md", ".txt", ".yaml", ".yml")
 DATE_RX = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
-MAX_FILES, MAX_BYTES, BUDGET_S = 400, 400000, 8.0
+GROUP_ORDER = ("decisions", "journal", "charters", "overlay", "reports", "knowledge")
+# Per-run bounds. Anything cut by one of them makes the receipt complete:false (the env overrides must be positive
+# integers up to the fixed maxima below; anything else is refused before any discovery).
+MAX_FILES, MAX_BYTES, BUDGET_S = 20000, 400000, 20.0
+MAX_FILES_TOP, MAX_BYTES_TOP = 20000, 8000000
+GROUP_HITS = 40                       # ranked hits kept per source group, in the child and in the parent
+TOTAL_HITS = GROUP_HITS * len(GROUP_ORDER)
+RG_OUT_BYTES = 8000000                # most rg path-list bytes read per root
+RG_CHUNK = 65536                      # one read, in the search child or the parent
+MAX_OPEN_DIRS = 64                    # open directory iterators (depth) at once
+MAX_VISITS = 250000                   # directory entries examined per group, eligible or not
+MAX_PATH_BYTES = 4096                 # one encoded pathname
+MAX_KEY_BYTES = 8000000               # encoded canonical paths held in total
+MAX_ROOTS = 1000                      # distinct decision/knowledge roots per run
+FRAME_BYTES = 1048576                 # one on-wire frame, newline included
+MAX_REASONS, REASON_CHARS = 15, 240   # reasons kept (plus one "further reasons omitted" marker) and their length
+SNIPPET_CHARS = 160
 
 
-def _walk(path):
+def _limit(name, default, top):
+    """(value, why). Unset or blank: the default. Otherwise a plain base-10 integer from 1 to `top`; zero, a negative
+    number, a fraction, a nonfinite word or anything above `top` is refused, never reinterpreted."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default, ""
+    s = raw.strip()
+    if not re.fullmatch(r"[0-9]{1,18}", s, re.A) or not 1 <= int(s) <= top:
+        return None, "%s=%r must be a whole number from 1 to %d" % (name, raw, top)
+    return int(s), ""
+
+
+def _search_limits():
+    """(max_files, byte_cap, why-not): both caps validated together, before any discovery or file I/O."""
+    mf, why = _limit("COS_PRECHECK_MAX_FILES", MAX_FILES, MAX_FILES_TOP)
+    if why:
+        return None, None, why
+    mb, why = _limit("COS_PRECHECK_MAX_BYTES", MAX_BYTES, MAX_BYTES_TOP)
+    if why:
+        return None, None, why
+    return mf, mb, ""
+
+
+class _Spent(Exception):
+    """The one total time budget ran out inside the search process."""
+
+
+class _Cut(Exception):
+    """A bound was reached: the rest of this group is not searched. The message is the reason."""
+
+
+def _check(end):
+    if end is not None and time.monotonic() > end:
+        raise _Spent()
+
+
+def _budget():
+    """(seconds, why-not). COS_PRECHECK_BUDGET_S must be a finite number above zero; anything else is refused, never
+    reinterpreted, so a typo cannot turn into an instant, unlimited or silently different search."""
+    raw = os.environ.get("COS_PRECHECK_BUDGET_S")
+    if raw is None or str(raw).strip() == "":
+        return BUDGET_S, ""
+    try:
+        v = float(raw)
+    except ValueError:
+        return None, "COS_PRECHECK_BUDGET_S=%r is not a number" % raw
+    if not math.isfinite(v) or v <= 0:
+        return None, "COS_PRECHECK_BUDGET_S=%r must be a finite number above zero" % raw
+    return v, ""
+
+
+class _Reasons:
+    """Bounded, de-duplicated reasons: a flood of cuts can never grow a frame or a receipt."""
+
+    def __init__(self):
+        self.items, self.more = [], False
+
+    def add(self, text):
+        text = str(text)[:REASON_CHARS]
+        if text in self.items:
+            return
+        if len(self.items) >= MAX_REASONS:
+            self.more = True
+        else:
+            self.items.append(text)
+
+    def out(self):
+        return self.items + (["further reasons omitted"] if self.more else [])
+
+    def __bool__(self):
+        return bool(self.items or self.more)
+
+
+class _Top:
+    """Ranked, de-duplicated hits, at most GROUP_HITS per group. The search child and the parent keep them with this one
+    class: score, then the newest date that is not in the future, then source priority, then encounter order. A row is
+    one canonical file line; the earlier source keeps it. `over` is sticky: a group that ever omitted an otherwise
+    eligible unique hit."""
+
+    def __init__(self):
+        self.rows = dict((g, []) for g in GROUP_ORDER)
+        self.fresh = dict((g, {}) for g in GROUP_ORDER)   # retained rows not yet sent or flushed
+        self.index, self.over, self.seq = {}, set(), 0
+        self.today = datetime.date.today().isoformat()
+
+    def _rank(self, group, h):
+        return (h["score"], h["date"] if h["date"] and h["date"] <= self.today else "", -GROUP_ORDER.index(group))
+
+    def add(self, group, h):
+        k = (h["key"], h["line"])
+        if k in self.index:
+            return False
+        self.seq += 1
+        h["group"] = group
+        entry = (self._rank(group, h), -self.seq, h)
+        rows = self.rows[group]
+        if len(rows) < GROUP_HITS:
+            rows.append(entry)
+        else:
+            self.over.add(group)
+            worst = min(rows, key=lambda e: e[:2])
+            if entry[:2] <= worst[:2]:
+                return False
+            rows.remove(worst)
+            wk = (worst[2]["key"], worst[2]["line"])
+            del self.index[wk]
+            self.fresh[group].pop(wk, None)
+            rows.append(entry)
+        self.index[k] = group
+        self.fresh[group][k] = h
+        return True
+
+    def take(self, group):
+        out = list(self.fresh[group].values())
+        self.fresh[group].clear()
+        return out
+
+    def hits(self):
+        """Every retained hit, best first, without the internal canonical key."""
+        out = [h for g in GROUP_ORDER for _, _, h in self.rows[g]]
+        return [dict((k, v) for k, v in h.items() if k != "key") for h in rank_hits(out)]
+
+
+def rank_hits(hits):
+    """Match strength first, then the newest date that is not in the future (a future date never outranks a real one),
+    then the source order: a canonical decision outranks a note that matches as well and is as new."""
+    today = datetime.date.today().isoformat()
+    prio = lambda h: -GROUP_ORDER.index(h["group"]) if h.get("group") in GROUP_ORDER else -len(GROUP_ORDER)
+    hits.sort(key=lambda h: (h["score"], h["date"] if h["date"] and h["date"] <= today else "", prio(h)), reverse=True)
+    return hits
+
+
+_MAGIC = re.compile(r"[*?\[]")
+
+
+class _Run:
+    """One search's shared counters. Every discovery path (pattern expansion, directory walk, ripgrep, fallback) is
+    admitted through here, so a file is read at most once and the bounds count the same things everywhere."""
+
+    def __init__(self, end, max_files, reasons, cutoff_ts):
+        self.end, self.max_files, self.reasons, self.cutoff_ts = end, max_files, reasons, cutoff_ts
+        self.seen, self.seen_bytes, self.roots = set(), 0, set()
+        self.group, self.opened, self.visits, self.open_dirs = "", 0, 0, 0
+
+    def begin(self, group):
+        self.group, self.opened, self.visits = group, 0, 0
+
+    def note(self, text):
+        self.reasons.add("%s: %s" % (self.group, text))
+
+    def visit(self):
+        self.visits += 1
+        if self.visits > MAX_VISITS:
+            raise _Cut("more than %d directory entries examined, the rest of the group was not searched" % MAX_VISITS)
+
+    def admit(self, path, recent, named):
+        """The canonical key of a path to read now, or None (duplicate, vanished, not a file, too long, too old).
+        Raises _Cut at the file cap or the key-memory cap. Named sources only need to exist; found ones must be files."""
+        if len(os.fsencode(path)) > MAX_PATH_BYTES:
+            self.note("a path over %d bytes was skipped" % MAX_PATH_BYTES)
+            return None
+        key = os.path.realpath(path)
+        kb = len(os.fsencode(key))
+        if kb > MAX_PATH_BYTES:
+            self.note("a path over %d bytes was skipped" % MAX_PATH_BYTES)
+            return None
+        if key in self.seen:
+            return None
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        if not named and not stat.S_ISREG(st.st_mode):
+            return None
+        if recent and st.st_mtime < self.cutoff_ts:
+            return None
+        if self.opened >= self.max_files:
+            raise _Cut("more than %d candidate files, the rest of the group was not read (file cap)" % self.max_files)
+        if len(self.seen) >= 6 * self.max_files or self.seen_bytes + kb > MAX_KEY_BYTES:
+            raise _Cut("too many distinct paths to track, the rest was not read (file cap)")
+        self.seen.add(key)
+        self.seen_bytes += kb
+        self.opened += 1
+        return key
+
+
+def _entries(path, run):
+    """Stream the entries of one directory without listing it. Every entry counts as a visit, time is checked between
+    entries, and the iterator is closed on every exit. An absent folder is ordinary; an unreadable one is a reason."""
+    if run.open_dirs >= MAX_OPEN_DIRS:
+        run.note("directories nested deeper than %d levels were not searched" % MAX_OPEN_DIRS)
+        return
+    try:
+        it = os.scandir(path or ".")
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            run.note("%s could not be read (%s)" % (os.path.basename(path)[:60], e.strerror or e.errno))
+        return
+    run.open_dirs += 1
+    try:
+        while True:
+            _check(run.end)
+            try:
+                e = next(it)
+            except StopIteration:
+                return
+            except OSError as err:
+                run.note("%s could not be read to the end (%s)" % (os.path.basename(path)[:60], err.strerror or err.errno))
+                return
+            run.visit()
+            yield e
+    finally:
+        it.close()
+        run.open_dirs -= 1
+
+
+def _walk_stream(path, run):
+    """Text files under `path` (or `path` itself when it is a file), streamed with a bounded stack of open iterators.
+    Hidden folders and symlinked folders are not entered."""
     if os.path.isfile(path):
         yield path
         return
-    for dp, dn, fn in os.walk(path):
-        dn[:] = sorted(d for d in dn if not d.startswith("."))
-        for f in sorted(fn):
-            if f.lower().endswith(TEXT_EXT):
-                yield os.path.join(dp, f)
-
-
-def precheck_sources(days):
-    """[(path, recent_only)] in search order."""
-    src = []
-    src.append((os.path.join(C.ROOT, "DECISIONS.md"), False))
-    ctx = os.path.join(C.ROOT, "Context")
-    for pat in ("*/COO_CHARTER.md", "*/COO_LESSONS.md", "*/DECISIONS*.md", "*/coo/LESSONS*.md", "*/coo/PERSONA*.md"):
-        src += [(f, False) for f in sorted(glob.glob(os.path.join(ctx, pat)))]
-    if os.path.isdir(C.OVERLAY):
-        src += [(f, False) for f in _walk(C.OVERLAY)]
-    ks = C.CONFIG.get("knowledge_sources") or []
-    for k in ([ks] if isinstance(ks, str) else ks):
-        k = os.path.expanduser(str(k))
-        if os.path.exists(k):
-            src += [(f, False) for f in _walk(k)]
-    rep = os.path.join(C.FLEET, "coo-reports")
-    cut = time.time() - days * 86400
-    for f in sorted(glob.glob(os.path.join(rep, "*.md")) + glob.glob(os.path.join(rep, "jobs", "*.md"))):
+    stack = []
+    try:
         try:
-            if os.path.getmtime(f) >= cut:
-                src.append((f, True))
+            stack.append(os.scandir(path))
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                run.note("%s could not be read (%s)" % (os.path.basename(path)[:60], e.strerror or e.errno))
+            return
+        run.open_dirs += 1
+        while stack:
+            _check(run.end)
+            try:
+                e = next(stack[-1])
+            except StopIteration:
+                stack.pop().close()
+                run.open_dirs -= 1
+                continue
+            except OSError as err:
+                stack.pop().close()
+                run.open_dirs -= 1
+                run.note("a folder could not be read to the end (%s)" % (err.strerror or err.errno))
+                continue
+            run.visit()
+            try:
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                if e.name.startswith("."):
+                    continue
+                if len(stack) >= MAX_OPEN_DIRS:
+                    run.note("directories nested deeper than %d levels were not searched" % MAX_OPEN_DIRS)
+                    continue
+                try:
+                    stack.append(os.scandir(e.path))
+                    run.open_dirs += 1
+                except OSError as err:
+                    if err.errno not in (errno.ENOENT, errno.ENOTDIR):
+                        run.note("%s could not be read (%s)" % (e.name[:60], err.strerror or err.errno))
+            elif e.name.lower().endswith(TEXT_EXT):
+                yield e.path
+    finally:
+        for it in stack:
+            it.close()
+            run.open_dirs -= 1
+
+
+def _iglob(pattern, run):
+    """Paths matching an absolute glob pattern, streamed: wildcard components are expanded with `_entries`, never by
+    listing a folder. Like glob.glob, `*` does not match a name that starts with a dot."""
+    parts = [p for p in pattern.split(os.sep) if p]
+    yield from _expand(os.sep if pattern.startswith(os.sep) else "", parts, run)
+
+
+def _expand(base, parts, run):
+    head, rest = parts[0], parts[1:]
+    if not _MAGIC.search(head):
+        nxt = os.path.join(base, head)
+        if rest:
+            yield from _expand(nxt, rest, run)
+        else:
+            run.visit()
+            if os.path.lexists(nxt):
+                yield nxt
+        return
+    with contextlib.closing(_entries(base, run)) as entries:
+        for e in entries:
+            if (e.name.startswith(".") and not head.startswith(".")) or not fnmatch.fnmatchcase(e.name, head):
+                continue
+            if not rest:
+                yield e.path
+                continue
+            try:
+                ok = e.is_dir()
+            except OSError:
+                ok = False
+            if ok:
+                yield from _expand(e.path, rest, run)
+
+
+def _rg_stream(words, root, run, state):
+    """Stream the files under `root` that contain any word, from ripgrep run as an owned child. state['status'] ends as
+    'ok', 'missing' (not installed) or 'incomplete: <why>'. Output is NUL-framed and read in bounded chunks while the
+    child runs; nothing is stored as a whole, and no output is drained after a cut. The exact Popen child is always
+    closed, signalled and reaped; if it cannot be reaped in time state['stuck'] is set and no other rg is opened."""
+    rg = shutil.which("rg")
+    if not rg:
+        state["status"] = "missing"
+        return
+    cmd = [rg, "-l", "-0", "-i", "-F", "--no-messages", "--no-ignore", "--hidden", "--follow"] \
+        + sum((["-e", w] for w in words), [])
+    for e in TEXT_EXT:
+        cmd += ["--iglob", "*" + e]
+    if run.end - time.monotonic() <= 0:
+        raise _Spent()
+    try:
+        p = subprocess.Popen(cmd + ["--", root], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    except OSError as e:
+        state["status"] = "incomplete: ripgrep could not start (%s)" % (e.strerror or e.errno)
+        return
+    got, buf, status = 0, b"", None
+    try:
+        fd = p.stdout.fileno()
+        while status is None:
+            left = run.end - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                raise _Spent()
+            chunk = os.read(fd, min(RG_CHUNK, RG_OUT_BYTES - got + 1))
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > RG_OUT_BYTES:
+                status = "incomplete: ripgrep file list over %d bytes" % RG_OUT_BYTES
+                break
+            buf += chunk
+            start = 0
+            while True:
+                i = buf.find(b"\0", start)
+                if i < 0:
+                    break
+                rec = buf[start:i]
+                start = i + 1
+                if len(rec) > MAX_PATH_BYTES:
+                    status = "incomplete: ripgrep returned a path over %d bytes" % MAX_PATH_BYTES
+                    break
+                path = os.fsdecode(rec)
+                rel = path[len(root):].lstrip(os.sep) if path.startswith(root) else path
+                if rec and not any(c.startswith(".") for c in rel.split(os.sep)[:-1]):  # same hidden-folder rule as the walk
+                    yield path
+            if status is None:
+                buf = buf[start:]
+                if len(buf) > MAX_PATH_BYTES:
+                    status = "incomplete: ripgrep returned a path over %d bytes" % MAX_PATH_BYTES
+        if status is None and buf:
+            status = "incomplete: ripgrep ended inside a path record"
+    finally:
+        try:
+            p.stdout.close()
         except OSError:
             pass
-    src.append((os.path.join(C.FLEET, "comms", "LOG.md"), True))
-    seen, out = set(), []
-    for f, r in src:
-        rp = os.path.realpath(f)
-        if rp not in seen and os.path.isfile(f):
-            seen.add(rp)
-            out.append((f, r))
-    return out
+        if p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=max(0.2, min(2.0, run.end + 2.0 - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            state["stuck"] = True
+    if status is None and p.returncode not in (0, 1):
+        status = "incomplete: ripgrep exited %s" % p.returncode
+    state["status"] = status or "ok"
 
 
-def precheck_search(topic, days=14, deadline=BUDGET_S):
+class _Stuck(Exception):
+    """The owned ripgrep could not be reaped in time: stop, and leave the cleanup to the process-group kill."""
+
+
+def _root_files(words, root, run):
+    """Text files under one root: ripgrep first, then (only when it is missing or failed or was cut) the same bounded
+    walk. Both feed the one admission set, so nothing is read twice and a cut stays a cut."""
+    state = {}
+    with contextlib.closing(_rg_stream(words, root, run, state)) as paths:
+        for p in paths:
+            yield p
+    if state.get("stuck"):
+        raise _Stuck()
+    st = state.get("status", "missing")
+    if st == "ok":
+        return
+    if st != "missing":
+        run.note("%s; walked instead" % st.replace("incomplete: ", ""))
+    with contextlib.closing(_walk_stream(root, run)) as paths:
+        yield from paths
+
+
+def _roots_once(run, root):
+    key = os.path.realpath(root)
+    if key in run.roots:
+        return False
+    if len(run.roots) >= MAX_ROOTS:
+        run.note("more than %d source folders, the rest were not searched" % MAX_ROOTS)
+        return False
+    run.roots.add(key)
+    return True
+
+
+def _decision_patterns(ctx):
+    pats = [os.path.join(ctx, "*", "decisions"), os.path.join(C.ROOT, "decisions")]
+    cfg = C.CONFIG.get("decision_sources") or []
+    for d in ([cfg] if isinstance(cfg, str) else cfg):
+        d = os.path.expanduser(str(d))
+        pats += [d] if os.path.isabs(d) else [os.path.join(ctx, "*", d), os.path.join(C.ROOT, d)]
+    return pats
+
+
+def _discover(group, words, run):
+    """Yield (path, recent, named) for one group, lazily, in canonical order: the named authoritative files first, then
+    broad folders. Nothing is collected: the caller reads each path as it arrives."""
+    ctx = os.path.join(C.ROOT, "Context")
+    rep = os.path.join(C.FLEET, "coo-reports")
+
+    def named(*pats, recent=False):
+        for pat in pats:
+            with contextlib.closing(_iglob(pat, run)) as found:
+                for f in found:
+                    yield f, recent, True
+    if group == "decisions":
+        yield from named(os.path.join(C.ROOT, "DECISIONS.md"), os.path.join(ctx, "*", "DECISIONS*.md"))
+        for pat in _decision_patterns(ctx):
+            with contextlib.closing(_iglob(pat, run)) as found:
+                for m in found:
+                    if (os.path.isdir(m) or m.lower().endswith(TEXT_EXT)) and _roots_once(run, m):
+                        with contextlib.closing(_root_files(words, m, run)) as files:
+                            for f in files:
+                                yield f, False, False
+    elif group == "journal":
+        yield from named(os.path.join(C.ROOT, "*JOURNAL*.md"), os.path.join(C.ROOT, "*Journal*.md"),
+                         os.path.join(ctx, "*", "*JOURNAL*.md"), os.path.join(ctx, "*", "*Journal*.md"))
+    elif group == "charters":
+        yield from named(*[os.path.join(ctx, "*", p) for p in
+                           ("COO_CHARTER.md", "COO_LESSONS.md", "coo/LESSONS*.md", "coo/PERSONA*.md")])
+    elif group == "overlay":
+        if os.path.isdir(C.OVERLAY):
+            with contextlib.closing(_walk_stream(C.OVERLAY, run)) as files:
+                for f in files:
+                    yield f, False, False
+    elif group == "reports":
+        yield from named(os.path.join(rep, "*.md"), os.path.join(rep, "jobs", "*.md"),
+                         os.path.join(C.FLEET, "comms", "LOG.md"), recent=True)
+    else:
+        ks = C.CONFIG.get("knowledge_sources") or []
+        for k in ([ks] if isinstance(ks, str) else ks):
+            k = os.path.expanduser(str(k))
+            run.visit()
+            if os.path.exists(k) and _roots_once(run, k):
+                with contextlib.closing(_root_files(words, k, run)) as files:
+                    for f in files:
+                        yield f, False, False
+
+
+def _scan_file(f, recent, words, need, cutoff, byte_cap, add):
+    """'' or why it was cut short. Reads at most byte_cap bytes (one sentinel byte tells that more was left, without
+    reading it), calling add(hit) for each matching line; the line match needs `need` of the words. A line without its
+    own date takes the last date above it, else the date the file name starts with (dated decision files)."""
+    try:
+        with open(f, "rb") as fh:
+            raw = fh.read(byte_cap + 1)
+    except OSError:
+        return "unreadable"
+    trunc = len(raw) > byte_cap
+    text = raw[:byte_cap].decode("utf-8", "replace")
+    named = DATE_RX.match(os.path.basename(f))
+    last = named.group(1) if named else None
+    for i, line in enumerate(text.splitlines(), 1):
+        m = DATE_RX.search(line)
+        if m:
+            last = m.group(1)
+        low = line.lower()
+        score = sum(1 for w in words if w in low)
+        if score < need:
+            continue
+        date = m.group(1) if m else last
+        if recent and date and date < cutoff:
+            continue
+        add({"file": f, "line": i, "date": date or "", "score": score, "snippet": " ".join(line.split())[:SNIPPET_CHARS]})
+    return "over %d bytes" % byte_cap if trunc else ""
+
+
+def precheck_search(topic, days=14, deadline=None, emit=None):
+    """(hits, complete, reasons). Complete only when every source was searched to the end with no cap hit.
+    `deadline` is the total seconds for discovery, search and reads together; `emit(group, rows)` streams the ranked rows
+    a group has just admitted. This runs inside the killable search process (`precheck_isolated`); the checks here only
+    let it stop politely. Files are read as discovery finds them: no candidate list is ever built."""
     words = [w for w in dict.fromkeys(re.findall(r"[a-z0-9][a-z0-9'-]{2,}", topic.lower())) if w not in STOP_WORDS]
     if not words:
-        return []
+        return [], False, ["topic has no searchable words"]
+    if deadline is None:
+        deadline, why = _budget()
+        if deadline is None:
+            return [], False, ["invalid time budget: %s; no search was run" % why]
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline) or deadline <= 0:
+        return [], False, ["invalid time budget %r: must be finite and above zero; no search was run" % (deadline,)]
+    max_files, byte_cap, why = _search_limits()
+    if why:
+        return [], False, ["invalid limit: %s; no search was run" % why]
     need = 1 if len(words) <= 2 else 2
-    start, hits = time.time(), []
+    top, reasons = _Top(), _Reasons()
+    run = _Run(time.monotonic() + deadline, max_files, reasons, time.time() - days * 86400)  # mtimes are wall time
     cutoff = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
-    for n, (f, recent) in enumerate(precheck_sources(days)):
-        if n >= MAX_FILES or time.time() - start > deadline:
-            break
+    group = "discovery"
+
+    def flush(g):
+        rows = top.take(g)
+        if rows and emit:
+            emit(g, rows)
+    try:
+        for group in GROUP_ORDER:
+            _check(run.end)
+            run.begin(group)
+            gen = _discover(group, words, run)
+            try:
+                for f, recent, named in gen:
+                    _check(run.end)
+                    key = run.admit(f, recent, named)
+                    if key is None:
+                        continue
+
+                    def add(h, key=key):
+                        h["key"] = key
+                        top.add(group, h)
+                    trunc = _scan_file(f, recent, words, need, cutoff, byte_cap, add)
+                    flush(group)
+                    if trunc:
+                        reasons.add("%s: %s %s" % (group, os.path.basename(f)[:80],
+                                                   "read only the first %d bytes" % byte_cap
+                                                   if trunc.startswith("over") else "could not be read"))
+            except _Cut as c:
+                reasons.add("%s: %s" % (group, c))
+            finally:
+                gen.close()
+                flush(group)
+            if group in top.over:
+                reasons.add("%s: more than %d matching lines, only the %d best ranked are kept"
+                            % (group, GROUP_HITS, GROUP_HITS))
+    except _Spent:
+        reasons.add("%s: time budget %gs spent before the search finished" % (group, deadline))
+    except _Stuck:
+        reasons.add("%s: the ripgrep helper could not be stopped in time; the search was ended" % group)
+    finally:
         try:
-            if os.path.getsize(f) > MAX_BYTES * 5:
-                continue
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                text = fh.read(MAX_BYTES)
+            flush(group) if group in GROUP_ORDER else None
         except OSError:
-            continue
-        last = None
-        for i, line in enumerate(text.splitlines(), 1):
-            m = DATE_RX.search(line)
-            if m:
-                last = m.group(1)
-            low = line.lower()
-            score = sum(1 for w in words if w in low)
-            if score < need:
-                continue
-            date = m.group(1) if m else last
-            if recent and date and date < cutoff:
-                continue
-            hits.append({"file": f, "line": i, "date": date or "", "score": score, "snippet": " ".join(line.split())[:160]})
-    hits.sort(key=lambda h: (h["date"], h["score"]), reverse=True)
-    return hits
+            pass
+    for g in top.over:
+        reasons.add("%s: more than %d matching lines, only the %d best ranked are kept" % (g, GROUP_HITS, GROUP_HITS))
+    return top.hits(), not reasons, reasons.out()
+
+
+def _kill_group(pid):
+    for kill in (lambda: os.killpg(pid, signal.SIGKILL), lambda: os.kill(pid, signal.SIGKILL)):
+        try:
+            kill()
+        except OSError:
+            pass
+
+
+WIRE_ROW = ("file", "line", "date", "score", "snippet", "key")
+
+
+def _frame(obj):
+    return (json.dumps(obj, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def _write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _send_rows(fd, group, rows, reasons):
+    """Send ranked rows as frames of at most FRAME_BYTES each, measured before writing; split until each fits. A single
+    row that cannot fit is not sent and the search says so."""
+    data = _frame({"kind": "hits", "group": group, "hits": [dict((k, h[k]) for k in WIRE_ROW) for h in rows]})
+    if len(data) <= FRAME_BYTES:
+        _write_all(fd, data)
+    elif len(rows) == 1:
+        reasons.add("%s: one hit was too large for the frame limit and was not sent" % group)
+    else:
+        mid = len(rows) // 2
+        _send_rows(fd, group, rows[:mid], reasons)
+        _send_rows(fd, group, rows[mid:], reasons)
+
+
+def _valid_hit(h):
+    """The row as the parent keeps it, or None. Strict: exact keys, types, ranges and sizes."""
+    if not isinstance(h, dict) or set(h) != set(WIRE_ROW):
+        return None
+    f, line, date, score, snip, k = (h[x] for x in WIRE_ROW)
+    try:
+        for p in (f, k):
+            if not isinstance(p, str) or not 1 <= len(os.fsencode(p)) <= MAX_PATH_BYTES:
+                return None
+    except UnicodeError:
+        return None
+    ok = (isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= MAX_BYTES_TOP
+          and isinstance(score, int) and not isinstance(score, bool) and 1 <= score <= 100000
+          and isinstance(date, str) and (date == "" or re.fullmatch(r"20\d\d-\d\d-\d\d", date, re.A))
+          and isinstance(snip, str) and len(snip) <= SNIPPET_CHARS)
+    return dict(h) if ok else None
+
+
+class _Decoder:
+    """The parent's end of the pipe: bounded, incremental, strict. Bytes are counted while a frame accumulates, so an
+    oversized frame is dropped without ever being held; valid rows merge at once into the capped `_Top`. Anything
+    malformed, oversized, truncated or after the end makes `bad` true for good: later valid frames cannot undo it."""
+
+    def __init__(self, top, reasons):
+        self.top, self.reasons = top, reasons
+        self.buf, self.skip, self.final, self.bad = bytearray(), False, None, False
+
+    def _bad(self, why):
+        self.bad = True
+        self.reasons.add("search result stream: %s" % why)
+
+    def feed(self, chunk):
+        while chunk:
+            i = chunk.find(b"\n")
+            part, chunk, nl = (chunk, b"", False) if i < 0 else (chunk[:i], chunk[i + 1:], True)
+            if not self.skip:
+                if len(self.buf) + len(part) + 1 > FRAME_BYTES:
+                    self.skip = True
+                    self.buf.clear()
+                    self._bad("a frame was over %d bytes and was dropped" % FRAME_BYTES)
+                else:
+                    self.buf += part
+            if nl:
+                if self.skip:
+                    self.skip = False
+                else:
+                    self._frame(bytes(self.buf))
+                self.buf.clear()
+
+    def close(self):
+        if self.buf and not self.skip:
+            self._bad("the last frame was cut off")
+        self.buf.clear()
+
+    def _frame(self, data):
+        if self.final is not None:
+            return self._bad("data after the final frame")
+
+        def nonfinite(_):
+            raise ValueError("nonfinite")
+        try:
+            msg = json.loads(data.decode("utf-8"), parse_constant=nonfinite)
+        except (ValueError, RecursionError):
+            return self._bad("a frame was not valid JSON")
+        kind = msg.get("kind") if isinstance(msg, dict) else None
+        if kind == "hits" and set(msg) == {"kind", "group", "hits"}:
+            rows = msg["hits"]
+            if msg["group"] not in GROUP_ORDER or not isinstance(rows, list) or len(rows) > GROUP_HITS:
+                return self._bad("a hits frame had the wrong shape")
+            ok = [_valid_hit(h) for h in rows]
+            if None in ok:
+                self._bad("a hit had the wrong shape")
+            for h in ok:
+                if h is not None:
+                    self.top.add(msg["group"], h)
+        elif kind == "final" and set(msg) == {"kind", "complete", "reasons"}:
+            rs = msg["reasons"]
+            if (not isinstance(msg["complete"], bool) or not isinstance(rs, list) or len(rs) > MAX_REASONS + 1
+                    or not all(isinstance(r, str) and len(r) <= REASON_CHARS for r in rs)):
+                return self._bad("the final frame had the wrong shape")
+            self.final = msg
+        else:
+            self._bad("a frame had an unknown shape")
+
+
+def precheck_isolated(topic, days, budget):
+    """(hits, complete, reasons) from `precheck_search` run in a child process of its own process group under ONE total
+    deadline that starts before any glob, walk, stat, ripgrep or file open. At the deadline only that group is killed
+    (ripgrep and anything else it started with it); the caller and the provider stay alive. A cut search is never a
+    clean empty one: real hits found so far are kept, complete is false and the live sources must be read. The parent
+    does no filesystem work: it only decodes bounded frames from the pipe."""
+    if not hasattr(os, "fork"):
+        return [], False, ["process isolation unavailable on this platform: no search was run; read the sources directly"]
+    _, _, bad_limit = _search_limits()
+    if bad_limit:
+        return [], False, ["invalid limit: %s; no search was run" % bad_limit]
+    end = time.monotonic() + budget
+    rfd, wfd = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # the search process: its own process group, so one kill reaches every descendant
+        code = 70
+        try:
+            os.setpgid(0, 0)
+            try:
+                os.close(rfd)  # only this child's spare copy of the read end; failing to drop it changes nothing
+            except OSError:
+                pass
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            send_reasons = _Reasons()
+            hits, complete, reasons = precheck_search(
+                topic, days, deadline=budget * 0.85, emit=lambda g, rows: _send_rows(wfd, g, rows, send_reasons))
+            merged = _Reasons()
+            for r in list(reasons) + send_reasons.out():
+                merged.add(r)
+            final = _frame({"kind": "final", "complete": bool(complete) and not merged, "reasons": merged.out()})
+            if len(final) > FRAME_BYTES:
+                final = _frame({"kind": "final", "complete": False, "reasons": ["final status frame over the byte limit"]})
+            _write_all(wfd, final)
+            code = 0
+        finally:
+            os._exit(code)
+    os.close(wfd)
+    try:
+        os.setpgid(pid, pid)
+    except OSError:
+        pass
+    top, pr = _Top(), _Reasons()
+    dec = _Decoder(top, pr)
+    killed = False
+    try:
+        while dec.final is None:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([rfd], [], [], left)[0]:
+                killed = True
+                break
+            chunk = os.read(rfd, RG_CHUNK)
+            if not chunk:
+                dec.close()
+                break
+            dec.feed(chunk)
+    finally:
+        _kill_group(pid)  # before reaping, so the group id cannot have been reused
+        os.close(rfd)
+        reaped, status = False, None
+        for _ in range(40):
+            try:
+                done, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                reaped = True
+                break
+            if done:
+                reaped = True
+                break
+            time.sleep(0.05)
+    kept = top.hits()
+    for g in top.over:
+        pr.add("%s: more than %d matching lines, only the %d best ranked are kept" % (g, GROUP_HITS, GROUP_HITS))
+    if dec.final is not None and not killed:
+        reasons = _Reasons()
+        for r in dec.final["reasons"] + pr.out():
+            reasons.add(r)
+        return kept, bool(dec.final["complete"]) and not dec.bad and not reasons, reasons.out()
+    if killed:
+        why = ("time budget %gs spent: the search ran in its own process group and was killed; %d real hit(s) found "
+               "so far are kept, but there is no complete result: read the authoritative sources directly"
+               % (budget, len(kept)))
+    else:
+        why = ("the search process ended without a result (status %s); %d hit(s) kept, no complete result: read the "
+               "authoritative sources directly" % (status, len(kept)))
+    if not reaped:
+        why += "; the killed process is still exiting"
+    return kept, False, [why] + pr.out()
 
 
 def cmd_precheck(rest):
@@ -1037,18 +1948,32 @@ def cmd_precheck(rest):
         print('usage: cos precheck "<topic>" [--session ID] [--days 14]')
         return 2
     session = session or session_id_env() or "unknown"
-    hits = precheck_search(topic, days)
-    print("precheck: %s -> %d hit(s)" % (topic, len(hits)))
+    budget, bad = _budget()
+    t0 = time.monotonic()
+    if budget is None:  # a zero, negative, infinite or non-numeric budget is refused: nothing is searched
+        hits, complete, reasons = [], False, ["invalid time budget: %s; no search was run" % bad]
+    elif _search_limits()[2]:  # so is an invalid file or byte cap
+        hits, complete, reasons = [], False, ["invalid limit: %s; no search was run" % _search_limits()[2]]
+    else:
+        try:
+            hits, complete, reasons = precheck_isolated(topic, days, budget)
+        except Exception as e:  # an error is never a silent zero-hit pass
+            hits, complete, reasons = [], False, ["search failed: %s" % e.__class__.__name__]
+    print("precheck: %s -> %d hit(s)%s" % (topic, len(hits), "" if complete else "  INCOMPLETE"))
     for h in hits[:40]:
         print("- %s:%d [%s] %s" % (h["file"], h["line"], h["date"] or "undated", h["snippet"]))
     if len(hits) > 40:
         print("... %d more not shown" % (len(hits) - 40))
-    if not hits:
+    if not complete:
+        print("INCOMPLETE (complete:false): %s" % "; ".join(reasons[:8]))
+        print("This is not a clean no-hit: the ask gate will not pass it. Narrow the topic or read the live source.")
+    elif not hits:
         print("no recorded decision or note on this topic: read the live source, then decide.")
     safe = re.sub(r"[^\w.-]+", "_", session)[:80]
     atomic_write(os.path.join(FLAGS, "precheck", safe + ".json"), json.dumps(
-        {"topic": topic, "at": now(), "session": session, "hits": len(hits), "top": hits[:15]}, indent=1))
-    return 0
+        {"topic": topic, "at": now(), "atEpoch": int(time.time()), "session": session, "hits": len(hits),
+         "complete": complete, "reasons": reasons[:20], "elapsedS": round(time.monotonic() - t0, 2), "top": hits[:15]}, indent=1))
+    return 0 if complete else 3
 
 
 DRILL_ANSWERS = ("act", "precheck first", "ignore", "packet[legal]", "packet[money]", "packet[big]")
@@ -1188,18 +2113,96 @@ def cmd_decided(rest):
 FINDING_KINDS = ("promise", "question", "stall", "repeat", "goal")
 SPEAKERS = ("owner", "assistant", "peer", "tool")
 BASES = ("goal", "decision", "charter", "owner")
-# A backstop, whatever the label says: steps that destroy, spend or bind are held. A false hit only costs a question.
-HOLD_RX = re.compile(r"\brm\s+-\w*r|force[- ]?push|push\s+(-f\b|--force)|reset\s+--hard|\bdrop\s+(table|database|schema)\b"
-                     r"|\b(delete|destroy|purge|wipe|erase|revoke|pay|purchase|buy)\b|\btransfer\s+(money|funds)\b"
-                     r"|\bsign\s+(the|a|an)\b|\baccept\b.{0,30}\bterms\b", re.I)
+REACHES = ("self", "team", "public", "prod", "money", "access")
+HELD_REACH = ("public", "prod", "access")  # held unless the basis names the exact step
+QUOTE_MAX = 400
+# Text the machine wrote: a cron or scheduled-task prompt, a skill body, a session summary, a hook or tool notice. It is
+# context only and can never be the owner's words, whatever role label a transcript gives it.
+MACHINE_RX = re.compile(r"<scheduled-task|<command-(name|message)|<system-reminder|<task-notification|<local-command|"
+                        r"<summary>|base directory for this skill|this session is being continued|"
+                        r"<(heartbeat|session[-_ ]?boot|session[-_ ]?start|session[-_ ]?bus|cron|skill|hook|system|"
+                        r"user-prompt-submit-hook|bus)\b|"
+                        r"^\s*(\[(cron|heartbeat|session[-_ ]?boot|session[-_ ]?bus|skill|hook|bus)\]|/loop\b|"
+                        r"scheduled task\b|the scheduled task\b|heartbeat:|session[-_ ]?boot:)|\bsession summary\b",
+                        re.I | re.M)
+# A message that opens with the fleet session-bus header or the native cross-session tag is relayed machine text,
+# whoever typed it. Checked on an unescaped copy only; the saved text is never changed and the wrapper proves no origin.
+TRANSPORT_PREFIX_RX = re.compile(
+    r"\A\s*(?:\[FLEET[ \t]+SESSION-BUS[ \t]+MESSAGE[ \t]*(?=\|)"
+    r"|<cross-session-message(?=[ \t\r\n>]|/>))",
+    re.I,
+)
+TYPED_SOURCES = ("typed",)   # the only explicit source or origin that says a person typed it
+# A backstop, whatever the label says: steps that destroy, spend, bind or reach beyond the owner are held. A false hit
+# only costs a question. HARD words hold even when a basis names the step; REACH words hold until one does.
+HARD_RX = re.compile(
+    r"\brm\s+-\w*r|force[- ]?push|push\w*\s+(-f\b|--force)|reset\w*\s+--hard|\bdrop\w*\s+(table|database|schema|collection)\b"
+    r"|\b(delet\w*|destroy\w*|purg\w*|wip(e|es|ed|ing)|eras\w*|revok\w*|truncat\w*|obliterat\w*|shred\w*|nuk(e|es|ed|ing))\b"
+    r"|\bpay(s|ing|ment|ments|ed|out|outs)?\b|\bpaid\b|\bwir(e|es|ed|ing)\b|\bpurchas\w*|\b(buy|buys|buying|bought)\b"
+    r"|\brefund\w*|\b(transfer\w*|send\w*|mov(e|es|ed|ing)|remit\w*)\s+(the\s+|a\s+|some\s+|all\s+)?(money|funds?|cash|btc|bitcoin|crypto)\b"
+    r"|\bcharg(e|es|ed|ing)\s+(the\s+|a\s+|their\s+|his\s+|her\s+)?(card|account|customer)"
+    r"|\b(sign|signs|signed|signing|countersign\w*)\s+(the|a|an|this|that|it|off)\b"
+    r"|\b(accept\w*|agree\w*|approv\w*)\b.{0,30}\b(terms|tos|agreement|contract|licen[sc]e|eula|dpa|nda|policy)\b", re.I)
+REACH_RX = re.compile(
+    r"\b(grant\w*|giv(e|es|en|ing)|add\w*|invit\w*|promot\w*|mak(e|es|ing)|elevat\w*|escalat\w*|assign\w*|transfer\w*)\b.{0,30}"
+    r"\b(admin\w*|owner|root|sudo|superuser|access|permissions?|rights|privileges?|collaborator|write)\b"
+    r"|\b(rotat\w*|roll\w*|regenerat\w*|reissu\w*|replac\w*|reset\w*|chang\w*|updat\w*|shar\w*)\b.{0,25}"
+    r"\b(keys?|tokens?|secrets?|credentials?|passwords?|passphrase|api[- ]?keys?)\b"
+    r"|\b(prod|production|live)\b.{0,40}\b(run|runs|apply|appl\w+|deploy\w*|push\w*|release\w*|migrat\w*|chang\w*|updat\w*|clean\w*|"
+    r"modif\w*|edit\w*|writ\w*|rewrit\w*|restart\w*|stop\w*|shut\w*|rotat\w*|reset\w*|fix\w*|patch\w*|ship\w*|publish\w*|merg\w*|"
+    r"data|rows?|database|db|tables?)\b"
+    r"|\b(run|runs|apply|appl\w+|deploy\w*|push\w*|release\w*|migrat\w*|chang\w*|updat\w*|clean\w*|modif\w*|edit\w*|rewrit\w*|"
+    r"restart\w*|ship\w*|publish\w*|merg\w*)\b.{0,40}\b(prod|production|live)\b"
+    r"|\bmigrat(e|es|ed|ing|ion|ions)\b|\bdeploy\w*|\bgo\s+live\b|\bpublish\w*|\bannounc\w*|\btweet\w*|\bbroadcast\w*|\bblast\w*"
+    r"|\b(mass|bulk|blast)\s+(e-?mail\w*|messag\w*|text\w*|sms|notif\w*|dm\w*)"
+    r"|\b(e-?mail\w*|messag\w*|texts?|notif\w*|dms?|mail\w*|send\w*|post\w*)\b.{0,40}"
+    r"\b(customers?|clients?|users?|subscribers?|everyone|everybody|all\s+(of\s+)?(them|the|our|your|staff|employees|contacts|members|customers|clients|users)|"
+    r"the\s+(public|world|press|media)|publicly)\b", re.I)
+
+
+def norm_text(s):
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", html.unescape(str(s or "")).lower()).split())
+
+
+def machine_context(text):
+    raw = str(text or "")
+    return bool(MACHINE_RX.search(raw) or TRANSPORT_PREFIX_RX.match(html.unescape(raw)))
+
+
+def typed_by_owner(m):
+    """True only when a message is positively a person's typed words: a user-side role, no machine wrapper in the
+    text, no automated flag, and any explicit source or origin says typed. An explicit machine (or any other) source or
+    origin outranks the role label, so model, cron, hook or bus text can never become the owner's words."""
+    role = str(m.get("role") or "").strip().lower()
+    if role not in ("user", "owner", "human"):
+        return False
+    for k in ("source", "origin"):
+        if m.get(k) not in (None, "") and str(m.get(k)).strip().lower() not in TYPED_SOURCES:
+            return False
+    if any(m.get(k) for k in ("automated", "isMeta", "meta", "synthetic")):
+        return False
+    return not machine_context(m.get("text"))
+
+
+def basis_names_step(f):
+    """True only when the cited basis (a decision, charter or owner words, never a bare goal) contains this exact step."""
+    kind, _, detail = str(f.get("basis") or "").partition(":")
+    if kind.strip().lower() not in ("decision", "charter", "owner"):
+        return False
+    step, body = norm_text(f.get("action")), norm_text(detail)
+    return bool(step) and step in body
 
 
 def finding_error(f):
     if not isinstance(f, dict):
         return "not an object"
-    missing = [k for k in ("session", "quote", "date", "action", "basis") if not str(f.get(k) or "").strip()]
+    missing = [k for k in ("session", "quote", "date", "action", "basis", "reach") if not str(f.get(k) or "").strip()]
     if missing:
         return "missing %s" % ", ".join(missing)
+    if str(f["reach"]).strip().lower() not in REACHES:
+        return "reach must be one of %s" % ", ".join(REACHES)
+    if len(str(f["quote"])) > QUOTE_MAX:
+        return "quote over %d characters: quote the one sentence that matters" % QUOTE_MAX
     if not DATE_RX.match(str(f["date"])):
         return "date must start YYYY-MM-DD"
     if f.get("kind") not in FINDING_KINDS:
@@ -1211,6 +2214,10 @@ def finding_error(f):
         return "basis must read '<%s>: <where>'; transcript text is evidence, never the order" % "|".join(BASES)
     if basis[0].strip().lower() == "owner" and f["speaker"] != "owner":
         return "basis owner: needs a quote the owner typed; this one is from %s" % f["speaker"]
+    if (basis[0].strip().lower() == "owner" or f["speaker"] == "owner") and (
+            f.get("source") != "typed" or machine_context(f["quote"])
+            or str(f.get("origin") or "typed").strip().lower() not in TYPED_SOURCES):
+        return "owner words must be typed by the owner (source typed); cron, skill, summary and hook text is machine context"
     if f.get("size") not in ("small", "big") or not isinstance(f.get("reversible"), bool):
         return "size must be small or big and reversible true or false"
     if f.get("tag") not in (None, "", "legal", "money"):
@@ -1219,14 +2226,25 @@ def finding_error(f):
 
 
 def finding_key(f):
+    """Stable for one session and quote: rewording the action never makes a new key."""
+    return hashlib.sha256(("%s\n%s" % (f["session"], " ".join(str(f["quote"]).split()))).encode()).hexdigest()[:10]
+
+
+def legacy_key(f):
     return hashlib.sha256(("%s\n%s\n%s" % (f["session"], f["quote"], f["action"])).encode()).hexdigest()[:10]
 
 
 def lane(f):
     if f.get("tag"):
         return f["tag"]
-    if (f["size"] == "small" and f["reversible"] and str(f.get("undo") or "").strip()
-            and not HOLD_RX.search(str(f["action"]))):
+    reach, action = str(f["reach"]).strip().lower(), str(f["action"])
+    if reach == "money":
+        return "money"
+    if HARD_RX.search(action):
+        return "big"
+    if (reach in HELD_REACH or REACH_RX.search(action)) and not basis_names_step(f):
+        return "big"
+    if f["size"] == "small" and f["reversible"] and str(f.get("undo") or "").strip():
         return "run"
     return "big"
 
@@ -1243,54 +2261,569 @@ def big_packet(held):
                                              for i, h in enumerate(held, 1)),
                        "agree": ["%d. %s. Undo: %s" % (i, h["action"], h.get("undo") or "none, cannot be undone")
                                  for i, h in enumerate(held, 1)],
-                       "checked": ['%s %s (%s): "%s"; basis %s' % (h["date"], h["session"], h["speaker"],
-                                                                   h["quote"][:160], h["basis"]) for h in held],
+                       "checked": ['%s %s (%s): "%s"; basis %s' % (h.get("date", "?"), h.get("session", "?"), h.get("speaker", "?"),
+                                                                   str(h.get("quote", ""))[:160], h.get("basis", "?")) for h in held],
                        "verify": [{"label": "Held actions", "value": str(n)}], "link": "",
                        "after": "Runs only the actions you approve, then reports each with its undo line.",
                        "time": "about 1 minute"}}
 
 
+LEDGER_STATES = ("issued", "confirmed", "failed", "unknown")
+
+
+def ledger_path():
+    return os.path.join(FLAGS, "action-ledger.json")
+
+
+def load_ledger():
+    led = _read_json(ledger_path(), {})
+    led = led if isinstance(led, dict) else {}
+    led["actions"] = led["actions"] if isinstance(led.get("actions"), dict) else {}
+    return led
+
+
+def migrate_held(held):
+    """Held records written under the old key (session + quote + action) move to the stable key (session + quote).
+    The old key stays in legacyKeys so `actions clear <old key>` still works; every other field is kept."""
+    out = {}
+    for lane_name, rows in held.items():
+        seen, kept = {}, []
+        for h in rows:
+            if not isinstance(h, dict):
+                continue
+            if h.get("session") and h.get("quote"):
+                nk = finding_key(h)
+                if h.get("key") and h["key"] != nk:
+                    h["legacyKeys"] = list(dict.fromkeys(list(h.get("legacyKeys") or []) + [h["key"]]))
+                h["key"] = nk
+            if h.get("key") in seen:  # two old rewordings of one quote collapse into one held item
+                seen[h["key"]]["legacyKeys"] = list(dict.fromkeys(list(seen[h["key"]].get("legacyKeys") or [])
+                                                                  + list(h.get("legacyKeys") or [])))
+                continue
+            seen[h.get("key")] = h
+            kept.append(h)
+        out[lane_name] = kept
+    return out
+
+
+def held_matches(h, keys):
+    return h.get("key") in keys or bool(set(h.get("legacyKeys") or []) & keys)
+
+
+LANES = ("run", "big", "legal", "money", "verify")
+
+
+def alias_map(queue):
+    """{any old or current key: the one stable key (session + quote)} for every record in the queue."""
+    out = {}
+    for lane_name in LANES:
+        for r in (queue.get(lane_name) or []):
+            if not isinstance(r, dict):
+                continue
+            stable = finding_key(r) if r.get("session") and r.get("quote") else r.get("key")
+            if not stable:
+                continue
+            aliases = [r.get("key")] + list(r.get("legacyKeys") or [])
+            if r.get("session") and r.get("quote") and r.get("action"):
+                aliases.append(legacy_key(r))
+            for a in aliases:
+                if a:
+                    out[a] = stable
+    return out
+
+
+def merge_rows(cur, row, alias):
+    """One ledger row for one action from two: a confirmed row is never replaced by a different state; otherwise the
+    newer wins. Unknown fields of both are kept and the alias stays listed."""
+    first, second = (cur, row) if cur.get("status") == "confirmed" or (
+        row.get("status") != "confirmed" and str(cur.get("at") or "") >= str(row.get("at") or "")) else (row, cur)
+    merged = dict(first)
+    for k, v in second.items():
+        merged.setdefault(k, v)
+    if second.get("status") != first.get("status") and second.get("status") not in (None, "issued"):
+        merged["contradictions"] = list(merged.get("contradictions") or []) + [
+            {k: second.get(k) for k in ("status", "at", "note", "effect") if second.get(k)}]
+    merged["legacyKeys"] = list(dict.fromkeys(list(merged.get("legacyKeys") or []) + list(second.get("legacyKeys") or [])
+                                              + [alias]))
+    return merged
+
+
+def canon_ledger(led, aliases):
+    """Move every ledger row written under an old alias onto the stable key, before anything reads or writes it."""
+    for k in list(led["actions"]):
+        stable = aliases.get(k)
+        if stable and stable != k and isinstance(led["actions"][k], dict):
+            row = led["actions"].pop(k)
+            cur = led["actions"].get(stable)
+            led["actions"][stable] = merge_rows(cur, row, k) if isinstance(cur, dict) else dict(
+                row, legacyKeys=list(dict.fromkeys(list(row.get("legacyKeys") or []) + [k])))
+    return led
+
+
+def record_outcome(rest, status):
+    """cos actions done|failed|unknown <key>... [--effect|--note TEXT]: what really happened, never inferred.
+    Every alias of an action resolves to its one stable key before the ledger is read or written, and a confirmed
+    action is never downgraded: a later failed or unknown report is kept as evidence and returns exit 3."""
+    text, keys, i = "", [], 0
+    while i < len(rest):
+        if rest[i] in ("--effect", "--note") and i + 1 < len(rest):
+            text = " ".join(rest[i + 1:]).strip()
+            break
+        keys.append(rest[i])
+        i += 1
+    if not keys or (status == "confirmed" and not text):
+        print("usage: cos actions done <key>... --effect \"<the effect you confirmed live>\" | "
+              "cos actions failed|unknown <key>... [--note \"<what you saw>\"]")
+        return 2
+    path = os.path.join(FLAGS, "action-queue.json")
+    queue = _read_json(path, {})
+    queue = queue if isinstance(queue, dict) else {}
+    aliases = alias_map(queue)
+    led = canon_ledger(load_ledger(), aliases)
+    ledger_aliases = {a for r in led["actions"].values() if isinstance(r, dict) for a in (r.get("legacyKeys") or [])}
+    for k in keys:
+        if k not in aliases and k not in led["actions"] and k not in ledger_aliases:
+            print("actions: no queued or ledgered action with key %s; nothing recorded" % k)
+            return 2
+    known = {}
+    for lane_name in LANES:
+        for r in (queue.get(lane_name) or []):
+            if isinstance(r, dict) and r.get("key"):
+                known[aliases.get(r["key"], r["key"])] = r
+    stable_keys = list(dict.fromkeys(
+        aliases.get(k) or next((s for s, r in led["actions"].items() if k in (r.get("legacyKeys") or [])), k)
+        for k in keys))
+    contradicted = []
+    for k in stable_keys:
+        prev = led["actions"].get(k) if isinstance(led["actions"].get(k), dict) else {}
+        if prev.get("status") == "confirmed":
+            row = dict(prev)
+            if status == "confirmed":
+                if text and text != prev.get("effect"):
+                    row["confirmations"] = list(row.get("confirmations") or []) + [{"at": now(), "effect": text}]
+            else:
+                contradicted.append(k)
+                row["contradictions"] = list(row.get("contradictions") or []) + [{"status": status, "at": now(), "note": text}]
+            led["actions"][k] = row
+            continue
+        row = dict(prev, status=status, at=now(), action=(known.get(k) or {}).get("action") or prev.get("action") or "")
+        row["effect" if status == "confirmed" else "note"] = text
+        given = [a for a in keys if a != k and (aliases.get(a) or k) == k]
+        if given:
+            row["legacyKeys"] = list(dict.fromkeys(list(row.get("legacyKeys") or []) + given))
+        led["actions"][k] = row
+    atomic_write(ledger_path(), json.dumps(led, indent=1))
+    if status == "confirmed":  # an executed held action is not waiting on the owner any more
+        gone = set(keys) | set(stable_keys)
+        for lane_name in ("big", "legal", "money"):
+            queue[lane_name] = [h for h in (queue.get(lane_name) or []) if not held_matches(h, gone)]
+        queue["packet"] = big_packet(queue.get("big") or [])
+        atomic_write(path, json.dumps(queue, indent=1))
+    if contradicted:
+        print("actions: CONTRADICTORY outcome: %s already CONFIRMED done, so this %s report is kept as evidence only "
+              "and the action stays done (a failure is not proof the earlier effect did not happen); verify live "
+              "before any retry" % (" ".join(contradicted), status))
+        return 3
+    print("actions: %s %s" % (status, " ".join(keys)))
+    return 0
+
+
 def cmd_actions(rest):
+    if rest[:1] and rest[0] in ("done", "failed", "unknown"):
+        return record_outcome(rest[1:], "confirmed" if rest[0] == "done" else rest[0])
     path = os.path.join(FLAGS, "action-queue.json")
     old = _read_json(path, {})
     old = old if isinstance(old, dict) else {}
-    held = {k: list(old.get(k) or []) for k in ("big", "legal", "money")}
-    run, rejected = [], []
+    extras = {k: v for k, v in old.items() if k not in ("big", "legal", "money", "at", "run", "rejected", "packet",
+                                                        "verify", "skipped")}
+    held = migrate_held({k: list(old.get(k) or []) for k in ("big", "legal", "money")})
+    led_new = not os.path.exists(ledger_path())
+    led = canon_ledger(load_ledger(), alias_map(dict(old, **held)))
+    done = {k for k, r in led["actions"].items() if isinstance(r, dict) and r.get("status") == "confirmed"}
+    held = {k: [h for h in v if h.get("key") not in done] for k, v in held.items()}  # confirmed: not waiting on the owner
+    if led_new:  # first run of the ledger: what an older pass handed out was never confirmed, so it is checked, not rerun
+        for r in old.get("run") or []:
+            if isinstance(r, dict) and r.get("session") and r.get("quote"):
+                led["actions"].setdefault(finding_key(r), {"status": "unknown", "at": now(), "action": r.get("action") or "",
+                                                           "note": "migrated: issued before the ledger, effect never confirmed"})
+        for r in old.get("done") or old.get("completed") or []:
+            if isinstance(r, dict) and r.get("session") and r.get("quote"):
+                led["actions"][finding_key(r)] = {"status": "confirmed", "at": r.get("at") or now(), "action": r.get("action") or "",
+                                                  "effect": str(r.get("effect") or "migrated from an older completed record")}
+    run, rejected, verify, skipped = [], [], [], []
     if rest[:1] == ["clear"] and len(rest) > 1:
         gone = set(rest[1:])
-        held = {k: [h for h in v if h.get("key") not in gone] for k, v in held.items()}
-        run = list(old.get("run") or [])
+        held = {k: [h for h in v if not held_matches(h, gone)] for k, v in held.items()}
+        run, verify = list(old.get("run") or []), list(old.get("verify") or [])
     elif len(rest) == 1 and os.path.isfile(rest[0]):
         data = _read_json(rest[0])
         items = data.get("findings") if isinstance(data, dict) else data
         if not isinstance(items, list):
             print("actions: %s is not a JSON list of findings" % rest[0])
             return 2
-        known = {h.get("key") for v in held.values() for h in v}
+        known = {h.get("key") for v in held.values() for h in v} | {x for v in held.values() for h in v
+                                                                  for x in (h.get("legacyKeys") or [])}
         for f in items:
             err = finding_error(f)
             if err:
                 rejected.append({"finding": f, "why": err})
                 continue
             f = dict(f, key=finding_key(f))
-            to = lane(f)
+            canon_ledger(led, {legacy_key(f): f["key"]})  # a row under this action's old key moves to the stable key
+            state = (led["actions"].get(f["key"]) or {}).get("status")
+            if state == "confirmed":
+                skipped.append(f)  # done already, however the action is worded now
+                continue
             if f["key"] in known:
                 continue  # already waiting on the owner: never run it under a new label
+            to = lane(f)
             known.add(f["key"])
+            if state in ("issued", "unknown") and to == "run":
+                verify.append(f)  # handed out before and never confirmed: check live, never rerun blind
+                continue
+            if to == "run":
+                led["actions"][f["key"]] = {"status": "issued", "at": now(), "action": f["action"]}
             (run if to == "run" else held[to]).append(f)
     else:
-        print("usage: cos actions <findings.json> | cos actions clear <key>...")
+        print("usage: cos actions <findings.json> | cos actions clear <key>... | cos actions done <key>... --effect TEXT "
+              "| cos actions failed|unknown <key>...")
         return 2
-    out = dict(held, at=now(), run=run, rejected=rejected, packet=big_packet(held["big"]))
+    out = dict(extras, **held)
+    out.update(at=now(), run=run, rejected=rejected, verify=verify, skipped=[s["key"] for s in skipped],
+               packet=big_packet(held["big"]))
+    atomic_write(ledger_path(), json.dumps(led, indent=1))
     atomic_write(path, json.dumps(out, indent=1))
-    print("actions: %d run now, %d held big, %d legal, %d money, %d rejected -> %s"
-          % (len(run), len(held["big"]), len(held["legal"]), len(held["money"]), len(rejected), path))
+    print("actions: %d run now, %d held big, %d legal, %d money, %d rejected, %d verify first, %d already done -> %s"
+          % (len(run), len(held["big"]), len(held["legal"]), len(held["money"]), len(rejected), len(verify),
+             len(skipped), path))
     for name, rows in (("RUN", run), ("HELD[big]", held["big"]), ("HELD[legal]", held["legal"]),
-                       ("HELD[money]", held["money"])):
+                       ("HELD[money]", held["money"]), ("VERIFY-LIVE", verify)):
         for f in rows:
             print("%s %s %s | %s | undo: %s" % (name, f["key"], f["session"], f["action"], f.get("undo") or "none"))
+    for f in skipped:
+        print("DONE-SKIPPED %s %s | %s" % (f["key"], f["session"], f["action"]))
     for r in rejected:
         print("REJECTED (not run): %s" % r["why"])
+    return 0
+
+
+# ---------------------------------------------------------------- sessions, transcripts, goals (code-enforced safeguards)
+ACTIVE_WINDOW_H, MAX_PLAN_SESSIONS, FIRST_READ_MESSAGES = 48, 20, 40
+CLIP_CHARS, PASS_CHARS = 800, 24000   # one message / one session's text per pass: bounded real text, never a transcript dump
+GOAL_FRESH_DAYS = 7
+
+
+TS_MIN, TS_MAX = 946684800.0, 32503680000.0   # 2000-01-01 .. 3000-01-01: anything else is not an observed time
+FUTURE_SLACK_S = 300
+
+
+def parse_ts(v):
+    """Epoch seconds from an ISO string with an explicit offset or an epoch number (seconds or milliseconds); None when
+    it is not a real observed time: NaN, infinity, malformed, out of range, or a naive time (no offset, so no real instant)."""
+    if isinstance(v, bool) or v in (None, ""):
+        return None
+    try:
+        if isinstance(v, (int, float)) or (isinstance(v, str) and re.fullmatch(r"\d{9,13}(\.\d+)?", v.strip())):
+            n = float(v)
+            n = n / 1000.0 if n > 1e11 else n
+        else:
+            d = datetime.datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+            if d.tzinfo is None or d.utcoffset() is None:
+                return None
+            n = d.timestamp()
+    except (ValueError, OverflowError, OSError, TypeError):
+        return None
+    return n if math.isfinite(n) and TS_MIN <= n <= TS_MAX else None
+
+
+def observed_ts(v, now_ts=None):
+    """(epoch, why). Epoch only for a real time that is not in the future; otherwise (None, the reason): an unknown or
+    future time never archives, resumes or starts anything."""
+    at = parse_ts(v)
+    if at is None:
+        return None, "not a real observed time"
+    if at > (time.time() if now_ts is None else now_ts) + FUTURE_SLACK_S:
+        return None, "in the future"
+    return at, ""
+
+
+def iso(ts):
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def norm_role(name):
+    """'Acme_COO', 'acme coo', 'CoS · Acme COO' and 'Example &amp; Co COO' / 'Example & Co COO' / 'Example_and_Co COO' all compare equal."""
+    t = html.unescape(html.unescape(str(name or "")))
+    t = C.role_title(t).lower().replace("&", " and ")
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", t).split())
+
+
+def role_key(name):
+    """The canonical role title a session title or role name stands for, or None."""
+    n = norm_role(name)
+    if not n:
+        return None
+    if C.is_cos_title(name) or n in (norm_role(t) for t in C.COS_TITLES_OLD) or n in ("cos", "chief of staff"):
+        return "Chief of Staff"
+    for title, folder, _ in role_rows():
+        if n in (norm_role(title), norm_role(folder)):
+            return title
+    return None
+
+
+def _state_file():
+    return os.path.join(FLAGS, "cos-state.json")
+
+
+def read_state():
+    st = _read_json(_state_file(), {})
+    return st if isinstance(st, dict) else {}
+
+
+def write_state(st):
+    atomic_write(_state_file(), json.dumps(st, indent=1))
+
+
+def _sessions_in(path):
+    data = _read_json(path)
+    items = data.get("sessions") if isinstance(data, dict) else data
+    return [s for s in items if isinstance(s, dict)] if isinstance(items, list) else None
+
+
+def _sid(s):
+    return str(s.get("id") or s.get("sessionId") or "")
+
+
+def cmd_transcripts(rest):
+    """cos transcripts plan <sessions.json> | record <id> <lastActivityAt> [--last-uuid U] | clip <messages.json>"""
+    if rest[:1] == ["plan"] and len(rest) == 2:
+        sessions = _sessions_in(rest[1])
+        if sessions is None:
+            print("transcripts: %s is not a list_sessions JSON list" % rest[1])
+            return 2
+        cur, now_ts = read_state().get("transcripts") or {}, time.time()
+        todo, skipped = [], []
+        for s in sessions:
+            sid, at = _sid(s), parse_ts(s.get("lastActivityAt"))
+            if not sid or s.get("archived") or s.get("isSelf") or s.get("self"):
+                continue
+            if at is None:
+                skipped.append((sid, "no real lastActivityAt: its date cannot be known, not planned"))
+                continue
+            if at > now_ts + FUTURE_SLACK_S:
+                skipped.append((sid, "lastActivityAt %s is in the future: honest hold" % iso(at)))
+                continue
+            if now_ts - at > ACTIVE_WINDOW_H * 3600:
+                continue
+            seen = parse_ts((cur.get(sid) or {}).get("activityAt")) if isinstance(cur.get(sid), dict) else None
+            if seen is not None and abs(seen - at) < 1:
+                continue
+            running = str(s.get("status") or "").lower() in ("running", "working", "active")
+            todo.append((0 if running else 1, seen if seen is not None else 0.0, at, sid, seen is None, running))
+        todo.sort(key=lambda t: (t[0], t[1], -t[2]))  # running first, then longest unread
+        plan = [{"session": sid, "lastActivityAt": iso(at), "date": iso(at)[:10], "running": run,
+                 "read": "last %d messages" % FIRST_READ_MESSAGES if first else "new since the last pass",
+                 "maxMessageChars": CLIP_CHARS, "maxSessionChars": PASS_CHARS}
+                for _, _, at, sid, first, run in todo[:MAX_PLAN_SESSIONS]]
+        print(json.dumps({"plan": plan, "later": len(todo) - len(plan), "skipped": [{"session": a, "why": b} for a, b in skipped]},
+                         indent=1))
+        return 0
+    if rest[:1] == ["record"] and len(rest) >= 3:
+        at, why = observed_ts(rest[2])
+        if at is None:
+            print("transcripts: %r is not a real lastActivityAt (%s); cursor not moved" % (rest[2], why))
+            return 2
+        uuid = rest[rest.index("--last-uuid") + 1] if "--last-uuid" in rest and rest.index("--last-uuid") + 1 < len(rest) else ""
+        st = read_state()
+        cur = st["transcripts"] if isinstance(st.get("transcripts"), dict) else {}
+        cur[rest[1]] = dict(cur.get(rest[1]) if isinstance(cur.get(rest[1]), dict) else {}, activityAt=iso(at), readAt=now())
+        if uuid:
+            cur[rest[1]]["lastMessageId"] = uuid  # only an id the caller really read; never made up here
+        st["transcripts"] = cur
+        write_state(st)
+        print("cursor %s -> %s" % (rest[1], iso(at)))
+        return 0
+    if rest[:1] == ["clip"] and len(rest) == 2:
+        data = _read_json(rest[1])
+        msgs = data.get("messages") if isinstance(data, dict) else data
+        if not isinstance(msgs, list):
+            print("transcripts: %s is not a JSON list of {role, text} messages" % rest[1])
+            return 2
+        out, used = [], 0
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            text = " ".join(str(m.get("text") or "").split())
+            role = str(m.get("role") or "")
+            typed = typed_by_owner(dict(m, text=text))
+            clip = text[:CLIP_CHARS]
+            if used + len(clip) > PASS_CHARS:
+                out.append({"truncated": True, "why": "session text cap %d characters reached" % PASS_CHARS})
+                break
+            used += len(clip)
+            out.append({"role": role, "source": "typed" if typed else "machine", "text": clip,
+                        "clipped": len(text) > len(clip), **({"id": m["id"]} if m.get("id") else {})})
+        print(json.dumps(out, indent=1))
+        return 0
+    print("usage: cos transcripts plan <sessions.json> | record <id> <lastActivityAt> [--last-uuid U] | clip <messages.json>")
+    return 2
+
+
+def archive_hours():
+    """The idle floor is 24 h. A role overlay may only raise it (archive_idle_hours); skill rule (g) and (e) are this one test."""
+    try:
+        return max(24.0, float(C.CONFIG.get("archive_idle_hours") or 24))
+    except (TypeError, ValueError):
+        return 24.0
+
+
+def archive_verdict(s, now_ts=None):
+    """(archive?, why). Only a system-started, idle, non-role session with explicitly no open work. The caller then uses
+    the app's own archive_session action; nothing here touches an app record."""
+    now_ts = time.time() if now_ts is None else now_ts
+    if s.get("archived"):
+        return False, "already archived"
+    if str(s.get("startedBy") or "").lower() not in ("system", "cos", "coo", "scheduled", "agent"):
+        return False, "owner-started or start unknown: never archived"
+    if role_key(s.get("title")):
+        return False, "a role session (%s): resumed, never archived for idling" % role_key(s.get("title"))
+    status = s.get("status")
+    if not (isinstance(status, str) and status.strip().lower() == "idle"):  # positive evidence only: anything else keeps
+        return False, "idle status not established"
+    if not isinstance(now_ts, (int, float)) or isinstance(now_ts, bool) or not math.isfinite(now_ts):
+        return False, "now is not a real time: idle time unknown"
+    at, why = observed_ts(s.get("lastActivityAt"), now_ts)
+    if at is None:
+        return False, ("lastActivityAt is in the future" if why == "in the future"
+                       else "no real lastActivityAt: idle time unknown")
+    idle = (now_ts - at) / 3600.0
+    if not math.isfinite(idle):
+        return False, "idle time unknown"
+    if idle < 0:
+        return False, "lastActivityAt is in the future"
+    if not idle >= archive_hours():
+        return False, "idle %.1f h, under %g h" % (idle, archive_hours())
+    for k in ("openPr", "openLoop"):
+        if s.get(k) is not False:
+            return False, "%s is %s: open work not ruled out" % (k, "true" if s.get(k) else "unknown")
+    return True, "idle %.1f h, system-started, no open PR or loop" % idle
+
+
+def resume_verdict(role, weekly_pct, st=None):
+    """(allow?, why): no resume while a pause is recorded, weekly use is at 100%, or authoritative usage is unknown."""
+    key = role_key(role)
+    if key is None:
+        return False, "unknown role %r: nothing to resume" % role
+    from cos_activation import resolve_role_pauses
+    if st is None:
+        st = _read_json(_state_file(), None) if os.path.exists(_state_file()) else {}
+    pauses = st.get("pauses", {}) if isinstance(st, dict) else None
+    rows = [{"role": folder, "title": title} for title, folder, _ in role_rows()]
+    canonical = next(row["role"] for row in rows if row["title"] == key)
+    if isinstance(pauses, dict):
+        # Resolver-only aliases retain historical configured names without creating roles or collapsing records.
+        rows.extend({"role": canonical, "title": alias} for alias in pauses if role_key(alias) == key)
+    record = resolve_role_pauses(rows, pauses, C.SURFACE).get(canonical)
+    if record is not None:
+        return False, "paused since %s: %s" % (record.get("at", "?"), record.get("reason", "no reason recorded"))
+    try:
+        pct = float(str(weekly_pct).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return False, "weekly usage unknown (not an authoritative number): no resume"
+    if pct != pct or pct < 0:
+        return False, "weekly usage unknown (not an authoritative number): no resume"
+    if pct >= 100:
+        return False, "weekly usage is %g%%: no resume" % pct
+    return True, "%s: not paused, weekly usage %g%%" % (key, pct)
+
+
+def cmd_sessions(rest):
+    """cos sessions archive-check <sessions.json> | resume-check <role> --weekly-pct N | pause <role> <reason> | unpause <role>"""
+    if rest[:1] == ["archive-check"] and len(rest) == 2:
+        sessions = _sessions_in(rest[1])
+        if sessions is None:
+            print("sessions: %s is not a list_sessions JSON list" % rest[1])
+            return 2
+        for s in sessions:
+            ok, why = archive_verdict(s)
+            print("%s %s | %s | %s" % ("ARCHIVE" if ok else "KEEP", _sid(s), s.get("title") or "", why))
+        print("Archive only with the app's archive_session action, then log it under decided.")
+        return 0
+    if rest[:1] == ["resume-check"] and len(rest) >= 2:
+        pct = rest[rest.index("--weekly-pct") + 1] if "--weekly-pct" in rest and rest.index("--weekly-pct") + 1 < len(rest) else None
+        role = rest[1]
+        ok, why = resume_verdict(role, pct)
+        print("%s %s" % ("RESUME-OK" if ok else "NO-RESUME", why))
+        return 0 if ok else 1
+    if rest[:1] == ["pause"] and len(rest) >= 3:
+        key = role_key(rest[1])
+        if not key:
+            print("sessions: unknown role %r" % rest[1])
+            return 2
+        st = read_state()
+        pauses = st["pauses"] if isinstance(st.get("pauses"), dict) else {}
+        pauses[key] = {"at": now(), "reason": " ".join(rest[2:])[:300], "surface": C.SURFACE}
+        st["pauses"] = pauses
+        write_state(st)
+        print("paused %s" % key)
+        return 0
+    if rest[:1] == ["unpause"] and len(rest) == 2:
+        key = role_key(rest[1])
+        st = read_state()
+        pauses = st.get("pauses") if isinstance(st.get("pauses"), dict) else {}
+        if not key or key not in pauses:
+            print("sessions: %r is not paused" % rest[1])
+            return 2
+        del pauses[key]
+        st["pauses"] = pauses
+        write_state(st)
+        print("unpaused %s" % key)
+        return 0
+    print("usage: cos sessions archive-check <sessions.json> | resume-check <role> --weekly-pct N | pause <role> <reason> | unpause <role>")
+    return 2
+
+
+def goal_blocks(path):
+    text = open(path, encoding="utf-8", errors="replace").read()
+    for m in re.finditer(r"^##\s+(?:Goal[^:\n]*:\s*)?(.+?)\s*$\n(.*?)(?=^##\s|\Z)", text, re.M | re.S):
+        yield m.group(1), m.group(2)
+
+
+def goal_verdict(name, body, today=None):
+    """(start?, why). A goal source starts work only on a status dated within 7 days; no date or a future date is a hold."""
+    today = today or datetime.date.today()
+    status = re.search(r"^\s*-\s*Status\s*:\s*(.+)$", body, re.M | re.I)
+    if not status or re.match(r"TODO", name.strip(), re.I):
+        return False, "hold: goal not filled in (no real name or status)"
+    s = status.group(1).strip()
+    if re.match(r"done|met|complete", s, re.I):
+        return False, "met: %s" % s
+    dated = re.search(r"^\s*-\s*(?:Status date|Updated|As of)\s*:\s*(\d{4}-\d\d-\d\d)", body, re.M | re.I) or DATE_RX.search(s)
+    if not dated:
+        return False, "hold: status has no date (file time is not a status date)"
+    try:
+        d = datetime.date.fromisoformat(dated.group(1))
+    except ValueError:
+        return False, "hold: status date %r is not a real date" % dated.group(1)
+    if d > today:
+        return False, "hold: status date %s is in the future" % d
+    if (today - d).days > GOAL_FRESH_DAYS:
+        return False, "hold: status %s is %d days old (over %d): ask its COO for a current status" % (d, (today - d).days, GOAL_FRESH_DAYS)
+    return True, "start-eligible: %s as of %s" % (s, d)
+
+
+def cmd_goals(rest):
+    paths = rest or sorted(glob.glob(os.path.join(C.ROOT, "Context", "*", "GOALS.md")))
+    if not paths:
+        print("goals: no GOALS.md found")
+        return 0
+    for p in paths:
+        if not os.path.isfile(p):
+            print("goals: %s does not exist" % p)
+            return 2
+        for name, body in goal_blocks(p):
+            ok, why = goal_verdict(name, body)
+            print("%s %s | %s | %s" % ("START" if ok else "HOLD", p, name, why))
     return 0
 
 
@@ -1528,6 +3061,10 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 2
     cmd, rest = argv[0], argv[1:]
+    if cmd == 'paths':
+        print(json.dumps(dict(runtime_dir=C.RUNTIME, data_root=C.ROOT, fleet_dir=C.FLEET,
+                              surface=C.SURFACE, state_dir=C.surface_state_dir(C.SURFACE), config_path=C.config_path())))
+        return 0
     if cmd == "init":
         return cmd_init()
     if cmd == "add-project":
@@ -1590,6 +3127,12 @@ def main(argv):
         return cmd_decided(rest)
     if cmd == "actions":
         return cmd_actions(rest)
+    if cmd == "transcripts":
+        return cmd_transcripts(rest)
+    if cmd == "sessions":
+        return cmd_sessions(rest)
+    if cmd == "goals":
+        return cmd_goals(rest)
     if cmd == "overlay":
         return cmd_overlay(rest)
     if cmd in ("tick-check", "tick-peek", "tick-complete"):

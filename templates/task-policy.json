@@ -302,5 +302,9 @@
         ]
       }
     }
+  },
+  "cost_ranking": {
+    "max_observation_age_hours": 24,
+    "note": "measured comparable cost may only reorder already-eligible validated pairs; never converts currency, credits, accounts, classes, contracts or input groups; a zero cost ranks only with an explicit cost_basis measured_zero observation, missing or unlabelled zero stays unknown"
   }
 }

@@ -434,5 +434,438 @@ class ClassScopedApprovals(unittest.TestCase):
             self.assertIsNone(self.select("coding", state)["model"])
 
 
+SRC = {"source": "assignment record", "record_id": "rec-1"}
+
+
+def ac(**kw):
+    c = {"schema": "assignment-contract/1", "source": dict(SRC)}
+    c.update(kw)
+    return c
+
+
+def classify(**kw):
+    return tp.classify_assignment(ac(**kw), POLICY)
+
+
+REPLAY = {"kind": "script", "ref": "tools/nightly_reconcile.py", "model_judgment": False}
+
+
+class AssignmentClassification(unittest.TestCase):
+    CASES = [
+        ("simple_search", dict(intent="lookup", evidence_breadth="known")),
+        ("simple_search", dict(intent="lookup", evidence_breadth="known", metadata={"domain": "financial data"})),
+        ("advanced_research", dict(intent="research", evidence_breadth="multi_source", conflict_synthesis=True)),
+        ("coding", dict(intent="implement", complexity="bounded")),
+        ("complex_coding", dict(intent="implement", complexity="multi_component")),
+        ("pure_design", dict(intent="design", complexity="architecture")),
+        ("verification", dict(intent="verify", independent_verification=True)),
+        ("security_review", dict(intent="security_review", trust_boundary=True)),
+        ("judgment", dict(intent="judge", judgment="bounded", risk="low")),
+        ("risk_high", dict(intent="judge", judgment="high_stakes", risk="material")),
+        ("risk_high", dict(intent="judge", judgment="high_stakes", risk="low", reserved_effects=["money"])),
+        ("triage", dict(intent="triage")),
+        ("coo_routine", dict(intent="routine_operation")),
+        ("coo_planning", dict(intent="plan", workstreams="single")),
+        ("chief", dict(intent="plan", workstreams="cross")),
+        ("chief", dict(intent="prioritize", workstreams="cross")),
+    ]
+
+    def test_mapping_by_actual_work(self):
+        for want, kw in self.CASES:
+            r = classify(**kw)
+            self.assertEqual((r["task_class"], r["executor"], r["gaps"]), (want, "model", []), kw)
+            self.assertIn(want, POLICY["classes"])
+            self.assertEqual(r["schema"], "assignment-classification/1")
+            self.assertEqual(len(r["contract_digest"]), 64)
+            self.assertTrue(r["evidence"][0]["plan_only"])
+
+    def test_financial_data_is_search_but_scripted_replay_and_quality_judgment_differ(self):
+        self.assertEqual(classify(intent="lookup", evidence_breadth="known")["task_class"], "simple_search")
+        replay = classify(intent="replay", replay=REPLAY)
+        self.assertEqual((replay["executor"], replay["task_class"], replay["gaps"]), ("deterministic", None, []))
+        self.assertEqual(classify(intent="verify", independent_verification=True)["task_class"], "verification")
+        # financial DATA alone never reaches risk_high; only judgment plus risk/effect does
+        self.assertEqual(classify(intent="lookup", evidence_breadth="known", metadata={"domain": "money"})["task_class"], "simple_search")
+        r = classify(intent="judge", judgment="high_stakes", risk="low")
+        self.assertIsNone(r["task_class"])
+        self.assertEqual(r["gaps"][0]["field"], "risk")
+
+    def test_role_title_provider_cannot_change_classification(self):
+        labels = {"role": "Chief Operating Officer", "title": "VP", "provider": "claude", "model": "opus", "task_id": "chief-1"}
+        for want, kw in self.CASES:
+            bare = {k: v for k, v in kw.items() if k != "metadata"}
+            base = classify(**bare)
+            self.assertEqual(base["task_class"], want)
+            for label in (labels, {"role": "chief"}, {"title": "COO"}, {"provider": "codex"}):
+                other = classify(**{**bare, "metadata": label})
+                self.assertEqual(other, base, (kw, label))  # class, executor, evidence and digest all identical
+        for field in ("role", "title", "job_title", "provider", "model", "task_id", "task_class"):
+            r = classify(intent="triage", **{field: "x"})
+            self.assertEqual((r["task_class"], r["gaps"][0]["reason"], r["gaps"][0]["field"]), (None, "forbidden_identity_field", field))
+
+    def test_missing_and_contradictory_contracts_are_actionable_gaps(self):
+        r = tp.classify_assignment({"schema": "assignment-contract/1", "source": SRC}, POLICY)
+        self.assertEqual((r["task_class"], r["gaps"][0]["field"]), (None, "intent"))
+        bad = [dict(intent="lookup"), dict(intent="research", evidence_breadth="known", conflict_synthesis=False),
+               dict(intent="research", evidence_breadth="multi_source", conflict_synthesis=False),
+               dict(intent="lookup", evidence_breadth="multi_source"),
+               dict(intent="implement", complexity="architecture"), dict(intent="design", complexity="bounded"),
+               dict(intent="verify", independent_verification=False), dict(intent="security_review", trust_boundary=False),
+               dict(intent="judge", judgment="none", risk="low"), dict(intent="prioritize", workstreams="single"),
+               dict(intent="plan"), dict(intent="triage", judgment="high_stakes"), dict(intent="bogus"),
+               dict(intent="triage", surprise=1), dict(intent="triage", risk="huge"), dict(intent="triage", reserved_effects=["x"])]
+        for kw in bad:
+            r = classify(**kw)
+            self.assertIsNone(r["task_class"], kw)
+            self.assertIsNone(r["executor"], kw)
+            self.assertTrue(r["gaps"] and all(g["action"] for g in r["gaps"]), kw)
+        self.assertIsNone(tp.classify_assignment({"intent": "triage"}, POLICY)["task_class"])  # no schema, no source
+        self.assertIsNone(tp.classify_assignment("chief", POLICY)["task_class"])
+        self.assertIsNone(tp.classify_assignment(ac(intent="triage"), {"classes": {}})["task_class"])  # class absent from policy
+
+    def test_deterministic_replay_needs_real_reference_and_no_judgment(self):
+        for ref in (None, {}, {**REPLAY, "ref": ""}, {**REPLAY, "ref": "run the thing"}, {**REPLAY, "kind": "model"},
+                    {**REPLAY, "model_judgment": True}, {"kind": "script", "ref": "a.py"}, "a.py"):
+            r = classify(intent="replay", replay=ref)
+            self.assertEqual((r["executor"], r["task_class"]), (None, None), ref)
+            self.assertTrue(r["gaps"], ref)
+        self.assertEqual(classify(intent="replay")["gaps"][0]["reason"], "missing_feature")
+        for extra in (dict(judgment="bounded"), dict(independent_verification=True)):
+            r = classify(intent="replay", replay=REPLAY, **extra)
+            self.assertEqual((r["executor"], r["gaps"][0]["reason"]), (None, "replay_requires_no_judgment"))
+        self.assertTrue(classify(intent="replay", replay=REPLAY)["evidence"][0]["plan_only"])
+
+    def test_owner_reserved_effects_are_recorded_never_approved(self):
+        r = classify(intent="implement", complexity="bounded", reserved_effects=["legal", "money", "irreversible", "money"])
+        self.assertEqual(r["task_class"], "coding")
+        eff = [e for e in r["evidence"] if e["rule"] == "owner_reserved_effects"][0]
+        self.assertEqual(eff["effects"], ["irreversible", "legal", "money"])
+        self.assertIn("never approves", eff["note"])
+        self.assertTrue(all("approved" not in e and "grant" not in e for e in r["evidence"][:1]))
+        self.assertEqual(sel("coding", owner_pick=owner("gpt-6.1-sol", "low"))["source"], "owner_pick")
+
+    def test_classification_uses_existing_classes_and_leaves_selection_unchanged(self):
+        used = {want for want, _ in self.CASES}
+        self.assertTrue(used <= set(POLICY["classes"]))
+        before = {t: (sel(t)["model"], sel(t)["effort"], sel(t)["status"]) for t in POLICY["classes"]}
+        for _, kw in self.CASES:
+            classify(**kw)
+        self.assertEqual(before, {t: (sel(t)["model"], sel(t)["effort"], sel(t)["status"]) for t in POLICY["classes"]})
+        self.assertEqual(sel("security_review")["effort"], "max")
+        self.assertEqual(sel("coding")["effort"], "low")
+
+    def test_declared_high_stakes_judgment_cannot_hide_under_another_intent(self):
+        hs = dict(judgment="high_stakes", risk="material")
+        for kw in (dict(intent="routine_operation"), dict(intent="implement", complexity="bounded"),
+                   dict(intent="implement", complexity="multi_component"), dict(intent="plan", workstreams="single"),
+                   dict(intent="plan", workstreams="cross"), dict(intent="prioritize", workstreams="cross"),
+                   dict(intent="triage"), dict(intent="lookup", evidence_breadth="known"),
+                   dict(intent="verify", independent_verification=True), dict(intent="security_review", trust_boundary=True),
+                   dict(intent="research", evidence_breadth="multi_source", conflict_synthesis=True),
+                   dict(intent="design", complexity="architecture"), dict(intent="replay", replay=REPLAY)):
+            for extra in (hs, dict(judgment="high_stakes")):
+                r = classify(**kw, **extra)
+                self.assertEqual((r["task_class"], r["executor"], r["evidence"]), (None, None, []), (kw, extra))
+                self.assertTrue(r["gaps"] and all(g["action"] for g in r["gaps"]), (kw, extra))
+                if kw["intent"] != "replay":
+                    self.assertEqual((r["gaps"][0]["reason"], r["gaps"][0]["field"]), ("contradictory_features", "judgment"), kw)
+                    self.assertIn("split", r["gaps"][0]["action"])
+        # reserved effects never make it permission or hide the conflict
+        r = classify(intent="routine_operation", reserved_effects=["money"], **hs)
+        self.assertEqual((r["task_class"], r["gaps"][0]["reason"]), (None, "contradictory_features"))
+
+    def test_high_stakes_conflict_does_not_upgrade_data_lookups_or_ordinary_judgment(self):
+        # positive controls: nothing here declares high-stakes judgment against a non-judge intent
+        controls = [("simple_search", dict(intent="lookup", evidence_breadth="known", metadata={"domain": "financial data"})),
+                    ("simple_search", dict(intent="lookup", evidence_breadth="known", judgment="none", risk="material")),
+                    ("verification", dict(intent="verify", independent_verification=True, judgment="bounded", risk="low",
+                                          metadata={"domain": "read-only accounting"})),
+                    ("verification", dict(intent="verify", independent_verification=True, judgment="bounded", risk="material")),
+                    ("coding", dict(intent="implement", complexity="bounded", judgment="bounded", risk="low")),
+                    ("coo_routine", dict(intent="routine_operation", judgment="none", risk="none")),
+                    ("judgment", dict(intent="judge", judgment="bounded", risk="material", metadata={"domain": "financial QA"})),
+                    ("risk_high", dict(intent="judge", judgment="high_stakes", risk="material"))]
+        for want, kw in controls:
+            r = classify(**kw)
+            self.assertEqual((r["task_class"], r["executor"], r["gaps"]), (want, "model", []), kw)
+        r = classify(intent="replay", replay=REPLAY, judgment="none", risk="material")
+        self.assertEqual((r["executor"], r["task_class"], r["gaps"]), ("deterministic", None, []))
+        r = classify(intent="replay", replay=REPLAY, judgment="high_stakes", risk="material")
+        self.assertEqual((r["executor"], r["gaps"][0]["reason"]), (None, "replay_requires_no_judgment"))
+
+    def test_reserved_effects_stay_owner_reserved_for_every_class_and_executor(self):
+        for kw in (dict(intent="judge", judgment="high_stakes", risk="material"), dict(intent="implement", complexity="bounded"),
+                   dict(intent="lookup", evidence_breadth="known"), dict(intent="replay", replay=REPLAY),
+                   dict(intent="verify", independent_verification=True)):
+            r = classify(reserved_effects=["legal", "money", "irreversible"], **kw)
+            self.assertTrue(r["task_class"] or r["executor"] == "deterministic", kw)
+            effects = [e for e in r["evidence"] if e["rule"] == "owner_reserved_effects"]
+            self.assertEqual(effects[0]["effects"], ["irreversible", "legal", "money"], kw)
+            self.assertIn("never approves", effects[0]["note"])
+            self.assertTrue(all(e.get("plan_only") is not False and "approved" not in e for e in r["evidence"]))
+
+def ctx(**kw):
+    c = {"account": "acct-a", "contract_digest": "d" * 64, "input_group": "grp-1", "unit": "usd", "currency": "USD"}
+    c.update(kw)
+    return c
+
+
+def ob(model, effort, cost, n=None, **kw):
+    o = {"observation_id": "obs-%s-%s" % (model, effort) if n is None else n, "source": "billing export fixture",
+         "observed_at": NOW, "surface": "codex", "account": "acct-a", "model": model, "effort": effort,
+         "task_class": "coding", "contract_digest": "d" * 64, "input_group": "grp-1", "cost": cost, "unit": "usd",
+         "currency": "USD"}
+    o.update(kw)
+    return o
+
+
+class CostRanking(unittest.TestCase):
+    def rank(self, observations, context=None, task="coding", **kw):
+        return sel(task, comparable_observations=observations, ranking_context=ctx() if context is None else context, **kw)
+
+    def complete(self, a, b):
+        return [ob("gpt-6.1-sol", "low", a), ob("gpt-6.2-sol", "low", b)]
+
+    def test_no_observations_is_exactly_the_old_behaviour(self):
+        r = sel("coding")
+        self.assertEqual((r["model"], r["source"], r["pricing"], r["ranking"]), ("gpt-6.1-sol", "policy", "unknown", None))
+
+    def test_complete_known_costs_choose_cheaper_valid_pair_and_keep_evidence(self):
+        r = self.rank(self.complete(5.0, 2.5))
+        self.assertEqual((r["status"], r["model"], r["effort"], r["source"], r["fallback"]),
+                         ("selected", "gpt-6.2-sol", "low", "cost_ranking", False))
+        self.assertEqual((r["ranking"]["claim"], r["pricing"], r["service_tier"]), ("lowest_measured_cost", "observed_comparable", None))
+        self.assertEqual(r["ranking"]["selected_observation_id"], "obs-gpt-6.2-sol-low")
+        self.assertEqual(sorted(r["ranking"]["evidence_ids"]), ["obs-gpt-6.1-sol-low", "obs-gpt-6.2-sol-low"])
+        r = self.rank(self.complete(1.0, 2.5))
+        self.assertEqual((r["model"], r["source"]), ("gpt-6.1-sol", "policy"))
+        r = self.rank(self.complete(3, 3))  # tie -> policy order
+        self.assertEqual(r["model"], "gpt-6.1-sol")
+        self.assertEqual(r["ranking"]["claim"], "lowest_measured_cost")
+
+    def test_unknown_or_unusable_costs_never_invent_a_ranking(self):
+        bad_costs = [None, 0, -1, float("nan"), float("inf"), "2.5", True]
+        for bad in bad_costs:
+            r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", bad)])
+            self.assertEqual((r["model"], r["source"], r["pricing"]), ("gpt-6.1-sol", "policy", "unknown"), bad)
+            rk = r["ranking"]
+            self.assertEqual((rk["status"], rk["claim"]), ("not_ranked", None), bad)
+            self.assertEqual([c["cost"] for c in rk["candidates"]], [9.0, None])
+            reasons = {x["reason"] for x in rk["limitations"]}
+            self.assertTrue({"incomplete_comparable_ranking", "no_comparable_observation"} <= reasons, bad)
+            self.assertIn("cost_unknown_or_invalid", {x["reason"] for x in rk["ignored_observations"]})
+        r = self.rank([ob("gpt-6.2-sol", "low", 1.0)])  # one pair unpriced: cheaper one cannot win on partial data
+        self.assertEqual(r["model"], "gpt-6.1-sol")
+
+    def test_measured_zero_ranks_but_unknown_or_unlabelled_zero_does_not(self):
+        zero = dict(cost_basis="measured_zero")
+        r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 0.0, **zero)])
+        self.assertEqual((r["model"], r["source"], r["fallback"], r["pricing"]), ("gpt-6.2-sol", "cost_ranking", False, "observed_comparable"))
+        rk = r["ranking"]
+        self.assertEqual((rk["status"], rk["claim"], rk["selected_observation_id"]), ("ranked", "lowest_measured_cost", "obs-gpt-6.2-sol-low"))
+        self.assertEqual([(c["cost"], c["cost_basis"]) for c in rk["candidates"]], [(9.0, "measured"), (0.0, "measured_zero")])
+        self.assertEqual(rk["ignored_observations"], [])
+        r = self.rank([ob("gpt-6.1-sol", "low", 0, **zero), ob("gpt-6.2-sol", "low", 0, **zero)])  # zero tie -> policy order
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", "lowest_measured_cost"))
+        r = self.rank([ob("gpt-6.1-sol", "low", 0, **zero), ob("gpt-6.2-sol", "low", 0.5)])  # first-eligible zero stays cheapest
+        self.assertEqual((r["model"], r["source"]), ("gpt-6.1-sol", "policy"))
+        # unknown / unlabelled / mislabelled zero is still unranked, never a price
+        for bad in (dict(), dict(cost_basis="measured"), dict(cost_basis="unknown"), dict(cost_basis=None), dict(cost_basis="measured_zero", cost=None),
+                    dict(cost_basis="measured_zero", cost=-1), dict(cost_basis="measured_zero", cost=2.0), dict(cost_basis="estimated")):
+            kw = {"cost": 0.0, **bad}
+            cost_value = kw.pop("cost")
+            r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", cost_value, **kw)])
+            self.assertEqual((r["model"], r["ranking"]["claim"], r["pricing"]), ("gpt-6.1-sol", None, "unknown"), bad)
+            self.assertIn("cost_unknown_or_invalid", {x["reason"] for x in r["ranking"]["ignored_observations"]}, bad)
+        # a positive measured cost keeps working with or without an explicit basis, and unknown stays null beside a zero
+        r = self.rank([ob("gpt-6.1-sol", "low", 4.0, cost_basis="measured"), ob("gpt-6.2-sol", "low", 3.0)])
+        self.assertEqual(r["model"], "gpt-6.2-sol")
+        r = self.rank([ob("gpt-6.1-sol", "low", None), ob("gpt-6.2-sol", "low", 0.0, **zero)])  # one zero + one unknown: incomplete
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", None))
+        self.assertEqual([c["cost"] for c in r["ranking"]["candidates"]], [None, 0.0])
+        self.assertIn("incomplete_comparable_ranking", {x["reason"] for x in r["ranking"]["limitations"]})
+
+    def test_measured_zero_obeys_every_comparability_and_protection_gate(self):
+        zero = dict(cost_basis="measured_zero")
+        for field, value in (("currency", "SEK"), ("unit", "credits"), ("account", "acct-b"), ("task_class", "triage"),
+                             ("contract_digest", "e" * 64), ("input_group", "grp-2"), ("surface", "claude"),
+                             ("observed_at", "2026-11-20T12:00:00Z"), ("observed_at", "2040-01-01T00:00:00Z"),
+                             ("source", ""), ("observation_id", None)):
+            r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 0.0, **zero, **{field: value})])
+            self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", None), (field, value))
+        r = self.rank([ob("gpt-6.2-sol", "low", 0.0, **zero)])  # incomplete comparable set
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", None))
+        r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 0.0, n="a", **zero), ob("gpt-6.2-sol", "low", 7.0, n="b")])
+        self.assertIn("conflicting_observations", {x["reason"] for x in r["ranking"]["limitations"]})  # same-time conflict -> unknown
+        self.assertEqual(r["model"], "gpt-6.1-sol")
+        pair = [ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 0.0, **zero)]
+        r = self.rank(pair, owner_pick=owner("gpt-6.1-sol", "low"))
+        self.assertEqual((r["model"], r["source"], r["ranking"]), ("gpt-6.1-sol", "owner_pick", None))
+        r = sel("coding", cat(at="2026-11-27T12:00:00Z"), comparable_observations=pair, ranking_context=ctx())
+        self.assertEqual((r["status"], r["model"]), ("stale", None))
+        raw = codex_raw()
+        raw["data"].append(cx("gpt-7-sol"))
+        catalog = cat(raw)
+        policy = copy.deepcopy(POLICY)
+        policy["classes"]["coding"]["preferences"]["codex"].append({"model": "gpt-7-sol", "effort": "low"})
+        state = reconcile(None, catalog, quality_receipts(catalog, POLICY), policy)
+        r = tp.select_task("coding", "codex", catalog, policy, now=NOW, reconciliation=state, ranking_context=ctx(),
+                           comparable_observations=[*pair, ob("gpt-7-sol", "low", 0.0, **zero)])
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.2-sol", "lowest_measured_cost"))  # unvalidated free pair cannot win
+        self.assertIn("not_eligible_policy_pair", {x["reason"] for x in r["ranking"]["ignored_observations"]})
+
+    def test_stale_future_malformed_or_sourceless_observations_are_ignored(self):
+        for bad in ({"observed_at": "2026-11-20T12:00:00Z"}, {"observed_at": "2040-01-01T00:00:00Z"},
+                    {"observed_at": "2026-11-29T11:00:00"}, {"observed_at": "invalid"}, {"observed_at": None},
+                    {"source": ""}, {"source": None}, {"observation_id": None}):
+            r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 1.0, **bad)])
+            self.assertEqual((r["model"], r["ranking"]["status"]), ("gpt-6.1-sol", "not_ranked"), bad)
+        r = self.rank([ob("gpt-6.1-sol", "low", 9.0), "junk", ob("gpt-6.2-sol", "low", 1.0)])
+        self.assertEqual(r["ranking"]["ignored_observations"][0]["reason"], "malformed_observation")
+        self.assertEqual(r["model"], "gpt-6.2-sol")  # junk is skipped; the rest is still complete
+
+    def test_currency_unit_account_class_contract_input_mismatch_fall_back_with_gaps(self):
+        for field, value in (("currency", "SEK"), ("unit", "credits"), ("account", "acct-b"), ("task_class", "triage"),
+                             ("contract_digest", "e" * 64), ("input_group", "grp-2"), ("surface", "claude")):
+            r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 1.0, **{field: value})])
+            self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", None), field)
+            self.assertIn(field + "_mismatch", {x["reason"] for x in r["ranking"]["ignored_observations"]})
+            self.assertIn("no_comparable_observation", {x["reason"] for x in r["ranking"]["limitations"]})
+        # nothing is converted: a credit unit with no currency only ranks against a matching context
+        r = self.rank([ob("gpt-6.1-sol", "low", 9, unit="credits", currency=None),
+                       ob("gpt-6.2-sol", "low", 1, unit="credits", currency=None)], ctx(unit="credits", currency=None))
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.2-sol", "lowest_measured_cost"))
+
+    def test_incomplete_context_or_no_observations_keep_policy_order(self):
+        for bad_ctx in (None, {}, ctx(account=""), ctx(contract_digest=None), ctx(input_group=" "), ctx(unit=None),
+                        {k: v for k, v in ctx().items() if k != "currency"}):
+            r = self.rank(self.complete(9, 1), context=bad_ctx if bad_ctx is not None else {})
+            self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", None))
+            self.assertIn("ranking_context_incomplete", {x["reason"] for x in r["ranking"]["limitations"]})
+        r = sel("coding", comparable_observations=[], ranking_context=ctx())
+        self.assertIn("no_comparable_observations", {x["reason"] for x in r["ranking"]["limitations"]})
+        self.assertEqual(r["model"], "gpt-6.1-sol")
+        r = sel("coding", ranking_context=ctx())
+        self.assertEqual((r["model"], r["ranking"]["status"]), ("gpt-6.1-sol", "not_ranked"))
+
+    def test_conflicting_same_time_costs_for_one_pair_are_unknown_latest_wins_otherwise(self):
+        r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 1.0, n="a"), ob("gpt-6.2-sol", "low", 8.0, n="b")])
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.1-sol", None))
+        self.assertIn("conflicting_observations", {x["reason"] for x in r["ranking"]["limitations"]})
+        r = self.rank([ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 8.0, n="old", observed_at="2026-11-29T10:00:00Z"),
+                       ob("gpt-6.2-sol", "low", 1.0, n="new")])
+        self.assertEqual((r["model"], r["ranking"]["selected_observation_id"]), ("gpt-6.2-sol", "new"))
+
+    def test_unvalidated_retired_or_unsupported_cheaper_pairs_cannot_win(self):
+        raw = codex_raw()
+        raw["data"].append(cx("gpt-7-sol"))  # new model: candidate only, no class approval
+        catalog = cat(raw)
+        policy = copy.deepcopy(POLICY)
+        policy["classes"]["coding"]["preferences"]["codex"].append({"model": "gpt-7-sol", "effort": "low"})
+        state = reconcile(None, catalog, [r for r in quality_receipts(catalog, POLICY)], policy)
+        obs = [ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "low", 8.0), ob("gpt-7-sol", "low", 0.01)]
+        r = tp.select_task("coding", "codex", catalog, policy, now=NOW, reconciliation=state,
+                           comparable_observations=obs, ranking_context=ctx())
+        self.assertEqual((r["model"], r["ranking"]["claim"]), ("gpt-6.2-sol", "lowest_measured_cost"))
+        self.assertIn("not_eligible_policy_pair", {x["reason"] for x in r["ranking"]["ignored_observations"]})
+        self.assertNotIn("gpt-7-sol", [c["model"] for c in r["ranking"]["candidates"]])
+        # unknown effort / retired model
+        r = self.rank(self.complete(9, 8) + [ob("gpt-6.2-sol", "turbo", 0.01, n="t")])
+        self.assertEqual(r["model"], "gpt-6.2-sol")
+        self.assertIn("not_eligible_policy_pair", {x["reason"] for x in r["ranking"]["ignored_observations"]})
+        raw = codex_raw()
+        raw["data"][1] = cx("gpt-6.1-sol", upgradeInfo={"retirementAt": 1})
+        r = sel("coding", cat(raw), comparable_observations=self.complete(0.01, 9.0), ranking_context=ctx())
+        self.assertEqual((r["model"], r["ranking"]["candidates"][0]["model"]), ("gpt-6.2-sol", "gpt-6.2-sol"))
+        self.assertEqual(len(r["ranking"]["candidates"]), 1)
+
+    def test_price_cannot_bypass_owner_pick_stale_catalog_class_approval_or_effort_caps(self):
+        cheap = self.complete(9.0, 0.01)
+        r = self.rank(cheap, owner_pick=owner("gpt-6.1-sol", "low"))
+        self.assertEqual((r["model"], r["source"], r["ranking"]), ("gpt-6.1-sol", "owner_pick", None))
+        r = sel("coding", cat(at="2026-11-27T12:00:00Z"), comparable_observations=cheap, ranking_context=ctx())
+        self.assertEqual((r["status"], r["model"]), ("stale", None))
+        r = tp.select_task("coding", "codex", cat(), POLICY, now=NOW, comparable_observations=cheap, ranking_context=ctx())
+        self.assertEqual(r["gap"]["reason"], "catalog_not_reconciled")
+        state = reconcile(None, cat(), [], POLICY)  # nothing validated
+        r = tp.select_task("coding", "codex", cat(), POLICY, now=NOW, reconciliation=state,
+                           comparable_observations=cheap, ranking_context=ctx())
+        self.assertEqual((r["status"], r["model"]), ("gap", None))
+        p = copy.deepcopy(POLICY)
+        p["classes"]["coding"]["preferences"]["codex"] = [{"model": "gpt-6.1-sol", "effort": "low"}, {"model": "gpt-6.2-sol", "effort": "max"}]
+        r = tp.select_task("coding", "codex", cat(), p, now=NOW, reconciliation=seeded(cat(), p),
+                           comparable_observations=[ob("gpt-6.1-sol", "low", 9.0), ob("gpt-6.2-sol", "max", 0.01)], ranking_context=ctx())
+        self.assertEqual(r["model"], "gpt-6.1-sol")
+        self.assertEqual(r["ranking"]["status"], "ranked")
+        self.assertEqual(len(r["ranking"]["candidates"]), 1)
+        self.assertEqual(self.rank(cheap, verification_failures=2, task="coding")["effective_class"], "complex_coding")
+
+    def test_usage_observations_are_not_prices(self):
+        usage = [ob("gpt-6.2-sol", "low", None, retries=3, elapsed_seconds=40, tokens=1200, credits_used=7),
+                 ob("gpt-6.1-sol", "low", None, tokens=5)]
+        r = self.rank(usage)
+        self.assertEqual((r["model"], r["ranking"]["claim"], r["pricing"]), ("gpt-6.1-sol", None, "unknown"))
+
+
+def failure(n, kind="implementation_attempt", **kw):
+    o = {"task_id": "task-1", "kind": kind, "outcome": "failed", "failure_class": "quality", "attempt_id": "att-1",
+         "observation_id": "o%s" % n, "source": "test run log", "check": "check %s" % n}
+    o.update(kw)
+    return o
+
+
+class QualityFailureCount(unittest.TestCase):
+    def test_malformed_attempt_identity_cannot_crash_or_buy_escalation(self):
+        for key in ('attempt_id', 'run_id', 'observation_id'):
+            for value in (True, ['not-an-id'], {'not': 'an-id'}, '   '):
+                result = tp.count_quality_failures([failure(1, **{key:value})], 'task-1')
+                self.assertEqual(result['count'], 0, (key, value))
+                self.assertEqual(result['not_counted'][0]['reason'], 'attempt_or_run_identity_invalid')
+
+    def test_one_attempt_with_many_failed_checks_counts_once_and_keeps_evidence(self):
+        obs = [failure(i) for i in range(5)] + [failure(0)]  # five checks + a replay of the first
+        r = tp.count_quality_failures(obs, "task-1")
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(len(r["failures"][0]["checks"]), 5)
+        self.assertEqual(r["failures"][0]["id"], "att-1")
+        self.assertEqual(tp.count_quality_failures(obs + obs, "task-1")["count"], 1)
+
+    def test_two_distinct_attempts_or_runs_count_twice_and_meet_escalation(self):
+        two = tp.count_quality_failures([failure(1), failure(2, attempt_id="att-2")], "task-1")
+        self.assertEqual(two["count"], 2)
+        runs = [failure(1, "independent_verification", attempt_id=None, run_id="run-1"),
+                failure(2, "independent_verification", attempt_id=None, run_id="run-1"),
+                failure(3, "independent_verification", attempt_id=None, run_id="run-2")]
+        self.assertEqual(tp.count_quality_failures(runs, "task-1")["count"], 2)
+        r = sel("coding", verification_failures=two["count"])
+        self.assertEqual((r["effective_class"], r["escalated"]), ("complex_coding", True))
+        one = tp.count_quality_failures([failure(i) for i in range(4)], "task-1")["count"]
+        self.assertFalse(sel("coding", verification_failures=one)["escalated"])
+
+    def test_verification_of_the_same_attempt_is_not_a_second_failure(self):
+        obs = [failure(1), failure(2, "independent_verification", run_id="run-9")]
+        self.assertEqual(tp.count_quality_failures(obs, "task-1")["count"], 1)
+
+    def test_auth_transport_infrastructure_capability_and_unknown_never_count(self):
+        for kw in ({"failure_class": "auth"}, {"failure_class": "transport"}, {"failure_class": "infrastructure"},
+                   {"failure_class": "capability"}, {"outcome": "unknown"}, {"outcome": None}, {"failure_class": None},
+                   {"failure_class": "mystery"}, {"kind": "pre_delivery_test_fixture"}, {"kind": "internal_tdd"}):
+            r = tp.count_quality_failures([failure(1, **kw)], "task-1")
+            self.assertEqual(r["count"], 0, kw)
+            self.assertEqual(len(r["not_counted"]), 1, kw)
+
+    def test_no_source_or_id_means_no_quality_proof_and_other_tasks_are_ignored(self):
+        for kw in ({"source": None}, {"source": " "}, {"attempt_id": None}):
+            self.assertEqual(tp.count_quality_failures([failure(1, **kw)], "task-1")["count"], 0, kw)
+        self.assertEqual(tp.count_quality_failures([failure(1, task_id="task-2")], "task-1")["count"], 0)
+        self.assertEqual(tp.count_quality_failures([failure(1, outcome="passed")], "task-1")["not_counted"], [])
+        self.assertEqual(tp.count_quality_failures(None, "task-1")["count"], 0)
+        self.assertEqual(tp.count_quality_failures(["junk", None], "task-1")["count"], 0)
+
+    def test_numeric_verification_failures_api_unchanged(self):
+        self.assertFalse(sel("coding", verification_failures=1)["escalated"])
+        self.assertTrue(sel("coding", verification_failures=2)["escalated"])
+
+
 if __name__ == "__main__":
     unittest.main()

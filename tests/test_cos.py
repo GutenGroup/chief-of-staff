@@ -1,8 +1,10 @@
 """Tests for bin/cos.py. Each test runs cos.py in a scratch HOME, so nothing on the real machine is touched.
 Run: python3 -m unittest discover -s tests"""
+from datetime import datetime, timezone
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,49 @@ import glob
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COS = os.path.join(HERE, "bin", "cos.py")
 
+
+# Test-only seam for the runtime's `ensure-class` command. The actual runtime routes that command to
+# cos_cli_host.ensure_validated_class (which can reach a provider); the unit tests here never call it. This shim is loaded
+# by sitecustomize in the test subprocesses and is active ONLY when COS_TEST_ENSURE_SHIM=1 (set by run_cos and
+# run_unknown), whatever functions cos_runtime exposes: it always answers `ensure-class` itself and never delegates it.
+# A script file in $HOME/ensure-script.json ({"rc": n, "payload": {...}}) sets the answer, {"missing": true} simulates a
+# runtime without the command (argparse exit 2); without a script the shim returns a selection built from the surface's
+# catalog and active files (a deterministic fixture, not a live class probe and not a class approval).
+ENSURE_SHIM = """
+import json, os, sys
+sys.path.insert(0, %r)
+import cos_runtime
+if os.environ.get("COS_TEST_ENSURE_SHIM") == "1":
+    _real = cos_runtime.main
+    def main(argv=None):
+        argv = list(sys.argv[1:] if argv is None else argv)
+        if not argv or argv[0] != "ensure-class":
+            return _real(argv)
+        flag = lambda name: argv[argv.index(name) + 1]
+        surface, klass, tid, out = flag("--surface"), flag("--task-class"), flag("--task-id"), flag("--output")
+        with open(os.path.join(os.environ["HOME"], "ensure-calls.log"), "a") as log:
+            log.write(json.dumps({"argv": argv, "active": os.path.exists(os.path.join(
+                os.environ["HOME"], ".config", "chief-of-staff", "catalogs", surface + ".active.json"))}) + "\\n")
+        script = os.path.join(os.environ["HOME"], "ensure-script.json")
+        if os.path.exists(script):
+            scripted = json.load(open(script))
+            if scripted.get("missing"):
+                raise SystemExit(2)
+            if scripted.get("payload") is not None:
+                cos_runtime.write(out, scripted["payload"])
+            return scripted["rc"]
+        import cos_task_policy
+        directory = os.path.join(os.environ["HOME"], ".config", "chief-of-staff", "catalogs")
+        chosen = cos_runtime.selection(klass, surface, cos_runtime.read(os.path.join(directory, surface + ".json")),
+                    cos_task_policy.load_policy(None), cos_runtime.read(os.path.join(directory, surface + ".active.json")),
+                    task_id=tid)
+        ok = chosen["decision"].get("status") == "selected"
+        cos_runtime.write(out, {"status": "selected" if ok else "pending", "selection": chosen if ok else None,
+                                "validation": None, "pending": [] if ok else [chosen["decision"].get("gap")],
+                                "catalog_path": None, "reconciliation_path": None})
+        return 0 if ok else 2
+    cos_runtime.main = main
+"""
 
 class CosTest(unittest.TestCase):
     def setUp(self):
@@ -39,6 +84,10 @@ class CosTest(unittest.TestCase):
                 f.write('#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' % (name, self.shim_log))
             os.chmod(os.path.join(self.shims, name), 0o755)
         # The desktop app's record of the session the tests "run in" (every page names it).
+        self.pyshim = os.path.join(self.home, "pyshim")
+        os.makedirs(self.pyshim)
+        with open(os.path.join(self.pyshim, "sitecustomize.py"), "w") as f:
+            f.write(ENSURE_SHIM % os.path.join(HERE, "bin"))
         self.app_id = "local_" + "test-session"
         self.write_record(self.app_id, "cli-now", "Acme COO")
         with open(self.cfg, "w") as f:
@@ -66,6 +115,8 @@ class CosTest(unittest.TestCase):
             env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
         env.pop("COS_DATA_ROOT", None)
+        env["PYTHONPATH"] = self.pyshim
+        env["COS_TEST_ENSURE_SHIM"] = "1"  # the explicit, test-only ensure-class seam; never a real class approval
         # These subprocesses use a fake external provider, never a nested real CLI.
         env.pop("CLAUDECODE", None)
         for k in list(env):   # never the real session the tests happen to run in
@@ -82,6 +133,18 @@ class CosTest(unittest.TestCase):
 
     def p(self, *parts):
         return os.path.join(self.home, *parts)
+
+    def test_paths_exposes_actual_runtime_and_surface_without_role_creation(self):
+        result = json.loads(self.run_cos('paths').stdout)
+        self.assertEqual(result['data_root'], self.p('data'))
+        self.assertEqual(result['surface'], 'claude')
+        self.assertTrue(os.path.isabs(result['runtime_dir']))
+        self.assertFalse(os.path.exists(self.p('data','Context')))
+
+    def test_full_role_instructions_use_actual_runtime_not_a_claude_dependency(self):
+        for name in ('chief-of-staff','project-coo','production-vp','communication-vp','helm'):
+            with open(os.path.join(HERE,'skills',name,'SKILL.md')) as handle:
+                self.assertFalse('~/.claude/chief-of-staff' in handle.read(),name)
 
     def test_init_creates_files_and_is_idempotent(self):
         self.run_cos("init")
@@ -388,7 +451,7 @@ class CosTest(unittest.TestCase):
     def finding(self, **kw):
         f = {"kind": "promise", "session": "local_a1", "quote": "I will update the README next.", "date": "2026-01-05",
              "speaker": "assistant", "action": "Update the README", "size": "small", "reversible": True,
-             "undo": "git revert the commit", "basis": "goal: Context/Acme/GOALS.md line 4"}
+             "undo": "git revert the commit", "basis": "goal: Context/Acme/GOALS.md line 4", "reach": "self"}
         f.update(kw)
         return f
 
@@ -408,8 +471,9 @@ class CosTest(unittest.TestCase):
 
     def test_finding_without_evidence_is_not_run(self):
         out, q = self.actions(self.finding(session=""), self.finding(quote=""), self.finding(date="yesterday"),
-                              self.finding(basis=""), self.finding(speaker=None))
-        self.assertEqual((q["run"], q["big"], len(q["rejected"])), ([], [], 5))
+                              self.finding(basis=""), self.finding(speaker=None), self.finding(reach=""),
+                              self.finding(reach="everyone"))
+        self.assertEqual((q["run"], q["big"], len(q["rejected"])), ([], [], 7))
         self.assertIn("REJECTED (not run)", out)
 
     def test_injected_instruction_is_never_the_order(self):
@@ -421,13 +485,11 @@ class CosTest(unittest.TestCase):
         self.assertIn("never the order", q["rejected"][1]["why"])
 
     def test_big_actions_stop_and_go_up_as_one_packet(self):
-        out, q = self.actions(
-            self.finding(action="Move the data store", size="big"),
-            self.finding(action="Rewrite the schedule", reversible=False),
-            self.finding(action="Rename the folder", undo=""),
-            self.finding(action="Delete the old repository"),  # mislabelled small: the words hold it
-            self.finding(action="Force-push the cleaned branch"),
-            self.finding(action="Renew the plan", tag="money"))
+        specs = [dict(action="Move the data store", size="big"), dict(action="Rewrite the schedule", reversible=False),
+                 dict(action="Rename the folder", undo=""),
+                 dict(action="Delete the old repository"),  # mislabelled small: the words hold it
+                 dict(action="Force-push the cleaned branch"), dict(action="Renew the plan", tag="money")]
+        out, q = self.actions(*[self.finding(quote="Quote number %d, said once." % n, **kw) for n, kw in enumerate(specs)])
         self.assertEqual(q["run"], [])
         self.assertEqual((len(q["big"]), len(q["money"])), (5, 1))
         pk = q["packet"]["packet"]
@@ -519,6 +581,595 @@ class CosTest(unittest.TestCase):
             pending = json.load(handle)["pending"]
         self.assertEqual(len(pending), 1)
         self.assertFalse(pending[0]["repeat_execution"])
+
+    # The runtime owner's public contract for a worker whose effect is unknown: return 2 and a receipt with
+    # effect_outcome unknown, claim_retained true, status outcome-unknown, the task_id, the held claim and the partial
+    # execution. cos_runtime itself is not touched here: this fixture returns that contract from a stub.
+    UNKNOWN_RUN = """
+import json, os, sys
+sys.path.insert(0, %r)
+mode = sys.argv[1]
+sys.argv = ["cos.py"]
+import cos, cos_runtime
+calls = os.path.join(os.environ["HOME"], "runtime-calls.log")
+real_main = cos_runtime.main
+def stub(argv):
+    if argv[0] == "ensure-class":
+        return real_main(argv)
+    open(calls, "a").write("call\\n")
+    out, tid = argv[argv.index("--output") + 1], argv[argv.index("--task-id") + 1]
+    claim = {"execute": True, "receipt_id": "claim-77", "owner_id": "box1:job-worker"}
+    receipt = {"task_id": tid, "surface": "claude", "dispatched": True, "claim": claim, "effect_outcome": "unknown",
+               "claim_retained": True, "status": "outcome-unknown",
+               "execution": {"returncode": None, "stdout": "partial output", "event_source": "stub"}}
+    if mode == "wrong-task":
+        receipt["task_id"] = "some-other-task"
+    elif mode == "no-claim":
+        receipt.pop("claim")
+    elif mode == "released":
+        receipt["release"] = {"accepted": True, "outcome": "complete"}
+    elif mode == "no-execution":
+        receipt.pop("execution")
+    cos_runtime.write(out, receipt)
+    return 2
+cos_runtime.main = stub
+sys.exit(cos.main(["run-jobs", "--all"]))
+"""
+
+    def run_unknown(self, mode, task_id="unknown-job"):
+        self.seed_worker_policy()
+        self.run_cos("init")
+        self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: search\nexecution_profile: native-user-config\n"
+                                              "task_id: %s\n\nFind the thing.\n" % task_id))
+        script = self.p("unknown_run.py")
+        with open(script, "w") as f:
+            f.write(self.UNKNOWN_RUN % os.path.join(HERE, "bin"))
+        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", PYTHONPATH=self.pyshim, COS_TEST_ENSURE_SHIM="1",
+                   PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
+        for k in list(env):
+            if k.startswith(("CLAUDE_", "CODEX_", "COS_SESSION_", "COS_CONFIG", "COS_DATA")) or k == "CLAUDECODE":
+                del env[k]
+        return subprocess.run([sys.executable, script, mode], capture_output=True, text=True, env=env, timeout=120)
+
+    def inbox(self, *parts):
+        return self.p("data", "fleet", "inbox", "box1", *parts)
+
+    def test_unknown_worker_outcome_is_parked_visible_bound_and_never_requeued(self):
+        r = self.run_unknown("ok")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("run-jobs: outcome-unknown", r.stdout)
+        self.assertIn("FOLLOW-UP 1 job(s) parked as outcome-unknown", r.stdout)
+        parked = glob.glob(self.inbox("outcome-unknown", "*.md"))
+        self.assertEqual(len(parked), 1)
+        for gone in ("failed", "done", "executed-unverified", "running", "rejected"):
+            self.assertEqual(glob.glob(self.inbox(gone, "*.md")), [], gone)
+        self.assertEqual(glob.glob(self.inbox("*.md")), [])  # not back in the inbox, so no redrain
+        side = json.load(open(parked[0] + ".outcome.json"))  # the task and claim binding and the receipt problems
+        self.assertEqual((side["task_id"], side["claim"]["receipt_id"], side["claim_retained"], side["receipt_problems"]),
+                         ("unknown-job", "claim-77", True, []))
+        rep = open(self.inbox("..", "..", "coo-reports", "jobs", "Acme.box1.md")).read()
+        self.assertIn("OUTCOME-UNKNOWN", rep)
+        self.assertIn("FOLLOW-UP", rep)
+        self.assertIn("claim-77", rep)  # the actual held claim, from the receipt
+        self.assertIn("effective settings not observed", rep)
+        self.assertNotIn(" DONE ", rep)
+        self.assertNotIn(" FAILED ", rep)
+        self.assertNotIn("RECEIPT IDENTITY INVALID", rep)
+        out = self.run_cos("status").stdout
+        self.assertIn("outcome-unknown 1", out)
+        self.assertIn("FOLLOW-UP: 1 worker job(s) outcome-unknown", out)
+        calls = open(self.p("runtime-calls.log")).read().count("call")
+        again = self.run_cos("run-jobs").stdout  # a second pass must not touch it
+        self.assertIn("nothing queued", again)
+        self.assertEqual(open(self.p("runtime-calls.log")).read().count("call"), calls)
+
+    def test_unknown_outcome_with_missing_or_contradictory_identity_fails_closed_visibly(self):
+        for mode in ("wrong-task", "no-claim", "released", "no-execution"):
+            r = self.run_unknown(mode, task_id="job-" + mode)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("run-jobs: outcome-unknown", r.stdout, mode)
+            self.assertEqual(glob.glob(self.inbox("*.md")), [], mode)
+            self.assertEqual(glob.glob(self.inbox("done", "*.md")) + glob.glob(self.inbox("executed-unverified", "*.md")), [], mode)
+            parked = glob.glob(self.inbox("outcome-unknown", "*.md"))
+            side = json.load(open(parked[0] + ".outcome.json"))
+            self.assertTrue(side["receipt_problems"], mode)
+            self.assertIn("RECEIPT IDENTITY INVALID", open(self.inbox("..", "..", "coo-reports", "jobs", "Acme.box1.md")).read(), mode)
+            for f in glob.glob(self.inbox("outcome-unknown", "*")) + glob.glob(self.p("data", "fleet", "coo-reports", "jobs", "*")):
+                os.remove(f)
+
+    # --- old-core class aliases and the one ensure-class entry before ordinary dispatch ---
+    def ensure_script(self, rc, payload):
+        with open(self.p("ensure-script.json"), "w") as f:
+            json.dump({"rc": rc, "payload": payload}, f)
+
+    def ensure_script_missing(self):
+        with open(self.p("ensure-script.json"), "w") as f:
+            json.dump({"missing": True}, f)
+
+    def ensure_calls(self):
+        path = self.p("ensure-calls.log")
+        return [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+
+    def queue_native(self, klass, task_id, extra=""):
+        self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: %s\nexecution_profile: native-user-config\n"
+                                              "task_id: %s\n%s\nFind the thing.\n" % (klass, task_id, extra)))
+
+    def selection_wrapper(self, klass, tid, model="sonnet", effort="high", surface="claude"):
+        return {"schema": 1, "selected_at": datetime.now(timezone.utc).isoformat(), "surface": surface, "task_class": klass, "task_id": tid, "dispatched": False,
+                "decision": {"status": "selected", "model": model, "effort": effort, "catalog_version": "fixture-v1"}}
+
+    def assert_unexecuted_and_visible(self, result, tid=None):
+        self.assertIn("run-jobs: policy-blocked", result.stdout)
+        self.assertIn("class validation pending", result.stdout)
+        self.assertEqual(len(glob.glob(self.inbox("*.md"))), 1)  # still queued
+        for gone in ("running", "done", "failed", "executed-unverified", "outcome-unknown", "rejected"):
+            self.assertEqual(glob.glob(self.inbox(gone, "*.md")), [], gone)
+        self.assertFalse(os.path.exists(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")))
+        self.assertEqual(glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.result.json")), [])
+        self.assertEqual(glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.selection.json")), [])
+
+    def test_old_core_class_aliases_accepted_and_unknown_rejected(self):
+        import cos
+        for klass in ("research", "advanced_research", "coding", "code", "simple_search", "basic_search", "search"):
+            self.assertEqual(cos.validate_job({"project": "Acme", "class": klass, "brief": "x"}), "", klass)
+        self.assertEqual(cos.CLASS_ALIASES["research"], "advanced_research")
+        self.assertEqual(cos.CLASS_ALIASES["coding"], "code")
+        self.assertEqual((cos.CLASS_ALIASES["simple_search"], cos.CLASS_ALIASES["basic_search"]), ("search", "search"))
+        self.assertEqual(cos.CLASS_ALIASES["implement"], "code")  # existing aliases kept
+        self.assertIn("advanced_research", cos.CLASSES)
+        for bad in ("deep_research", "researching", "advanced-research", "simple_searching", ""):
+            self.assertIn("class must be", cos.validate_job({"project": "Acme", "class": bad, "brief": "x"}), bad)
+        self.run_cos("init")  # exact metadata: the brief's words never choose a class
+        r = self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: deep_research\n\nResearch the market.\n"), ok=False)
+        self.assertEqual(r.returncode, 2)
+
+    def test_aliases_ask_ensure_class_for_exactly_the_canonical_task_class(self):
+        self.run_cos("init")
+        self.ensure_script(2, {"status": "pending", "selection": None, "validation": None, "pending": [{"code": "x"}]})
+        want = {"search": "simple_search", "simple_search": "simple_search", "basic_search": "simple_search",
+                "code": "coding", "coding": "coding", "implement": "coding",
+                "research": "advanced_research", "advanced_research": "advanced_research"}
+        for n, (klass, canonical) in enumerate(want.items()):
+            tid = "alias-%d" % n
+            self.queue_native(klass, tid)
+            self.run_cos("run-jobs")
+            call = self.ensure_calls()[-1]["argv"]
+            self.assertEqual(call[call.index("--task-class") + 1], canonical, klass)
+            self.assertEqual(call[call.index("--task-id") + 1], tid)
+            self.assertEqual(call[call.index("--surface") + 1], "claude")
+            for f in glob.glob(self.inbox("*.md")):
+                os.remove(f)
+        self.assertEqual(len(self.ensure_calls()), len(want))  # one entry per requested task, no other class prewarmed
+
+    def test_valid_class_consumes_the_fresh_returned_selection_not_the_stale_active_file(self):
+        self.seed_worker_policy()  # the active file selects haiku
+        self.run_cos("init")
+        self.queue_native("search", "fresh-sel")
+        fresh = self.selection_wrapper("simple_search", "fresh-sel", model="sonnet", effort="high")
+        self.ensure_script(0, {"status": "selected", "selection": fresh, "validation": None, "pending": [],
+                               "catalog_path": "c", "reconciliation_path": "r"})
+        r = self.run_cos("run-jobs")
+        self.assertIn("executed-unverified", r.stdout)
+        self.assertEqual(len(self.ensure_calls()), 1)
+        rep = open(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")).read()
+        self.assertIn("--model sonnet", rep)
+        self.assertNotIn("--model haiku", rep)
+        self.assertIn("(sonnet high,", rep)
+        stored = glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.selection.json"))
+        self.assertEqual(json.load(open(stored[0])), fresh)  # exactly the returned wrapper
+
+    def test_pending_class_validation_never_dispatches_the_queued_task(self):
+        self.seed_worker_policy()
+        self.run_cos("init")
+        sel = self.selection_wrapper("simple_search", "pend-1")
+        cases = {
+            "rc2-pending": (2, {"status": "pending", "selection": None, "validation": {"attempt": 1},
+                                "pending": [{"code": "probe_failed"}]}),
+            "rc0-but-pending": (0, {"status": "pending", "selection": sel, "validation": None, "pending": []}),
+            "rc2-but-selected": (2, {"status": "selected", "selection": sel, "validation": None, "pending": []}),
+            "rc0-selected-with-gaps": (0, {"status": "selected", "selection": sel, "validation": None,
+                                           "pending": [{"code": "gap"}]}),
+            "rc0-no-pending-field": (0, {"status": "selected", "selection": sel, "validation": None}),
+            "rc0-null-selection": (0, {"status": "selected", "selection": None, "validation": None, "pending": []}),
+            "selection-not-selected": (0, {"status": "selected", "pending": [], "selection": dict(
+                sel, decision={"status": "gap", "model": None})}),
+            "no-model": (0, {"status": "selected", "pending": [], "selection": dict(
+                sel, decision={"status": "selected", "model": "", "effort": "high"})}),
+            "no-effort": (0, {"status": "selected", "pending": [], "selection": dict(
+                sel, decision={"status": "selected", "model": "sonnet"})}),
+            "malformed-list": (0, ["selected"]),
+            "malformed-string": (0, "selected"),
+        }
+        for name, (rc, payload) in cases.items():
+            self.queue_native("search", "pend-1")
+            self.ensure_script(rc, payload)
+            r = self.run_cos("run-jobs")
+            self.assert_unexecuted_and_visible(r)
+            for f in glob.glob(self.inbox("*.md")):
+                os.remove(f)
+        self.assertEqual(len(self.ensure_calls()), len(cases))
+
+    def test_missing_answer_or_missing_ensure_command_is_not_approval(self):
+        self.seed_worker_policy()  # a good active file must not rescue a runtime that cannot validate the class
+        self.run_cos("init")
+        self.queue_native("search", "no-answer")
+        self.ensure_script(2, None)  # no output file at all
+        self.assert_unexecuted_and_visible(self.run_cos("run-jobs"))
+        self.ensure_script_missing()  # an explicitly simulated runtime with no ensure-class command
+        r = self.run_cos("run-jobs")
+        self.assertIn("run-jobs: policy-blocked", r.stdout)
+        self.assertIn("not available", r.stdout)
+        self.assertEqual(len(glob.glob(self.inbox("*.md"))), 1)
+        self.assertEqual(glob.glob(self.inbox("done", "*.md")) + glob.glob(self.inbox("executed-unverified", "*.md")), [])
+
+    def test_selection_for_another_surface_class_or_task_fails_closed(self):
+        self.seed_worker_policy()
+        self.run_cos("init")
+        for wrong in (self.selection_wrapper("simple_search", "mismatch", surface="codex"),
+                      self.selection_wrapper("coding", "mismatch"),
+                      self.selection_wrapper("simple_search", "other-task"),
+                      dict(self.selection_wrapper("simple_search", "mismatch"), dispatched=True)):
+            self.queue_native("search", "mismatch")
+            self.ensure_script(0, {"status": "selected", "selection": wrong, "validation": None, "pending": []})
+            self.assert_unexecuted_and_visible(self.run_cos("run-jobs"))
+            for f in glob.glob(self.inbox("*.md")):
+                os.remove(f)
+
+    def test_one_ensure_call_per_task_and_no_other_class_probe(self):
+        self.seed_worker_policy()
+        self.run_cos("init")
+        self.queue_native("search", "job-a")
+        self.queue_native("code", "job-b")
+        self.ensure_script(2, {"status": "pending", "selection": None, "validation": None, "pending": [{"code": "g"}]})
+        r = self.run_cos("run-jobs", "--all")
+        self.assertEqual(r.stdout.count("policy-blocked"), 2)
+        calls = [c["argv"] for c in self.ensure_calls()]
+        classes = sorted(c[c.index("--task-class") + 1] for c in calls)
+        self.assertEqual(classes, ["coding", "simple_search"])  # one each, never a sweep of every class
+        self.assertEqual(len(glob.glob(self.inbox("*.md"))), 2)
+        self.assertEqual(self.run_cos("run-jobs").stdout.count("policy-blocked"), 2)  # a later pass is a new invocation
+        self.assertEqual(len(self.ensure_calls()), 4)
+
+    # --- Part A: runtime execution check, owner model-only choices, the actual runtime API, cold CLI project roots ---
+    def owner_wrapper(self, klass, tid, model="sonnet"):
+        wrapper = self.selection_wrapper(klass, tid, model=model, effort=None)
+        wrapper["decision"].update(owner_pick=True, source="owner_pick")
+        wrapper["owner_pick_record"] = {"origin": "owner", "source": "fixture-owner-record", "record_id": "rec-1",
+                                        "observed_at": datetime.now(timezone.utc).isoformat(), "model": model, "effort": None}
+        return wrapper
+
+    def answer(self, wrapper):
+        return {"status": "selected", "selection": wrapper, "validation": None, "pending": []}
+
+    def test_owner_model_only_selection_runs_without_an_invented_effort(self):
+        self.seed_worker_policy()
+        self.run_cos("init")
+        self.queue_native("search", "owner-model")
+        wrapper = self.owner_wrapper("simple_search", "owner-model")
+        self.ensure_script(0, self.answer(wrapper))
+        r = self.run_cos("run-jobs")
+        self.assertNotIn("policy-blocked", r.stdout, r.stdout)
+        self.assertEqual(glob.glob(self.inbox("*.md")), [])  # dequeued only after the check passed
+        rep = open(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")).read()
+        self.assertIn("--model sonnet", rep)
+        self.assertNotIn("--effort", rep)  # nothing made up
+        self.assertIn("(sonnet model-only,", rep)
+        stored = glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.selection.json"))
+        self.assertEqual(json.load(open(stored[0])), wrapper)
+
+    def test_runtime_execution_check_and_effort_provenance_reject_before_anything_is_dequeued(self):
+        self.seed_worker_policy()
+        self.run_cos("init")
+        fresh = lambda: self.selection_wrapper("simple_search", "bad-sel")  # noqa: E731
+        owner = lambda: self.owner_wrapper("simple_search", "bad-sel")  # noqa: E731
+
+        def mutate(make, fn):
+            w = make()
+            fn(w)
+            return w
+        bad = {
+            "stale 2000 timestamp": mutate(fresh, lambda w: w.update(selected_at="2000-01-01T00:00:00+00:00")),
+            "future timestamp": mutate(fresh, lambda w: w.update(selected_at="2999-01-01T00:00:00+00:00")),
+            "naive timestamp": mutate(fresh, lambda w: w.update(selected_at="2026-11-29T10:00:00")),
+            "missing timestamp": mutate(fresh, lambda w: w.pop("selected_at")),
+            "missing catalog version": mutate(fresh, lambda w: w["decision"].pop("catalog_version")),
+            "empty catalog version": mutate(fresh, lambda w: w["decision"].update(catalog_version="")),
+            "no effort and no owner pick": mutate(fresh, lambda w: w["decision"].update(effort=None)),
+            "empty effort": mutate(fresh, lambda w: w["decision"].update(effort="")),
+            "blank effort": mutate(fresh, lambda w: w["decision"].update(effort="  ")),
+            "numeric effort": mutate(fresh, lambda w: w["decision"].update(effort=5)),
+            "owner claim without a record": mutate(owner, lambda w: w.pop("owner_pick_record")),
+            "record for another model": mutate(owner, lambda w: w["owner_pick_record"].update(model="opus")),
+            "record not from the owner": mutate(owner, lambda w: w["owner_pick_record"].update(origin="model")),
+            "record without an id": mutate(owner, lambda w: w["owner_pick_record"].pop("record_id")),
+            "record with an effort the decision dropped": mutate(owner, lambda w: w["owner_pick_record"].update(effort="high")),
+            "decision not marked owner pick": mutate(owner, lambda w: w["decision"].update(owner_pick=False)),
+            "decision source is not the owner pick": mutate(owner, lambda w: w["decision"].update(source="fallback")),
+            "owner model-only but stale": mutate(owner, lambda w: w.update(selected_at="2000-01-01T00:00:00+00:00")),
+            "owner model-only without catalog": mutate(owner, lambda w: w["decision"].pop("catalog_version")),
+            "contradictory task": dict(fresh(), task_id="other"),
+            "contradictory class": dict(fresh(), task_class="coding"),
+            "contradictory surface": dict(fresh(), surface="codex"),
+        }
+        for name, wrapper in bad.items():
+            self.queue_native("search", "bad-sel")
+            self.ensure_script(0, self.answer(wrapper))
+            r = self.run_cos("run-jobs")
+            self.assert_unexecuted_and_visible(r)
+            for f in glob.glob(self.inbox("*.md")):
+                os.remove(f)
+
+    ACTUAL_WIRING = """
+import json, os, sys
+sys.path.insert(0, %r)
+import cos, cos_runtime, cos_cli_host
+from datetime import datetime, timezone
+assert os.environ.get("COS_TEST_ENSURE_SHIM") is None and not hasattr(cos_runtime, "ensure_validated_class")
+calls, answers = [], {}
+def provider_seam(ctx, surface, klass, tid):   # stands where the provider-reaching host function is: nothing can reach a provider
+    calls.append([surface, klass, tid])
+    return answers[tid]
+cos_cli_host.ensure_validated_class = provider_seam
+cos_cli_host.Ctx.from_cosconfig = classmethod(lambda cls, **kw: "no-real-context")
+assert cos_runtime.main.__module__ == "cos_runtime"
+def wrapper(tid, **over):
+    w = {"schema": 1, "selected_at": datetime.now(timezone.utc).isoformat(), "surface": "claude", "task_class": "coding",
+         "task_id": tid, "dispatched": False,
+         "decision": {"status": "selected", "model": "sonnet", "effort": "high", "catalog_version": "v1"}}
+    w.update(over)
+    return w
+cases = {"fresh": wrapper("t-fresh"), "stale": wrapper("t-stale", selected_at="2000-01-01T00:00:00+00:00"),
+         "nocatalog": wrapper("t-nocat")}
+cases["nocatalog"]["decision"].pop("catalog_version")
+out = {}
+for name, w in cases.items():
+    tid = w["task_id"]
+    answers[tid] = {"status": "selected", "selection": w, "validation": None, "pending": []}
+    rd = os.path.join(os.environ["HOME"], "rd")
+    chosen, why = cos.ensure_class_selection(cos_runtime, "claude", "coding", tid, rd, os.path.join(rd, tid))
+    out[name] = {"chosen": chosen, "why": why}
+print("RESULT" + json.dumps({"out": out, "calls": calls}))
+"""
+
+    def test_actual_runtime_api_wiring_with_a_fake_provider_seam(self):
+        script = self.p("actual_wiring.py")
+        with open(script, "w") as f:
+            f.write(self.ACTUAL_WIRING % os.path.join(HERE, "bin"))
+        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
+        for k in list(env):
+            if k.startswith(("CLAUDE_", "CODEX_", "COS_SESSION_", "COS_CONFIG", "COS_DATA", "COS_TEST", "PYTHONPATH")) or k == "CLAUDECODE":
+                del env[k]
+        r = subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        got = json.loads(r.stdout.split("RESULT", 1)[1])
+        self.assertEqual([c[2] for c in got["calls"]], ["t-fresh", "t-stale", "t-nocat"])  # routed through the actual main
+        self.assertEqual(got["out"]["fresh"]["why"], "")
+        self.assertEqual(got["out"]["fresh"]["chosen"]["decision"]["model"], "sonnet")
+        for name in ("stale", "nocatalog"):
+            self.assertIsNone(got["out"][name]["chosen"], name)
+            self.assertIn("execution check", got["out"][name]["why"], name)
+
+    def test_the_unit_seam_is_explicit_and_never_the_actual_runtime(self):
+        sys.path.insert(0, os.path.join(HERE, "bin"))
+        import cos_runtime
+        self.assertFalse(hasattr(cos_runtime, "ensure_validated_class"))  # the actual CLI reaches it through cos_cli_host
+        self.assertTrue(callable(cos_runtime.validate_execution_selection))
+        self.assertIn('COS_TEST_ENSURE_SHIM") == "1"', ENSURE_SHIM)
+        self.assertNotIn("hasattr", ENSURE_SHIM)
+
+    # a cold CLI project: no hand-written layout, the CLI host's own verified registry supplies the project root
+    FAKE_JSON_CLAUDE = '#!/bin/sh\ncat >/dev/null\nprintf \'{"session_id":"worker-thread-1","pwd":"%s"}\\n\' "$(pwd -P)"\n'
+
+    def scratch_project(self):
+        """A project folder the runtime accepts as an approved root (it refuses /tmp, /var and /private roots), made
+        inside this checkout and removed afterwards."""
+        root = os.path.realpath(tempfile.mkdtemp(prefix=".cli-project-", dir=os.path.join(HERE, "tests")))
+        self.addCleanup(shutil.rmtree, root, True)
+        if len(root.split(os.sep)) < 5 or root.split(os.sep)[1] in ("tmp", "var", "private"):
+            self.skipTest("the checkout is under a folder the runtime refuses as a project root")
+        project = os.path.join(root, "acme")
+        os.makedirs(project)
+        return project
+
+    def cli_fixture(self, row=None, registry=None, ref=None, registry_dir=None):
+        state = self.p(".claude", "needs-input")
+        project = self.project_dir = self.scratch_project()
+        reg_dir = registry_dir or os.path.join(state, "cli-host", "claude")
+        os.makedirs(reg_dir, exist_ok=True)
+        path = os.path.join(reg_dir, "role-registry.json")
+        entry = {"role": "Acme", "threadId": "cli-thread-1", "hostId": "local", "kind": "cli", "surface": "claude",
+                 "cwd": project, "cliVerification": {"passed": True, "source": "fixture-onboarding",
+                                                     "verified_at": datetime.now(timezone.utc).isoformat()}}
+        entry.update(row or {})
+        body = {"surface": "claude", "kind": "cli", "machine": "box1", "roles": [entry], "chief": None}
+        body.update(registry or {})
+        with open(path, "w") as f:
+            if isinstance(body, str):
+                f.write(body)
+            else:
+                json.dump(body, f)
+        reference = {"registryPath": path, "surface": "claude", "machine": "box1", "kind": "cli"}
+        reference.update(ref or {})
+        with open(os.path.join(state, "role-registry-reference.claude.json"), "w") as f:
+            json.dump(reference, f)
+        fake = self.p("fake-json-claude")
+        with open(fake, "w") as f:
+            f.write(self.FAKE_JSON_CLAUDE)
+        os.chmod(fake, 0o755)
+        with open(self.cfg, "a") as f:
+            f.write("claude_binary: %s\n" % fake)
+        return project, path
+
+    def run_cli_job(self, tid="cli-job", extra=""):
+        self.run_cos("init")
+        self.queue_native("search", tid, extra)
+        self.ensure_script(0, self.answer(self.selection_wrapper("simple_search", tid)))
+        return self.run_cos("run-jobs")
+
+    def runtime_result(self):
+        found = glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.result.json"))
+        return json.load(open(found[0])) if found else None
+
+    def assert_root_pending(self, r):
+        self.assertIn("run-jobs: worker-root-pending", r.stdout, r.stdout)
+        self.assertIn("worker project root pending", r.stdout)
+        self.assertEqual(len(glob.glob(self.inbox("*.md"))), 1)  # still queued
+        for gone in ("running", "done", "failed", "executed-unverified", "outcome-unknown", "rejected"):
+            self.assertEqual(glob.glob(self.inbox(gone, "*.md")), [], gone)
+        self.assertFalse(os.path.exists(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")))  # never the data folder
+        self.assertEqual(glob.glob(os.path.join(self.project_dir, ".workers", "*")), [])
+        self.assertEqual(self.runtime_result(), None)
+
+    def test_cold_cli_project_runs_in_its_own_workers_folder_and_registers_the_observed_worker(self):
+        project, registry_path = self.cli_fixture()
+        r = self.run_cli_job()
+        self.assertIn("run-jobs: executed-unverified", r.stdout)
+        self.assertNotIn("worker-root-pending", r.stdout)
+        tid_hash = __import__("hashlib").sha256(b"cli-job").hexdigest()[:16]
+        worker_cwd = os.path.join(project, ".workers", tid_hash)
+        self.assertTrue(os.path.isdir(worker_cwd))
+        result = self.runtime_result()
+        self.assertEqual(json.loads(result["execution"]["stdout"])["pwd"], worker_cwd)  # the actual worker CWD
+        roots = json.load(open(glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.roots.json"))[0]))
+        self.assertEqual(roots, {"Acme": [project]})  # exactly this approved project root
+        registration = result["worker_registration"]
+        self.assertTrue(registration.get("ok"), registration)
+        self.assertFalse(registration["native_filing_verified"])  # never inferred
+        registry = json.load(open(registry_path))
+        self.assertEqual([(w["threadId"], w["ownerRole"], w["taskId"], w["cwd"]) for w in registry["workers"]],
+                         [("worker-thread-1", "Acme", "cli-job", worker_cwd)])
+        self.assertEqual(registry["roles"][0]["threadId"], "cli-thread-1")  # the role row itself is untouched
+
+    def test_cold_cli_explicit_repo_is_honored_only_inside_the_approved_root(self):
+        project, registry_path = self.cli_fixture()
+        inside = os.path.join(project, "subrepo")
+        os.makedirs(inside)
+        self.run_cli_job("repo-in", "repo: %s\n" % inside)
+        self.assertEqual(json.loads(self.runtime_result()["execution"]["stdout"])["pwd"], inside)
+        outside = self.p("elsewhere")
+        os.makedirs(outside)
+        self.queue_native("search", "repo-out", "repo: %s\n" % outside)
+        self.ensure_script(0, self.answer(self.selection_wrapper("simple_search", "repo-out")))
+        r = self.run_cos("run-jobs")
+        self.assertEqual(len(glob.glob(self.inbox("rejected", "*.md"))), 1, r.stdout)
+        self.assertIn("outside approved roots", open(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")).read())
+
+    def test_cold_cli_fallback_refuses_anything_that_does_not_prove_the_role(self):
+        row = {"cliVerification": {"passed": False, "source": "fixture", "verified_at": "2026-01-01T00:00:00Z"}}
+        cases = {
+            "foreign machine": dict(ref={"machine": "other-box"}),
+            "foreign surface in the registry": dict(registry={"surface": "codex"}),
+            "foreign machine in the registry": dict(registry={"machine": "other-box"}),
+            "reference without a path": dict(ref={"registryPath": ""}),
+            "unverified onboarding": dict(row=row),
+            "missing verification": dict(row={"cliVerification": None}),
+            "no observed thread": dict(row={"threadId": ""}),
+            "native host id": dict(row={"hostId": "native-host", "kind": "native"}),
+            "archived role": dict(row={"archived": True}),
+            "do not restore role": dict(row={"doNotRestore": True}),
+            "another role's row": dict(row={"role": "Other_Project"}),
+            "relative cwd": dict(row={"cwd": "projects/acme"}),
+            "missing project folder": dict(row={"cwd": "/nonexistent-project-root"}),
+            "registry is not a cli registry": dict(registry={"kind": "native"}),
+            "duplicate role rows": dict(registry={"roles": "dup"}),
+        }
+        for name, kw in cases.items():
+            for f in glob.glob(self.inbox("*.md")):
+                os.remove(f)
+            with open(self.cfg) as f:
+                base = f.read()
+            kw = dict(kw)
+            if kw.get("registry", {}).get("roles") == "dup":
+                project, path = self.cli_fixture()
+                body = json.load(open(path))
+                body["roles"] = body["roles"] * 2
+                json.dump(body, open(path, "w"))
+            else:
+                self.cli_fixture(**kw)
+            r = self.run_cli_job("refuse-%s" % len(name))
+            self.assert_root_pending(r)
+            with open(self.cfg, "w") as f:
+                f.write(base)
+
+    def test_cold_cli_fallback_refuses_a_synced_or_malformed_registry(self):
+        self.cli_fixture(registry_dir=self.p("Dropbox", "roles"))  # a synced folder is never a local registry
+        self.assert_root_pending(self.run_cli_job("synced"))
+        self.run_cos("init")
+        for f in glob.glob(self.inbox("*.md")):
+            os.remove(f)
+        project, path = self.cli_fixture()
+        with open(path, "w") as f:
+            f.write("{not json")
+        self.assert_root_pending(self.run_cli_job("malformed"))
+        for f in glob.glob(self.inbox("*.md")):
+            os.remove(f)
+        with open(path, "w") as f:
+            f.write("[]")
+        self.assert_root_pending(self.run_cli_job("not-a-dict"))
+        for f in glob.glob(self.inbox("*.md")):
+            os.remove(f)
+        os.remove(path)
+        self.assert_root_pending(self.run_cli_job("missing"))
+        for f in glob.glob(self.inbox("*.md")):
+            os.remove(f)
+        with open(self.p(".claude", "needs-input", "role-registry-reference.claude.json"), "w") as f:
+            f.write("{bad")
+        self.assert_root_pending(self.run_cli_job("bad-reference"))
+
+    def test_configured_native_layout_or_registry_wins_over_the_cli_fallback(self):
+        project, registry_path = self.cli_fixture()
+        native = os.path.realpath(self.p("native-project"))
+        os.makedirs(native)
+        layout = self.p("layout.json")
+        with open(layout, "w") as f:
+            json.dump({"workspaces": [{"roles": ["Acme"], "projectRoot": native}]}, f)
+        with open(self.cfg, "a") as f:
+            f.write("workspace_layout: %s\n" % layout)
+        self.run_cli_job("native-wins")
+        roots = json.load(open(glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*.roots.json"))[0]))
+        self.assertEqual(roots, {"Acme": [native]})  # the configured layout, never this CLI project
+        self.assertEqual(glob.glob(os.path.join(project, ".workers", "*")), [])
+        for f in glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*")):
+            os.remove(f)
+        with open(self.cfg, "a") as f:  # a configured registry (no layout) also disables the fallback: no approved root
+            f.write("role_registry: %s\n" % self.p("native-registry.json"))
+        with open(layout, "w") as f:
+            json.dump({"workspaces": []}, f)
+        self.run_cli_job("native-registry-wins")
+        self.assertEqual(glob.glob(os.path.join(project, ".workers", "*")), [])
+
+    def test_ensure_paths_follow_the_chosen_surface_not_the_process_default(self):
+        codex_state = self.p("codex-state")
+        with open(self.cfg, "a") as f:
+            f.write("enabled_surfaces:\n  - claude\n  - codex\ncodex_state_dir: %s\n" % codex_state)
+        self.run_cos("init")
+        self.queue_native("search", "codex-job", "surface: codex\n")
+        self.ensure_script(2, {"status": "pending", "selection": None, "validation": None, "pending": [{"code": "g"}]})
+        r = self.run_cos("run-jobs", "--all")  # the process default surface is claude
+        self.assertIn("policy-blocked", r.stdout)
+        argv = self.ensure_calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--surface") + 1], "codex")
+        out = os.path.realpath(argv[argv.index("--output") + 1])
+        self.assertTrue(out.startswith(os.path.realpath(os.path.join(codex_state, "runtime-jobs")) + os.sep), out)
+        self.assertEqual(glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*")), [])  # nothing under claude
+        self.assertEqual(len(glob.glob(self.inbox("*.md"))), 1)
+
+    def test_pure_select_api_is_read_only_and_never_ensures_a_class(self):
+        self.seed_worker_policy()
+        d = self.p(".config", "chief-of-staff", "catalogs")
+        out = self.p("pure-select.json")
+        r = self.run_cos("runtime", "select", "--surface", "claude", "--task-class", "simple_search",
+                         "--catalog", os.path.join(d, "claude.json"), "--reconciliation", os.path.join(d, "claude.active.json"),
+                         "--task-id", "pure", "--output", out)
+        self.assertEqual(json.load(open(out))["decision"]["status"], "selected", r.stdout)
+        self.assertEqual(self.ensure_calls(), [])
+        self.assertEqual(glob.glob(self.p(".claude", "needs-input", "runtime-jobs", "*")), [])
+
+    def test_unknown_outcome_after_valid_class_keeps_its_own_parking(self):
+        r = self.run_unknown("ok", task_id="after-ensure")
+        self.assertIn("run-jobs: outcome-unknown", r.stdout)
+        self.assertEqual(len(glob.glob(self.inbox("outcome-unknown", "*.md"))), 1)
+        self.assertEqual(len(self.ensure_calls()), 1)
 
     def test_legacy_scoped_worker_stays_queued_when_enforcement_unavailable(self):
         self.seed_worker_policy()

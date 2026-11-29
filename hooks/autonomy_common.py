@@ -4,9 +4,13 @@ Every hook: reads the hook JSON on stdin, fails open (any exception: exit 0 with
 ~/.claude/cos-autonomy-off exists, applies only to the sessions in scope, and logs one line to
 ~/.claude/needs-input/ask-ledger.jsonl.
 
-Scope: `autonomy_scope` in ~/.claude/cos-config.yaml (or $COS_CONFIG).
-  roles (default)  only the sessions listed in ~/.claude/needs-input/roles.json
+Scope: `autonomy_scope` in the Chief of Staff config ($COS_CONFIG, else ~/.config/chief-of-staff/config.yaml, else
+~/.claude/cos-config.yaml; read through the packaged ../bin/cosconfig.py).
+  roles (default)  only the sessions listed in roles.json of the Claude state folder
   all              every session
+The Claude state folder is cosconfig.surface_state_dir("claude") whichever surface is preferred or inherited (these
+are the native Claude hooks): claude_state_dir, then state_dir, then ~/.claude/needs-input for a legacy config. With no
+readable config or no cosconfig at all, ~/.claude/needs-input, as before.
 roles.json schema (written by the Chief of Staff; session ids may carry the "local_" prefix or not):
   {"sessions": {"<session id>": "<role>"}}      e.g. {"sessions": {"local_ab12": "Chief of Staff"}}
 A plain list of ids is accepted too: ["local_ab12", "cd34"].
@@ -39,8 +43,51 @@ def home():
     return os.path.expanduser("~")
 
 
+_COSCONFIG = []
+
+
+def cosconfig():
+    """The packaged ../bin/cosconfig.py, loaded by path (nothing is added to sys.path), or None: the hooks fail open to the
+    legacy folder. An inherited COS_SURFACE is hidden while it loads: these hooks use the claude surface whatever it says."""
+    if not _COSCONFIG:
+        module = None
+        saved = os.environ.pop("COS_SURFACE", None)
+        try:
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "cosconfig.py")
+            spec = importlib.util.spec_from_file_location("cosconfig", os.path.abspath(path))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:
+            module = None
+        finally:
+            if saved is not None:
+                os.environ["COS_SURFACE"] = saved
+        _COSCONFIG.append(module)
+    return _COSCONFIG[0]
+
+
+def _configured():
+    """The cosconfig module when a real config file exists, else None (then the legacy folder and reading apply)."""
+    mod = cosconfig()
+    try:
+        return mod if mod is not None and os.path.isfile(mod.config_path()) else None
+    except Exception:
+        return None
+
+
+def state_dir():
+    mod = _configured()
+    if mod is not None:
+        try:
+            return mod.surface_state_dir("claude")
+        except Exception:
+            pass
+    return os.path.join(home(), ".claude", "needs-input")
+
+
 def ni(*parts):
-    return os.path.join(home(), ".claude", "needs-input", *parts)
+    return os.path.join(state_dir(), *parts)
 
 
 def now_iso():
@@ -69,6 +116,9 @@ def kill_switch():
 
 
 def config_scope():
+    mod = _configured()
+    if mod is not None:
+        return str(mod.CONFIG.get("autonomy_scope") or "roles").lower()
     path = os.path.expanduser(os.environ.get("COS_CONFIG") or "~/.claude/cos-config.yaml")
     try:
         for line in open(path, encoding="utf-8"):

@@ -7,6 +7,41 @@ from datetime import datetime, timezone
 import uuid
 
 
+def resolve_role_pauses(roles, pauses, surface=None):
+    """Resolve local owner records; explicit surface scope survives shared state_dir."""
+    import html,re,unicodedata
+    def norm(value):
+        value=unicodedata.normalize('NFKC',html.unescape(str(value or '')))
+        value=re.sub(r'^\s*cos\s*[·:|]\s*','',value,flags=re.I)
+        return ' '.join(re.findall(r'[a-z0-9]+',value.casefold().replace('&',' and ')))
+    rows=[row if isinstance(row,dict) else {'title':row[0],'role':row[1]} for row in roles]
+    if not any(r['role']=='Chief_of_Staff' for r in rows):
+        rows.append({'role':'Chief_of_Staff','title':'Chief of Staff'})  # schedule authority, never a create intent
+    if not isinstance(pauses,dict):
+        return {r['role']:{'reason':'Local pause state unreadable','state_unreadable':True} for r in rows}
+    resolved={}
+    for alias,entry in pauses.items():
+        record=dict(entry) if isinstance(entry,dict) else {'reason':str(entry)}
+        if record.get('surface') not in (None,surface):continue
+        for row in rows:
+            names={norm(row['role']),norm(row.get('title',row['role']))}
+            if row['role']=='Chief_of_Staff':names.update(('cos','chief','chief of staff'))
+            if norm(alias) in names:resolved[row['role']]=dict(record,alias=alias)
+    return resolved
+
+
+def load_role_pauses(state_dir,roles,surface):
+    import json
+    from pathlib import Path
+    path=Path(state_dir)/'cos-state.json'
+    if not path.exists():return {}
+    try:
+        state=json.loads(path.read_text())
+        pauses=state.get('pauses',{}) if isinstance(state,dict) else None
+    except (OSError,ValueError):pauses=None
+    return resolve_role_pauses(roles,pauses,surface)
+
+
 def _fresh(stamp, now, seconds=300):
     try:
         value=datetime.fromisoformat(stamp.replace('Z','+00:00'))
@@ -15,7 +50,7 @@ def _fresh(stamp, now, seconds=300):
         return False
 
 
-def plan(roles, snapshot, registry, selections, now=None):
+def plan(roles, snapshot, registry, selections, now=None,pauses=None):
     now=now or datetime.now(timezone.utc)
     result={'planId':str(uuid.uuid4()),'generatedAt':now.isoformat(),'activated':False,
             'actions':[],'gaps':[],'registryIsAuthority':True}
@@ -26,6 +61,11 @@ def plan(roles, snapshot, registry, selections, now=None):
         result['gaps'].append({'reason':'observed_host_surface_required'})
         return result
     caps=snapshot.get('capabilities',{})
+    paused=resolve_role_pauses(roles,{} if pauses is None else pauses,snapshot['surface'])
+    result['owner_paused']=paused
+    if (pauses is not None and not isinstance(pauses,dict)) or any(v.get('state_unreadable') for v in paused.values()):
+        result['gaps'].append({'reason':'pause_state_unreadable'})
+        return result
     active={str(t.get('threadId') or t.get('id')):t for t in snapshot.get('threads',[])
             if not t.get('archived')}
     registered=list(registry.get('roles',[]))
@@ -39,10 +79,13 @@ def plan(roles, snapshot, registry, selections, now=None):
         by_role[role]=entry
     if result['gaps']:
         return result
+    for name,record in paused.items():
+        record['threadId']=by_role.get(name,{}).get('threadId')
     actions=result['actions']
     needed=set()
     workspaces={}
     for role in roles:
+        if role['role'] in paused:continue
         workspace=role.get('workspace')
         if not isinstance(workspace,dict) or not workspace.get('projectRoot'):
             result['gaps'].append({'reason':'approved_workspace_binding_required','role':role['role']})
@@ -66,6 +109,7 @@ def plan(roles, snapshot, registry, selections, now=None):
             else:
                 result['gaps'].append({'reason':'supported_workspace_provisioning_required','workspace':workspace['name']})
     for role in roles:
+        if role['role'] in paused:continue
         task_class=role['task_class']
         selection=selections.get(task_class,{})
         decision=selection.get('decision',{})
@@ -103,7 +147,9 @@ def plan(roles, snapshot, registry, selections, now=None):
             actions.append({'kind':'verify_role','role':role['role'],'threadId':entry['threadId'],
                             'requiresActualTurn':True,'requiresCanonicalReport':True})
     schedules=[s for s in snapshot.get('schedules',[]) if s.get('taskId')=='chief-of-staff:maintenance' and s.get('enabled')]
-    if len(schedules)>1:
+    if 'Chief_of_Staff' in paused:
+        pass  # Preserve the existing schedule/identity; never start a replacement Chief.
+    elif len(schedules)>1:
         result['gaps'].append({'reason':'duplicate_maintenance_schedules','ids':[s.get('id') for s in schedules]})
     elif not schedules:
         if caps.get('schedule'):
@@ -121,14 +167,16 @@ def plan(roles, snapshot, registry, selections, now=None):
                 and _fresh(run.get('observedAt'),now,2*int(schedules[0].get('recurringSeconds',1800)))):
             actions.append({'kind':'verify_scheduled_run','scheduleId':schedules[0].get('id'),
                             'taskId':'chief-of-staff:maintenance','requiresActualTurn':True})
-    if schedules and schedules[0].get('lastRun',{}).get('settingsAudit')=='unverified':
+    if 'Chief_of_Staff' not in paused and schedules and schedules[0].get('lastRun',{}).get('settingsAudit')=='unverified':
         result['settingsAudit']={'status':'unverified','source':schedules[0]['lastRun'].get('source'),
                                  'gaps':['runtime_effort_observation_unavailable']}
+    result['gaps'] += [{'reason':'pause_state_unreadable' if value.get('state_unreadable') else 'owner_paused',
+                       'role':name,'pause':value} for name,value in paused.items()]
     result['activated']=not actions and not result['gaps']
     return result
 
 
-def drive(roles, host, max_actions=100):
+def drive(roles, host, max_actions=100,pauses=None):
     """Run supported host callbacks to verified convergence, or yield asynchronous work.
 
     The host owns the one canonical registry and actual native APIs. A command
@@ -138,10 +186,17 @@ def drive(roles, host, max_actions=100):
     receipts=[]
     for _ in range(max_actions):
         snapshot=host.inventory()
-        result=plan(roles,snapshot,host.read_registry(),host.selections(roles))
+        current=pauses() if callable(pauses) else pauses
+        if current is None:current={}
+        resolved=resolve_role_pauses(roles,current,snapshot.get('surface'))
+        active=[r for r in roles if r['role'] not in resolved]
+        result=plan(roles,snapshot,host.read_registry(),host.selections(active),pauses=current)
         result['receipts']=receipts
-        if result['activated'] or result['gaps']:
+        if result['activated'] or not result['actions'] or any(g['reason']!='owner_paused' for g in result['gaps']):
             return result
+        if callable(pauses):
+            updated=pauses()
+            if ({} if updated is None else updated)!=current:continue
         action=result['actions'][0]
         key=(action['kind'],action.get('role'),action.get('taskClass'),action.get('taskId'),action.get('projectRoot'))
         if key in completed:
