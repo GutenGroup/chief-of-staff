@@ -1,8 +1,20 @@
-# Chief of Staff config. install.sh copies this to ~/.claude/cos-config.yaml (never overwrites it).
-# Edit that copy, then run: python3 ~/.claude/chief-of-staff/bin/cos.py init
+# Chief of Staff shared config. New explicit surface installs use
+# ~/.config/chief-of-staff/config.yaml; legacy ~/.claude/cos-config.yaml remains supported.
+# COS_CONFIG overrides both. Edit the selected file, then run: cos init
 
 owner_name: ""            # your first name; the agents call you this ("you" when empty)
 data_root: ~/ChiefOfStaff  # Context/<Project>/ files, DECISIONS.md and (single mode) fleet/ live here
+
+# One operation, either AI alone or both together. Both surfaces share the records;
+# the primary owns execution coordination. Runtime adapters verify their capabilities.
+primary_surface: claude
+enabled_surfaces: [claude]
+# runtime_dir defaults to ~/.config/chief-of-staff/runtime.
+# state_dir defaults to ~/.config/chief-of-staff/state/<surface> for neutral configs;
+# legacy configs keep ~/.claude/needs-input. COS_SURFACE identifies the running adapter.
+# coordination_dir defaults to ~/.config/chief-of-staff/coordination (local, not cloud-synced).
+# task_policy_file defaults to ~/.config/chief-of-staff/task-policy.json (portable task-class rules).
+# catalog_dir defaults to ~/.config/chief-of-staff/catalogs (observed native capability catalogs).
 
 # Your COOs (one per product or business line, plus optional IT, admin, growth, personal).
 # Leave this empty: the Chief of Staff interviews you on its first run and fills it in.
