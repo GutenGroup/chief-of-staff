@@ -124,6 +124,18 @@ class RuntimeUncertaintyTests(unittest.TestCase):
 
 
 class HostUncertaintyTests(HostCase):
+    def test_prior_resume_identity_is_preserved_but_not_fabricated_as_observed(self):
+        ctx=self.make(surfaces=('codex',));host.tick(ctx)
+        catalog,active,_=host.ensure_catalog(ctx,'codex')
+        chosen=host.select(ctx,'codex','coo_routine','wake-old',catalog,active)
+        error=interrupted();error.execution['stdout']=''
+        with mock.patch.object(ctx.adapters,'execute',side_effect=error):
+            result=host.run_provider(ctx,'codex',chosen['decision'],'wake-old','work',self.t,
+                                     str(self.t/'answer'),role='Acme',session_id='prior-registered-session')
+        self.assertEqual(result['identity'],'prior-registered-session')
+        self.assertFalse(result['identity_observed'])
+        self.assertEqual(result['known_resume_id'],'prior-registered-session')
+
     def test_changed_task_and_fingerprint_cannot_bypass_pending_role(self):
         ctx = self.make(surfaces=('codex',))
         host.tick(ctx)

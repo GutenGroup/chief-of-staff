@@ -729,11 +729,12 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
                 result["status"] = "complete"
     except cos_adapters.ExecutionUncertain as error:
         outcome='unknown'
+        observed_id=ctx.adapters.identity(surface,error.execution)
         result.update(status='outcome-unknown',effect_outcome='unknown',claim_retained=True,
                       execution=error.execution,error=str(error),
                       observed_at=stamp(ctx.clock),
                       pending=gap('execution_effects_readback_required'),
-                      identity=ctx.adapters.identity(surface,error.execution) or session_id,
+                      identity=observed_id or session_id,identity_observed=bool(observed_id),known_resume_id=session_id,
                       audit={'status':'unverified','reason':'Interrupted execution is not accepted as completion'})
         if role:
             result['uncertainty_source']=runtime_core.record_role_uncertainty(ctx.state_base(surface),surface,role,result)

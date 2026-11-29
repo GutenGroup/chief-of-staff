@@ -735,8 +735,10 @@ def main(argv=None):
                           dispatched=True,execution=error.execution,error=str(error),
                           observed_at=stamp(),
                           pending={'reason':'execution_effects_readback_required'})
-            result['runtime_identity']={'threadId':cos_adapters.identity(surface,error.execution) or args.session_id,
-                                       'hostId':args.runtime_host_id,'source':error.execution.get('event_source'),
+            observed_id=cos_adapters.identity(surface,error.execution)
+            result['runtime_identity']={'threadId':observed_id or args.session_id,'identity_observed':bool(observed_id),
+                                       'known_resume_id':args.session_id,
+                                       'hostId':args.runtime_host_id,'source':error.execution.get('event_source') if observed_id else None,
                                        'kind':surface+'-cli'}
             result['audit']={'status':'unverified','reason':'Interrupted execution is not accepted evidence of completion'}
             if args.owner_role:
