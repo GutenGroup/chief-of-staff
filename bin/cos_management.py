@@ -236,7 +236,7 @@ def _snapshots(snapshots):
 def _config(config, at):
     required = ('schema', 'surface_id', 'host_id', 'scheduled_for', 'required_purposes_by_kind',
                 'freshness_seconds_by_kind', 'recheck_seconds', 'lesson_inputs', 'roster_proof')
-    optional = ('goal_selection', 'training_inputs', 'account_id', 'context_id', 'learning_read_aliases')
+    optional = ('goal_selection', 'training_inputs', 'account_id', 'context_id', 'learning_read_aliases', 'role_consumers')
     if type(config) is not dict or not set(required) <= set(config) or set(config) - set(required) - set(optional):
         raise ValueError('invalid config fields')
     canonical_json(config)
@@ -265,6 +265,13 @@ def _config(config, at):
     for key in ('lesson_inputs', 'training_inputs', 'goal_selection'):
         if key in config and type(config[key]) is not dict:
             raise ValueError('invalid ' + key)
+    consumers=config.get('role_consumers',{})
+    if type(consumers) is not dict or len(consumers)>200:
+        raise ValueError('invalid role consumers')
+    for rid,consumer in consumers.items():
+        _tok(rid,'consumer role')
+        _closed(consumer,('surface_id','host_id','account_id','context_id'),'role consumer')
+        for key,value in consumer.items():_tok(value,'role consumer '+key)
     aliases=config.get('learning_read_aliases',{})
     if type(aliases) is not dict or len(aliases)>200:
         raise ValueError('invalid learning read aliases')
@@ -1013,7 +1020,7 @@ def plan_management(*, roster, snapshots, prior_receipts, now, config, verified_
     roles = _roster(roster)
     snaps = _snapshots(snapshots)
     priors = _priors(prior_receipts, roles, cfg, at)
-    for key in ('lesson_inputs', 'training_inputs', 'goal_selection', 'learning_read_aliases'):
+    for key in ('lesson_inputs', 'training_inputs', 'goal_selection', 'learning_read_aliases', 'role_consumers'):
         if set(cfg.get(key, {})) - set(roles):
             raise ValueError('foreign role in ' + key)
     for kind in {r['kind'] for r in roles.values()}:
@@ -1121,13 +1128,19 @@ def _row(role, roles, snaps, vetted, prior, cfg, at, receipts):
     work, scopes = _work(rid, by_kind, roles, at, gaps)
     sequence, order = _sequence(by_kind, work, gaps)
     corrections = _corrections(rid, by_kind, scopes, roles, at, gaps)
+    training_cfg=dict(cfg)
+    if 'role_consumers' in cfg:
+        # A Chief's context is not evidence that another role read/applied a lesson.
+        training_cfg.pop('account_id',None)
+        training_cfg.pop('context_id',None)
+        training_cfg.update(cfg['role_consumers'].get(rid,{}))
     lesson = cfg['lesson_inputs'].get(rid)
     delta = None
     if lesson is not None:
         _closed(lesson, ('events', 'consumed', 'scope'), 'lesson input')
         sc = lesson['scope']
-        if type(sc) is dict and (sc.get('surface_id') != cfg['surface_id'] or sc.get('host_id') != cfg['host_id']
-                                 or any(key in cfg and sc.get(key) != cfg[key] for key in ('account_id', 'context_id'))):
+        if type(sc) is dict and (sc.get('surface_id') != training_cfg['surface_id'] or sc.get('host_id') != training_cfg['host_id']
+                                 or any(key in training_cfg and sc.get(key) != training_cfg[key] for key in ('account_id', 'context_id'))):
             raise ValueError('lesson scope identity differs from the pass')
         delta = cos_learning.lesson_delta(role_id=cfg.get('learning_read_aliases',{}).get(rid,rid), events=lesson['events'], consumed=lesson['consumed'],
                                           now=_iso(at), scope=sc)
@@ -1137,7 +1150,11 @@ def _row(role, roles, snaps, vetted, prior, cfg, at, receipts):
         gaps.update('lesson_reload_pending:' + eid for eid in delta['reload_ids'])
         gaps.update('lesson_conflict:' + code for code in delta['conflicts'])
         gaps.update('lesson_gap:' + code for code in delta['gaps'])
-    training, _q = _training(role, rsnaps, cfg, delta, by_kind, gaps, at, receipts)
+    training, _q = _training(role, rsnaps, training_cfg, delta, by_kind, gaps, at, receipts)
+    training['consumer']=_consumer(training_cfg)
+    if 'role_consumers' in cfg and rid not in cfg['role_consumers']:
+        training['consumer']=None
+        gaps.add('role_consumer_unresolved')
     pause_state, pauses = _control(by_kind, prior, dropped, cfg, gaps)
     pre = sorted(gaps)
     fingerprint = _digest({
@@ -1146,7 +1163,7 @@ def _row(role, roles, snaps, vetted, prior, cfg, at, receipts):
                     | {'facts': sorted(s['facts'], key=lambda f: f['fact_id'])} for s in sorted(rsnaps, key=lambda s: s['source_id'])],
         'lessons': delta, 'training_input': cfg.get('training_inputs', {}).get(rid), 'gaps': pre,
         'evaluation': [training['evaluation_receipt_id'], training['evaluation_digest']],
-        'surface': [cfg['surface_id'], cfg['host_id'], cfg.get('account_id'), cfg.get('context_id')], 'selection': cfg.get('goal_selection', {}).get(rid)})
+        'surface': [cfg['surface_id'], cfg['host_id'], cfg.get('account_id'), cfg.get('context_id')], 'role_consumer':training.get('consumer'), 'selection': cfg.get('goal_selection', {}).get(rid)})
     _carry(prior, work, corrections, gaps, at)
     held = pause_state != 'none' or any(w['state'] in ('uncertain', 'effect_unverified') or w['_missing'] for w in work) \
         or any(c['_missing'] for c in corrections)
@@ -1228,7 +1245,7 @@ def _finish(base, mode, goal, status, pri, metrics, work, corrections, sequence,
         'chosen_priority_ids': [f['id'] for f in pri], 'work_sequence': sequence, 'metrics': metrics, 'work': pub_work,
         'corrections': pub_corr,
         'training': {'state': training['state'], 'assessment_id': training['assessment_id'],
-                     'application_evidence_id': training['application_evidence_id']},
+                     'application_evidence_id': training['application_evidence_id'], 'consumer':training.get('consumer',{})},
         'actions': actions, 'gap_codes': gap_list}
     return {'role_id': base['role_id'], 'role_fingerprint': fingerprint, 'mode': mode, 'source_ids': base['source_ids'],
             'goal_id': goal['id'] if goal else None, 'priority_ids': expected['chosen_priority_ids'],

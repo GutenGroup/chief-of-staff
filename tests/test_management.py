@@ -1944,3 +1944,27 @@ class LearningAliasTest(unittest.TestCase):
             record=consumed(event);record[key]='foreign'
             cfg={'lesson_inputs':{'coo-a':{'events':[event],'consumed':[record], 'scope':lscope()}}}
             self.assertEqual(cm._consumed_at('coo-a',cfg,{event['event_id']}),{})
+
+class RoleConsumerTest(unittest.TestCase):
+    def test_individual_role_lesson_context_does_not_inherit_chief_context(self):
+        w=world();event=lesson_event('coo-a','remote-lesson',EARLY)
+        w['config']['role_consumers']={'coo-a':dict(surface_id='s1',host_id='other-host',account_id='other-account',context_id='other-role-session')}
+        w['config']['lesson_inputs']={'coo-a':dict(events=[event],consumed=[],scope=lscope(host='other-host',account='other-account',context='other-role-session'))}
+        plan=plan_of(w)
+        training=row(plan,'coo-a')['training']
+        self.assertEqual(training['consumer'],w['config']['role_consumers']['coo-a'])
+        self.assertEqual(training['lesson_delta']['reload_ids'],[event['event_id']])
+        self.assertEqual(plan['host_id'],'h1')
+        self.assertEqual(row(plan,'coo-a')['role_id'],'coo-a')
+
+    def test_malformed_role_consumer_never_becomes_a_verified_binding(self):
+        for bad in (None,[],{},dict(surface_id='s1',host_id='h1',account_id='a',context_id='')):
+            w=world();w['config']['role_consumers']={'coo-a':bad}
+            with self.assertRaises(ValueError):plan_of(w)
+
+    def test_unresolved_role_identity_is_explicitly_unknown(self):
+        w=world();w['config']['account_id']='chief-account';w['config']['context_id']='chief-session'
+        w['config']['role_consumers']={}
+        plan=plan_of(w)
+        self.assertIsNone(row(plan,'coo-a')['training']['consumer'])
+        self.assertIn('role_consumer_unresolved',row(plan,'coo-a')['gaps'])
