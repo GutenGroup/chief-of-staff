@@ -114,26 +114,56 @@ def pending_role_uncertainty(state_dir, surface, role):
                 raise ValueError('Invalid uncertainty record')
         except (OSError, ValueError):
             record = {'status': 'outcome-unknown', 'reason': 'uncertainty_record_unreadable'}
+        if record.get('execution_kind')=='worker':
+            continue
         pending.append({'source': str(path), 'receipt': record})
     return pending
 
 
 def record_role_uncertainty(state_dir, surface, role, result):
-    result = dict(result, ownerRole=role, surface=surface, observed_at=stamp())
+    result = dict(result, ownerRole=role, surface=surface, execution_kind='role',observed_at=stamp())
     path = role_uncertainty_path(state_dir, surface, role, result['task_id'])
     write(path, result)
     return str(path)
 
 
-def reconcile_execution(config, state_dir, surface, role, evidence, now=None, receipt_path=None):
+def worker_uncertainty_path(state_dir,surface,task_id):
+    import hashlib
+    return Path(state_dir)/'uncertain-workers'/surface/(hashlib.sha256(task_id.encode()).hexdigest()+'.json')
+
+
+def pending_worker_uncertainty(state_dir,surface,task_id):
+    path=worker_uncertainty_path(state_dir,surface,task_id)
+    if not path.exists():return None
+    try:
+        record=read(path)
+        if not isinstance(record,dict):raise ValueError('Invalid worker uncertainty record')
+    except (OSError,ValueError):
+        record={'status':'outcome-unknown','reason':'uncertainty_record_unreadable'}
+    return {'source':str(path),'receipt':record}
+
+
+def record_worker_uncertainty(state_dir,surface,result):
+    path=worker_uncertainty_path(state_dir,surface,result['task_id'])
+    write(path,dict(result,surface=surface,execution_kind='worker',observed_at=stamp()))
+    return str(path)
+
+
+def reconcile_execution(config, state_dir, surface, role, evidence, now=None, receipt_path=None,execution_kind='role'):
     """Explicit independently verified readback, never a timeout-based no-effect guess."""
     from cos_coordination import Coordinator
     task_id = evidence.get('task_id')
     if not isinstance(task_id, str) or not task_id:
         raise ValueError('Matching execution task identity required')
-    if role is None and not receipt_path:
+    if execution_kind not in ('role','worker','probe'):
+        raise ValueError('Unsupported execution kind')
+    if role is None and not receipt_path and execution_kind!='worker':
         raise ValueError('An explicit uncertain execution receipt is required')
-    path = role_uncertainty_path(state_dir, surface, role, task_id) if role else Path(receipt_path)
+    path = (worker_uncertainty_path(state_dir,surface,task_id) if execution_kind=='worker'
+            else role_uncertainty_path(state_dir,surface,role,task_id) if role and execution_kind=='role'
+            else Path(receipt_path))
+    if execution_kind=='worker' and receipt_path and not path.exists() and not Path(str(path)+'.reconciled').exists():
+        path=Path(receipt_path)
     import fcntl
     with path.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -156,7 +186,9 @@ def reconcile_execution(config, state_dir, surface, role, evidence, now=None, re
                 or not policy_core._fresh(evidence.get('observed_at'), observed, 300)):
             raise ValueError('Fresh source-backed matching execution effects readback required')
         gate = record.get('role_claim')
-        if gate and (not role or gate.get('task_id')!=role_execution_task(role)
+        if record.get('execution_kind','role')!=execution_kind:
+            raise ValueError('Execution kind does not match the uncertain record')
+        if gate and (not role or execution_kind!='role' or gate.get('task_id')!=role_execution_task(role)
                      or gate.get('surface')!=surface or gate.get('owner_id')!=claim.get('owner_id')
                      or gate.get('accepted') is not True or gate.get('execute') is not True):
             raise ValueError('Role execution gate does not match the uncertain execution')
@@ -187,7 +219,7 @@ def reconcile_execution(config, state_dir, surface, role, evidence, now=None, re
             return dict(result, reason='uncertainty_record_changed')
         result.update(status='reconciled',retry_authorized=evidence['resolution']=='no_effects')
         write(str(path) + '.reconciled', dict(record, reconciliation=result))
-        if role:path.unlink()
+        if execution_kind in ('role','worker'):path.unlink()
         return result
 
 
@@ -233,6 +265,7 @@ def main(argv=None):
     reconcile = commands.add_parser('reconcile-execution', help='Resolve an uncertain effect from independent readback')
     reconcile.add_argument('--surface', required=True, choices=['claude','codex'])
     reconcile.add_argument('--role')
+    reconcile.add_argument('--execution-kind',choices=['role','worker','probe'],default='role')
     reconcile.add_argument('--receipt',help='Explicit receipt for an execution without a canonical owner role')
     reconcile.add_argument('--evidence', required=True)
     reconcile.add_argument('--coordination-config', required=True)
@@ -346,7 +379,8 @@ def main(argv=None):
         os.environ['COS_SURFACE'] = args.surface
         import cosconfig as C
         result = reconcile_execution(read(args.coordination_config), C.surface_state_dir(args.surface),
-                                     args.surface, args.role, read(args.evidence),receipt_path=args.receipt)
+                                     args.surface, args.role, read(args.evidence),receipt_path=args.receipt,
+                                     execution_kind=args.execution_kind)
         write(args.output, result)
         print(json.dumps(result, indent=2))
         return 0 if result['status'] in ('reconciled','already-reconciled') else 2
@@ -609,42 +643,28 @@ def main(argv=None):
         surface = selected['surface']
         decision = selected['decision']
         coordinator = Coordinator(read(args.coordination_config))
-        role_claim, role_state = None, None
-        if args.owner_role:
-            import cosconfig as C
-            role_state = C.surface_state_dir(surface)
-            pending = pending_role_uncertainty(role_state, surface, args.owner_role)
-            if pending:
-                result = dict(selected, status='not_executed', pending={'reason':'role_outcome_requires_reconciliation',
-                              'executions':pending})
-                write(args.output, result)
-                print(json.dumps(public_receipt(result,args.output),indent=2))
-                return 2
-            role_claim = coordinator.acquire(role_execution_task(args.owner_role), surface, args.owner_id)
-            if not role_claim.get('execute'):
-                result = dict(selected,status='not_executed',role_claim=role_claim,
-                              pending={'reason':'role_execution_held'})
-                write(args.output,result)
-                print(json.dumps(public_receipt(result,args.output),indent=2))
-                return 2
+        import cosconfig as C
+        worker_state=C.surface_state_dir(surface)
+        pending=pending_worker_uncertainty(worker_state,surface,args.task_id)
+        if pending:
+            result=dict(selected,status='not_executed',execution_kind='worker',
+                        pending={'reason':'task_outcome_requires_reconciliation','execution':pending})
+            write(args.output,result)
+            print(json.dumps(public_receipt(result,args.output),indent=2))
+            return 2
         claim = coordinator.acquire(args.task_id, surface, args.owner_id,
                                      recurring_seconds=args.recurring_seconds,scheduled_for=args.scheduled_for)
-        result = dict(selected, claim=claim, task_id=args.task_id,role_claim=role_claim)
+        result = dict(selected,claim=claim,task_id=args.task_id,ownerRole=args.owner_role,execution_kind='worker')
         write(args.output, result)
         if not claim.get('execute'):
-            if role_claim:
-                result['role_release']=coordinator.release(role_claim['task_id'],surface,args.owner_id,
-                                                           role_claim['receipt_id'],outcome='released')
-                write(args.output,result)
+            result.update(status='not_executed',pending={'reason':'task_claim_not_acquired',
+                                                        'claim_status':claim.get('status')})
+            write(args.output,result)
             print(json.dumps(result, indent=2))
             return 2
         def renew():
             receipt = coordinator.renew(args.task_id, surface, args.owner_id, claim['receipt_id'])
-            valid = receipt.get('accepted') is True and receipt.get('receipt_id') == claim['receipt_id']
-            if role_claim:
-                gate = coordinator.renew(role_claim['task_id'],surface,args.owner_id,role_claim['receipt_id'])
-                valid = valid and gate.get('accepted') is True and gate.get('receipt_id')==role_claim['receipt_id']
-            return valid
+            return receipt.get('accepted') is True and receipt.get('receipt_id') == claim['receipt_id']
         outcome = 'failed'
         try:
             executable=args.executable
@@ -734,15 +754,15 @@ def main(argv=None):
             result.update(status='outcome-unknown',effect_outcome='unknown',claim_retained=True,
                           dispatched=True,execution=error.execution,error=str(error),
                           observed_at=stamp(),
-                          pending={'reason':'execution_effects_readback_required'})
+                          pending={'reason':'execution_effects_readback_required','receipt':args.output,
+                                   'task_id':args.task_id,'execution_kind':'worker'})
             observed_id=cos_adapters.identity(surface,error.execution)
             result['runtime_identity']={'threadId':observed_id or args.session_id,'identity_observed':bool(observed_id),
                                        'known_resume_id':args.session_id,
                                        'hostId':args.runtime_host_id,'source':error.execution.get('event_source') if observed_id else None,
                                        'kind':surface+'-cli'}
             result['audit']={'status':'unverified','reason':'Interrupted execution is not accepted evidence of completion'}
-            if args.owner_role:
-                result['uncertainty_source']=record_role_uncertainty(role_state,surface,args.owner_role,result)
+            result['uncertainty_source']=record_worker_uncertainty(worker_state,surface,result)
         except Exception as error:
             if outcome == 'complete':
                 result['audit'] = {'status':'unverified','reason':'Audit failed after successful execution'}
@@ -753,9 +773,6 @@ def main(argv=None):
             if outcome != 'unknown':
                 result['release'] = coordinator.release(args.task_id, surface, args.owner_id,
                                                          claim['receipt_id'], outcome=outcome)
-                if role_claim:
-                    result['role_release']=coordinator.release(role_claim['task_id'],surface,args.owner_id,
-                                                               role_claim['receipt_id'],outcome='released')
             write(args.output, result)
         print(json.dumps(public_receipt(result,args.output), indent=2))
         return 0 if (outcome == 'complete' and result.get('audit',{}).get('status') == 'verified'
