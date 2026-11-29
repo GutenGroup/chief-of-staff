@@ -16,6 +16,20 @@ import cos_adapters as adapters
 
 
 class PausePlanTests(unittest.TestCase):
+    def test_falsey_malformed_pause_input_cannot_authorize_native_actions(self):
+        from test_activation import SyntheticHost
+        roles=[{'role':'Chief_of_Staff','title':'Chief of Staff','task_class':'chief',
+                'workspace':{'name':'Chief','projectRoot':'/fixture/chief'}}]
+        for invalid in ([],False,0,''):
+            with self.subTest(invalid=invalid):
+                fixture=SyntheticHost('claude')
+                result=activation.plan(roles,fixture.inventory(),{}, {},pauses=invalid)
+                self.assertFalse(result['actions'])
+                self.assertEqual(result['gaps'][0]['reason'],'pause_state_unreadable')
+                driven=activation.drive(roles,fixture,pauses=invalid)
+                self.assertFalse(driven['activated'])
+                self.assertFalse(fixture.calls)
+
     def test_driver_continues_unpaused_roles_without_selecting_paused_chief(self):
         from test_activation import SyntheticHost
         fixture=SyntheticHost('claude');fixture.registry={'chief':{'threadId':'original-chief'},'roles':[]}

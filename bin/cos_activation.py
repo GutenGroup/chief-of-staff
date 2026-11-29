@@ -59,7 +59,7 @@ def plan(roles, snapshot, registry, selections, now=None,pauses=None):
         result['gaps'].append({'reason':'observed_host_surface_required'})
         return result
     caps=snapshot.get('capabilities',{})
-    paused=resolve_role_pauses(roles,pauses or {},snapshot['surface'])
+    paused=resolve_role_pauses(roles,{} if pauses is None else pauses,snapshot['surface'])
     result['owner_paused']=paused
     active={str(t.get('threadId') or t.get('id')):t for t in snapshot.get('threads',[])
             if not t.get('archived')}
@@ -181,14 +181,17 @@ def drive(roles, host, max_actions=100,pauses=None):
     receipts=[]
     for _ in range(max_actions):
         snapshot=host.inventory()
-        current=pauses() if callable(pauses) else pauses or {}
+        current=pauses() if callable(pauses) else pauses
+        if current is None:current={}
         resolved=resolve_role_pauses(roles,current,snapshot.get('surface'))
         active=[r for r in roles if r['role'] not in resolved]
         result=plan(roles,snapshot,host.read_registry(),host.selections(active),pauses=current)
         result['receipts']=receipts
         if result['activated'] or not result['actions'] or any(g['reason']!='owner_paused' for g in result['gaps']):
             return result
-        if callable(pauses) and pauses()!=current:continue
+        if callable(pauses):
+            updated=pauses()
+            if ({} if updated is None else updated)!=current:continue
         action=result['actions'][0]
         key=(action['kind'],action.get('role'),action.get('taskClass'),action.get('taskId'),action.get('projectRoot'))
         if key in completed:
