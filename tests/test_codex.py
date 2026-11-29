@@ -385,6 +385,15 @@ class CodexTest(unittest.TestCase):
         r = subprocess.run([sys.executable, COS, "codex-sync"], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 2, r.stdout)
 
+    def test_catalog_and_runtime_share_explicit_binary_and_machine_provenance(self):
+        config=self.p('.claude','cos-config.yaml')
+        with open(config,'a') as handle:handle.write('codex_binary: /configured/current-codex\n')
+        code='import cos_codex,json; e=cos_codex.child_env();print(json.dumps([cos_codex.codex_bin(),e.get("COS_CAPTURE_ORIGIN"),e.get("GUTENOS_CAPTURE_ORIGIN")]))'
+        env=dict(os.environ,HOME=self.home,COS_CONFIG=config,PYTHONPATH=os.path.join(HERE,'bin'))
+        result=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout),['/configured/current-codex','machine','machine'])
+
     def test_schedule_prints_a_valid_job(self):
         data = plistlib.loads(self.run_cos("codex-schedule", "--minutes", "1,31", "--python", "/x/python3").encode())
         self.assertEqual(data["ProgramArguments"][0], "/x/python3")

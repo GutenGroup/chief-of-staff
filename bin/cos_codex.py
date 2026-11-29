@@ -50,7 +50,7 @@ def _path(key, default):
 
 
 def codex_bin():
-    set_ = str(C.CONFIG.get("codex_bin") or "")
+    set_ = str(C.CONFIG.get("codex_binary") or C.CONFIG.get("codex_bin") or "")
     if set_:
         return os.path.expanduser(set_)
     if os.access(APP_BIN, os.X_OK):
@@ -63,6 +63,7 @@ def child_env():
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "CODEX_HOME") if k in os.environ}
     env["PATH"] = os.pathsep.join([os.path.dirname(codex_bin()), "/usr/bin", "/bin", "/usr/sbin", "/sbin",
                                    "/opt/homebrew/bin", "/usr/local/bin"])
+    env.update(COS_CAPTURE_ORIGIN="machine", GUTENOS_CAPTURE_ORIGIN="machine")
     return env
 
 
