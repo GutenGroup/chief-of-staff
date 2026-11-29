@@ -4,6 +4,7 @@ Explicit historical paths outrank defaults. Reading a source proves access only;
 knowledge answers, practical application and source authority need separate checks.
 """
 import hashlib
+from datetime import datetime, timezone
 import codecs
 import json
 import os
@@ -111,7 +112,7 @@ def _collect(paths):
     result = {}
     for purpose, path in paths.items():
         row = {'source_id': path, 'read_state': 'unavailable', 'revision': None, 'body': None,
-               'excerpts': [], 'source_size': None}
+               'excerpts': [], 'source_size': None, 'source_modified_at': None}
         try:
             with open(path, 'rb') as stream:
                 before = os.fstat(stream.fileno())
@@ -135,7 +136,7 @@ def _collect(paths):
                            excerpts=[_excerpt(start, chunk) for start, chunk in excerpts])
             else:
                 row.update(read_state='read', revision=hashlib.sha256(raw).hexdigest(), body=raw.decode('utf-8'),
-                           source_size=len(raw))
+                           source_size=len(raw), source_modified_at=datetime.fromtimestamp(after.st_mtime, timezone.utc).isoformat())
         except FileNotFoundError:
             row['read_state'] = 'missing'
         except (OSError, ValueError, UnicodeError):
