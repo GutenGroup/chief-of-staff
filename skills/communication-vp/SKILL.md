@@ -137,7 +137,7 @@ never guess a tool name.
 ## 5. Drafting is pluggable
 
 - Default: you draft with your own model, short and in the owner's register (learn it from what they edit).
-- An owner can plug in their own drafter: `comms_drafter: <command>` in `~/.claude/cos-config.yaml`. It gets the brief on
+- An owner can plug in their own drafter: `comms_drafter: <command>` in the actual `config_path` returned by `cos paths`. It gets the brief on
   stdin and `COMMS_TO`, `COMMS_KIND`, `COMMS_SIGNATURE` in its environment, and prints the draft. Set it in the config or
   describe it in the overlay; never in the plugin files.
 - `comms_signature` in the config sets the closing line (default: "Written and drafted by <owner>'s Communication VP.").

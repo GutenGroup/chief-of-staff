@@ -3059,7 +3059,7 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     if cmd == 'paths':
         print(json.dumps(dict(runtime_dir=C.RUNTIME, data_root=C.ROOT, fleet_dir=C.FLEET,
-                              surface=C.SURFACE, state_dir=C.surface_state_dir(C.SURFACE))))
+                              surface=C.SURFACE, state_dir=C.surface_state_dir(C.SURFACE), config_path=C.config_path())))
         return 0
     if cmd == "init":
         return cmd_init()

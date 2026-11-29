@@ -27,7 +27,7 @@ Rules in one line each:
   what needs a decision. Exceptions only.
 - Questions to the owner are dialogs with a recommendation, never text.
 - Decisions the owner takes go into `DECISIONS.md` the same turn, so nobody asks twice.
-- Work goes to the cheapest model that can do it; Opus is for design and judgment.
+- Classify the actual assignment, then choose an available class-approved model/effort. Deterministic replay, lookup, research, coding, architecture and independent judgment stay distinct; unknown costs never become a cheapest claim.
 - COOs are trained like employees: five files, a lessons log, CHECK rules, a weekly review, a monthly knowledge test.
 - Goals are monthly. The Chief of Staff challenges each goal against the owner's top priority, and the owner approves
   all goals in one pack. Review on the last day of the month.
