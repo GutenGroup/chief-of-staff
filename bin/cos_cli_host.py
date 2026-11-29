@@ -43,6 +43,7 @@ LABEL = "com.chiefofstaff.controller"
 MAINTENANCE_TASK = "chief-of-staff:maintenance"
 MIN_SECONDS, DEFAULT_SECONDS = 60, 1800
 CLASSES = ("chief", "judgment", "verification", "coo_routine")
+CLAUDE_CATALOG_PARSER = 2
 SYNCED = ("dropbox", "cloudstorage", "google drive", "onedrive", "icloud")
 SKILLS = {"Chief_of_Staff": "chief-of-staff", "Production_VP": "production-vp", "Communication_VP": "communication-vp"}
 COVERAGE = {"kind": "cli_session_filesystem_workspace", "native_desktop_project_sidebar": False,
@@ -333,6 +334,9 @@ def validation_receipts(ctx, surface):
 def catalog_fresh(ctx, surface, policy):
     catalog_path, active_path, _ = catalog_paths(ctx, surface)
     catalog, active = read_json(catalog_path), read_json(active_path)
+    if (surface=='claude' and catalog and str(catalog.get('source','')).startswith('claude-cli:alias-probe')
+            and catalog.get('capability_parser')!=CLAUDE_CATALOG_PARSER):
+        return None,None
     ok = bool(catalog and active and catalog.get("surface") == surface and policy_core._fresh(
         catalog.get("observed_at"), ctx.now(), policy["max_catalog_age_hours"] * 3600))
     return catalog if ok else None, active if ok else None
@@ -390,8 +394,10 @@ def claude_alias_catalog(ctx, policy):
         observed_at = seen["observed_at"]
     if not rows:
         return None, gaps or [gap("claude_catalog_unavailable")]
-    return policy_core.normalize_catalog("claude", list(rows.values()), observed_at,
-                                         "claude-cli:alias-probe(result.modelUsage)+help(--effort)"), gaps
+    catalog=policy_core.normalize_catalog("claude", list(rows.values()), observed_at,
+                                         "claude-cli:alias-probe(result.modelUsage)+help(--effort)")
+    catalog['capability_parser']=CLAUDE_CATALOG_PARSER
+    return catalog,gaps
 
 
 def reconcile_and_write(ctx, surface, catalog, policy):

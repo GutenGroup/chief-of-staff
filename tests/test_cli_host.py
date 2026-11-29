@@ -583,6 +583,18 @@ class ValidationTest(HostCase):
 
 
 class CatalogTest(HostCase):
+    def test_upgrade_refreshes_incorrect_cached_unknown_efforts_without_forging_observation(self):
+        ctx=self.make(seed=False,clock=Clock(time.time()+60))
+        rows=[{'id':CANON[n],'aliases':[n],'supported_efforts':None} for n in ('opus','haiku','sonnet')]
+        old=policy_core.normalize_catalog('claude',rows,ctx.now().isoformat(),
+                                         'claude-cli:alias-probe(result.modelUsage)+help(--effort)')
+        host.reconcile_and_write(ctx,'claude',old,ctx.policy())
+        catalog,active,gaps=host.ensure_catalog(ctx,'claude')
+        self.assertEqual(catalog['capability_parser'],host.CLAUDE_CATALOG_PARSER)
+        self.assertEqual(len(self.adapters.calls),3)
+        self.assertTrue(all(row['supported_efforts'] for row in catalog['models']))
+        self.assertFalse(active['active'])
+
     def test_actual_wrapped_effort_help_is_bounded_to_its_option(self):
         ctx=self.make()
         class Help:
