@@ -335,6 +335,13 @@ def main(argv=None):
     pending = commands.add_parser('pending-verification')
     pending.add_argument('--state-dir', required=True)
     pending.add_argument('--output', required=True)
+    defects = commands.add_parser('defects',help='Read or admit an IDs-only defect event through the configured trusted authority')
+    defects.add_argument('--surface',required=True,choices=['codex','claude'])
+    defects.add_argument('--task-id',required=True)
+    defects.add_argument('--owner-id',required=True)
+    defects.add_argument('--claim-receipt',required=True)
+    defects.add_argument('--event',help='IDs-only event JSON; omitted reads the held workflow')
+    defects.add_argument('--output',required=True)
     coordinate = commands.add_parser('coordinate')
     coordinate.add_argument('--config', required=True)
     coordinate.add_argument('--request', required=True, help='JSON file with op and exact Coordinator request fields')
@@ -597,6 +604,33 @@ def main(argv=None):
         write(args.output,result)
         print(json.dumps(result,indent=2))
         return 0
+    if args.command == 'defects':
+        os.environ['COS_SURFACE']=args.surface
+        import cosconfig as C
+        from cos_coordination import Coordinator
+        from cos_role_sources import collect_sources
+        from cos_learning import LearningCommand
+        coordinator=Coordinator(dict(C.CONFIG,coordination_dir=C.COORDINATION))
+        if not args.event:
+            result=coordinator.defect_snapshot(args.task_id,args.surface,args.owner_id,args.claim_receipt)
+        elif coordinator.backend!='command' or not coordinator.defect_authority:
+            result=dict(accepted=False,execute=False,status='pending',claim_retained=True,
+                        gaps=['defect_readback_capability_unavailable'],task_id=args.task_id)
+        else:
+            snapshot=collect_sources({'event':str(Path(args.event).expanduser())},timeout=3)['snapshots'].get('event',{})
+            try:
+                if snapshot.get('read_state')!='read':raise ValueError('event unavailable or partial')
+                event=LearningCommand._json(snapshot['body'])
+                if type(event) is not dict or set(event)!={'event_id','kind','defect_id','receipt_ids'}:
+                    raise ValueError('only exact event and proof IDs are allowed')
+                result=coordinator.defect_transition(args.task_id,args.surface,args.owner_id,args.claim_receipt,
+                                                    event=event,roster=None,trusted_receipts=None)
+            except (ValueError,TypeError):
+                result=dict(accepted=False,execute=False,status='pending',claim_retained=True,
+                            gaps=['defect_event_invalid_or_unavailable'],task_id=args.task_id)
+        write(args.output,result)
+        print(json.dumps(result,indent=2))
+        return 0 if result.get('accepted') is True else 2
     if args.command == 'coordinate':
         from cos_coordination import Coordinator
         coordinator = Coordinator(read(args.config))

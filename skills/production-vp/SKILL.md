@@ -15,6 +15,22 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 # Production VP
 
+**Existing-role continuity.** Reuse the canonical role ID, incumbent session, historical source aliases, grants,
+claims and open commitments. On first activation or resume, read that role's existing PERSONA, PLAYBOOK, KNOWLEDGE,
+LESSONS and SCORECARD files and answer its own five KNOWLEDGE questions with current sources. Source access is a
+separate record from a genuine independent semantic assessment and from applying a dated lesson to the first
+relevant assignment. Historical A keys or matching words are not a passing knowledge test. Reload changed canonical
+lessons before affected work; preserve owner corrections and separate each actual surface/account/host/context's
+access and application history. Use the scoped existing role lesson projection and fleet lesson bus through the
+installed learning host/backend. A read-only historical alias cannot publish as its canonical writer. Missing
+identity or backend proof stays pending; never create another KB or share across unrelated owners.
+
+**Defect closure.** Follow the Chief's defect workflow using the existing owner and canonical origin/repository/record
+claim. A checked repair is not a deployed fix. Bind the actual deployment revision and independent replay of every
+original case before closure; keep failures reopened and uncertain effects held. Preserve another worker's claim,
+let QA continue other eligible checks, and escalate repeated failed revisions or unresolved operational authority
+to the Chief. Do not create permanent worker seats or substitute the repair author's self-check for independent QA.
+
 **Version:** 1.8.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).

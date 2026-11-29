@@ -219,6 +219,21 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn('--effort',claude)
         self.assertNotIn(None,claude)
 
+    def test_defect_cli_never_promotes_a_local_model_proof_file(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            config=SimpleNamespace(CONFIG={'primary_surface':'codex','enabled_surfaces':['codex']},COORDINATION=directory)
+            proof=Path(directory)/'event.json';output=Path(directory)/'result.json'
+            proof.write_text(json.dumps({'verified':True,'trusted_receipts':[{'passed':True}]}))
+            with patch.dict(sys.modules,{'cosconfig':config}),patch.dict(os.environ,{}):
+                code=runtime.main(['defects','--surface','codex','--task-id','scope','--owner-id','owner',
+                                   '--claim-receipt','receipt','--event',str(proof),'--output',str(output)])
+            self.assertEqual(code,2)
+            result=runtime.read(output)
+            self.assertFalse(result['accepted']);self.assertFalse(result['execute'])
+            self.assertTrue(result['claim_retained'])
+            self.assertIn('defect_readback_capability_unavailable',result['gaps'])
+
     def test_receipt_atomic_write(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'receipt.json'
