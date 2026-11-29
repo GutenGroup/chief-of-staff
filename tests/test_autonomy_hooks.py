@@ -72,6 +72,26 @@ class HookTest(unittest.TestCase):
         row = self.ledger()[-1]
         self.assertEqual((row["hook"], row["type"], row["decision"]), ("ask-gate", "ask", "deny"))
 
+    def test_answers_line_is_not_part_of_the_ask(self):
+        self.precheck()
+        line = "Answers go to: Acme COO (https://example.com/s)\n"
+        self.assertIsNone(self.ask([{"question": line + FULL, "header": "[money]", "options": []}]))
+        self.assertEqual(self.ledger()[-1]["decision"], "allow")
+        self.assertNotIn("Answers go to", self.ledger()[-1]["summary"])
+        # its https link does not stand in for the packet's own link, and a title cannot tag an ask
+        bare = "[money] Pay the invoice. Recommend: pay. Verify: 10 USD."
+        self.assertEqual(self.decision(self.ask([{"question": line + bare, "options": []}])), "deny")
+        out = self.ask([{"question": "Answers go to: [money] desk (claude://x)\nWhich login?", "options": []}])
+        self.assertEqual(self.ledger()[-1]["reason"], "untagged")
+        self.assertEqual(self.decision(out), "deny")
+
+    def test_stop_guard_ignores_the_answers_line(self):
+        line = "Answers go to: Should I stay COO? (claude://x)\n"
+        stop = lambda msg: self.call("stop-guard.py", {"session_id": SID, "last_assistant_message": msg})
+        self.assertIsNone(stop(line + "Done and verified."))
+        self.assertEqual(stop(line + "Want me to ship it?")["decision"], "block")
+        self.assertIsNone(stop(line + "[money] Pay it?"))
+
     def test_complete_packet_with_fresh_precheck_allowed(self):
         self.precheck()
         self.assertIsNone(self.ask([{"question": FULL, "header": "[money]", "options": []}]))

@@ -15,10 +15,26 @@ one `--decision`. Its title says in one line why it opened. Otherwise the file i
 The file is self-contained: inline CSS, inline SVG charts, one small script for the copy button, and a
 Content-Security-Policy that allows no network request. It works opened straight from disk.
 
+## Where the answers go
+
+The first line of every page is `Answers go to: <session title>`, linked to that session, so the owner knows where to
+paste the answers. `cos page` reads both from the desktop app's record of the session it runs in
+(`claude-code-sessions/<account>/<org>/local_<id>.json`): the record named by `CLAUDE_CODE_HOST_SESSION_ID` must list
+this run's `CLAUDE_CODE_SESSION_ID`; without the first, exactly one record must. The link is
+`claude://claude.ai/epitaxy/local_<id>`.
+
+On any other host (Codex, a terminal, a scheduled run), or when the record is missing, untitled or does not match, give
+both `--answers-to "<title>"` and `--answers-link "<url>"` (spec keys `answers_to`, `answers_link`; environment
+`COS_SESSION_TITLE`, `COS_SESSION_LINK`). Flags win over the spec, the spec over the environment, the environment over
+the app record; one source gives both. A link is `claude://`, `codex://` or `https://`. Without both, no page is
+written and the command exits 2 with the reason. It never picks a session by guessing. `cos answers-to` prints the same
+line as text, for dialogs and packets.
+
 ## What a page can hold
 
 | Part | Flags | Shows |
 |---|---|---|
+| Answers go to | `--answers-to "…" --answers-link "…"` (only when not read from the app) | the top line, linked |
 | Title | `--title "…"` (required) | the page heading |
 | Answer | `--answer "…"` | one line under the title: the answer first |
 | Facts | `--fact "…"` (repeat) | a short list; web addresses become links |
@@ -53,6 +69,8 @@ The same page as a spec file:
 ```json
 {
   "title": "Support queue: add one agent?",
+  "answers_to": "Support COO",
+  "answers_link": "https://example.com/session",
   "answer": "Yes. Open tickets grew 38% in six weeks.",
   "facts": ["Cost: 4,200 a month."],
   "charts": [{"type": "line", "title": "Open tickets", "unit": "", "x": "Week", "y": "Tickets",

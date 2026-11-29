@@ -360,7 +360,7 @@ function collect(rows: Row[], waiting: Waiting[], cos: Brief | null | undefined,
   const byId = new Map(rows.map(r => [r.id, r] as [string, Row]))
   const brief: Action[] = (cos?.needsOwner || []).map(q => ({
     key: `brief:${q.id}:${q.ask}`, source: 'brief', ask: q.ask, details: q.details || '', at: Date.parse(cos!.generatedAt) || now,
-    links: [], sessionId: q.id, options: q.options, title: q.title, copy: q.copy, packet: shapePacket(q),
+    links: [], sessionId: q.id, options: q.options, title: q.title, copy: q.copy, packet: shapePacket(q), answersTo: q.answersTo,
   } as Action))
   const asks: Action[] = (waiting || [])
     .map(w => ({ w, r: byId.get(w.id) }))
@@ -585,8 +585,12 @@ export const register: Register = on => {
         <Text size="footnote">{body}</Text>
       </Box>
     ) : null
+    const goesTo = (a: Action, i: number) => a.answersTo?.title ? (
+      <Text key={`to-${i}`} size="caption" dimColor>Answers go to: {a.answersTo.title}</Text>
+    ) : null
     const packetCard = (a: Action, pk: Packet, i: number) => (
       <Box key={`pkt-${i}-${a.key.slice(0, 40)}`} flexDirection="column" gap="xs" padding="sm" borderStyle="round" borderColor="warning">
+        {goesTo(a, i)}
         <Box flexDirection="row" justifyContent="space-between" gap="sm">
           <Text size="footnote" weight="semibold" color="accent" wrap="truncate">[{pk.tag}] {a.title || 'Chief of Staff'}</Text>
           <Text size="caption" dimColor>{ago(a.at, now)}</Text>
@@ -621,6 +625,7 @@ export const register: Register = on => {
       const who = a.sessionId ? { kind: 'session', target: a.sessionId } : coo ? { kind: 'session', target: coo.id } : null
       return (
         <Box key={`act-${i}-${a.key.slice(0, 40)}`} flexDirection="column" gap="xs" padding="sm" borderStyle="round" borderColor="warning">
+          {goesTo(a, i)}
           <Box flexDirection="row" justifyContent="space-between" gap="sm">
             <Text size="footnote" weight="semibold" color="accent" wrap="truncate">{asker}</Text>
             <Text size="caption" dimColor>{ago(a.at, now)}</Text>

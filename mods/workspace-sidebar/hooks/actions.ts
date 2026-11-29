@@ -14,7 +14,9 @@ export type Action = {
   title?: string // brief / session items: who asks
   copy?: string // brief items: text to copy
   packet?: Packet // [legal] / [money] / [big] items: the owner-ready packet
+  answersTo?: AnswersTo // the packet's first line: the session the owner's answer goes to
 }
+export type AnswersTo = { title: string; link: string }
 // The owner-ready packet (docs/AUTONOMY.md section 2): one card the owner can act on without opening anything.
 export type Packet = {
   tag: 'legal' | 'money' | 'big'; recommend: string; agree: string[]; checked: string[]
@@ -56,6 +58,16 @@ export const OWNER_TAGS = /^(legal|money)$/i
 export function markerFor(owner: string): RegExp {
   const who = ['owner', owner.trim().toLowerCase()].filter(Boolean).map(w => w.replace(/[^a-z0-9]/g, '')).filter(Boolean)
   return new RegExp(`needs[- ](?:${who.join('|')})(?:\\[([a-z-]+)\\])?\\**\\s*:\\**\\s*`, 'i')
+}
+
+// "Answers go to: <title> (<link>)", the first part of a needs-owner packet. Split it off before reading the ask.
+const ANSWERS = /^[`*_"\s]*answers go to:\**\s*(.*?)\s*\(((?:claude|codex|https):\/\/[^\s()|]+)\)[`*_"]*\s*(?:[|;—]\s*|\.\s+|$)/i
+export function splitAnswersTo(value: string): { answersTo?: AnswersTo; rest: string } {
+  const m = ANSWERS.exec(value)
+  if (m) return { answersTo: { title: m[1] || '', link: m[2] || '' }, rest: value.slice(m[0].length).trim() }
+  // a line without a usable link still never becomes the ask
+  const bare = /^[`*_"\s]*answers go to:[^|]*(?:\|\s*|$)/i.exec(value)
+  return { rest: bare ? value.slice(bare[0].length).trim() : value }
 }
 
 export function normKey(text: string): string {
@@ -108,7 +120,7 @@ export function parseReport(text: string, file: string, now: number, owner: stri
     }
     const m = marker.exec(line)
     if (!m || !at || now - at > DAY) continue
-    const value = line.slice(m.index + m[0].length).replace(/^[`"]+/, '').trim()
+    const { answersTo, rest: value } = splitAnswersTo(line.slice(m.index + m[0].length).replace(/^[`"]+/, '').trim())
     if (CLEARS.test(value)) { clears.push(at); continue }
     if (!value || NONE.test(value)) continue
     const parts = value.split(/\s+\|\s+/)
@@ -119,7 +131,9 @@ export function parseReport(text: string, file: string, now: number, owner: stri
     for (const piece of pieces) {
       if (piece.length < 4) continue
       const details = [pick ? first : '', ...parts.slice(1)].filter(Boolean).join(' | ')
+      const asker = /local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(answersTo?.link || '')?.[0]
       actions.push({
+        ...(answersTo ? { answersTo } : {}), ...(asker ? { sessionId: asker } : {}),
         key: `${name}:${normKey(piece)}`, source: name, ask: piece, details, at,
         links: linksIn(`${piece} ${parts.slice(1).join(' ')}`, dataRoot, home),
       })
@@ -177,6 +191,7 @@ export function dedupe(actions: Action[]): Action[] {
     for (const l of a.links) if (!have.links.some(h => h.target === l.target)) have.links.push(l)
     if (!have.sessionId && a.sessionId) have.sessionId = a.sessionId
     if (!have.options && a.options) have.options = a.options
+    if (!have.answersTo && a.answersTo) have.answersTo = a.answersTo
   }
   return kept
 }

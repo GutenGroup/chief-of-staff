@@ -26,6 +26,13 @@ BIG_PACKET = ("One [big] packet required, as a single question: Recommend, the h
               "Undo (for each action, or that it cannot be undone), After, Time.")
 TAG_RX = re.compile(r"\[(legal|money|big)\]", re.I)
 PRECHECK_MAX_AGE = 15 * 60
+# The first line of every ask (the role skills) names the session the answer goes to. It is never part of the ask: its
+# link and the session title must not count as a packet's link, tag or offer.
+ANSWERS_RX = re.compile(r"^[ \t>*_]*answers go to:.*(?:\n|$)", re.I | re.M)
+
+
+def strip_answers_line(text):
+    return ANSWERS_RX.sub("", str(text or ""))
 
 
 def home():

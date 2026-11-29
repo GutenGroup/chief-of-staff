@@ -5,6 +5,9 @@ Each surface has its own execution session, tools and runtime state. The owner's
 establish authority; the provider's name does not. Install the ChatGPT role skills and this repository (or the full
 Claude Code plugin) to use the helpers below.
 
+Every `codex-*` command prints its usage for `--help` or `-h`, and refuses an unknown argument (exit 2) without
+changing anything.
+
 ## Projects are containers; chats are the roles
 
 ```
@@ -19,6 +22,11 @@ The default preserves the original one-project-per-role layout. It does not star
 Choose a grouping that fits the owner's operation: a project per business or operating area can contain its product
 and growth COO chats, while a Chief of Staff project can contain the Chief and VPs. This is an option, not a required
 organization. Keep a distinct standing chat for each role.
+
+Each mirror names the skill file by its full path and tells Codex to read it first, so the role loads also when skill
+or plugin discovery is off (`codex exec --ignore-user-config`). It is the newest `SKILL.md` among the copies Codex
+installed (`~/.codex/plugins/cache`) and the one shipped beside `cos.py`. Run `codex-sync` after every update so the
+path follows the new version.
 
 Set `codex_workspace_map` to the path of a JSON object mapping canonical role folders to workspace names to group them.
 Unmapped roles retain their own projects. For example:
@@ -108,8 +116,8 @@ One line per run, newest on top (the newest 500 are kept), in `<fleet dir>/coo-r
 - 2030-01-01T00:07:00Z | status: green | done: ... | next: ... | needs-owner: none
 ```
 
-A run that fails writes one `status: red` line saying why. The Claude Chief of Staff's tick guard ignores `Codex*`
-report files, so these lines do not wake it.
+A run that fails writes one `status: red` line saying why. The Claude Chief of Staff's tick guard ignores this file (`codex_report_file`) and
+each `<Role>.Codex.md`, so these lines do not wake it.
 
 ## Cost
 

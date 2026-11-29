@@ -37,6 +37,7 @@ cos status                 mode, folders, projects, job queue
 comms.py outbox|permissions|allow|verify|channels   the Communication VP's helper (docs/COMMUNICATION-VP.md)
 cos precheck "<topic>"      search decisions, lessons, knowledge sources and recent reports before any ask or send (docs/AUTONOMY.md)
 cos page --title T --fact F [--decision Q --option O] [--no-open]   the owner's HTML answer page (below)
+cos answers-to              the "Answers go to" line for this session (docs/PAGE.md)
 cos overlay init           your private overlay, ~/.claude/cos-overlay (never overwrites; sets overlay_dir if unset)
 cos init                   create missing folders and starter files (never overwrites)
 cos add-project <Name> [--reports-to cos]   add a COO (default: reports to the Production VP)

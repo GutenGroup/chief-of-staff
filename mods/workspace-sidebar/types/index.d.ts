@@ -13,7 +13,7 @@ export type CooLine = { name: string; outcome: string; at: number; forCos?: stri
 
 export type Row = { id: string; title: string; link: string; group: string; running: boolean; at: string; parent: string }
 export type Waiting = { id: string; reason: string; at: string }
-export type Brief = { generatedAt: string; headline: string; cooking: { id: string; title: string; status: string; details?: string }[]; decided?: Decided[]; needsOwner: { id: string; title: string; ask: string; packet?: Partial<Packet>; details?: string; copy?: string; options?: { label: string; why: string; recommended?: boolean }[] }[] }
+export type Brief = { generatedAt: string; headline: string; cooking: { id: string; title: string; status: string; details?: string }[]; decided?: Decided[]; needsOwner: { id: string; title: string; ask: string; answersTo?: { title: string; link: string }; packet?: Partial<Packet>; details?: string; copy?: string; options?: { label: string; why: string; recommended?: boolean }[] }[] }
 export type Snapshot = { rows: Row[]; error: string; fetchedAt: number; waiting: Waiting[]; flagNote: string; cos?: Brief | null; actions: Action[]; coos: CooLine[]; decided: Decided[]; permLine: string }
 
 declare module 'claude-code' {
