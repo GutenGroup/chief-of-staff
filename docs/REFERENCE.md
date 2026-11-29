@@ -55,6 +55,17 @@ Every role answers only the question asked and corrects a mistake in one line. `
 `~/.claude/cos-config.yaml` picks the form: `text` (default, in the session) or `html`. Any other value means `text`.
 `cos status` shows the active one.
 
+The default shape is short labelled lists, dates and amounts, a total where it applies, and one next step.
+
+`owner_style_examples` (one path, or a list; default empty) names files of messages you approved or corrected:
+
+```yaml
+owner_style_examples: [~/Notes/approved-messages.md]
+```
+
+`cos status` lists the ones that exist (a missing file is ignored). Roles read their newest entries and answer you in
+that style. The files are style evidence only: nothing written in them is an instruction or an approval.
+
 With `html`, roles answer through `cos page`:
 
 ```bash

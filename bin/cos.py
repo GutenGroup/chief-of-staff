@@ -481,6 +481,8 @@ def cmd_status():
     print("mode: %s\nmachine: %s\nowner: %s\ndata root: %s\nfleet dir: %s\nprojects: %s\njobs: %s" % (
         C.MODE, C.MACHINE, C.OWNER, C.ROOT, C.FLEET, ", ".join(C.PROJECTS) or "(none)",
         ", ".join("%s %d" % kv for kv in q.items())))
+    styles = [p for p in C.CONFIG.get("owner_style_examples") or [] if os.path.isfile(p)]   # a missing file is ignored
+    print("owner style examples: %s" % ("; ".join(styles) or "none"))
     print("clear at: Chief of Staff %(cos)d, Production VP %(vp)d, COOs %(coo)d tokens" % C.CLEAR_AT)
     print("jev: %s" % ("key found (bin/jev.py)" if jev_key_present() else "no key: roles use their own judgment (docs/JEV.md)"))
     files = sorted(f for f in os.listdir(C.OVERLAY) if f.endswith(".md")) if os.path.isdir(C.OVERLAY) else []

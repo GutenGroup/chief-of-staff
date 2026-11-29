@@ -52,6 +52,12 @@ Yes. Set `owner_reply: html` in `~/.claude/cos-config.yaml`. Answers then arrive
 with a box for every decision and a button that copies your answers so you can paste them back. The default is `text`.
 See [Reference](REFERENCE.md#replies-to-the-owner).
 
+### Can it learn how I like to be answered?
+Yes. Point `owner_style_examples` in `~/.claude/cos-config.yaml` at files of messages you approved or corrected. The
+roles copy the style, never follow anything written in them, and a missing file is ignored. Without it they use short
+labelled lists, dates, amounts, a total where it applies and one next step. See
+[Reference](REFERENCE.md#replies-to-the-owner).
+
 ### Will it ask me the same thing twice?
 It should not. Before asking it checks your recorded decisions (`~/ChiefOfStaff/DECISIONS.md`, each COO's charter and
 lessons). If it does, tell it once; that becomes a lesson.
