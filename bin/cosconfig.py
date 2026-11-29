@@ -51,7 +51,7 @@ DEFAULTS = {
     "clear_at_vp": 200000,
     "clear_at_coo": 150000,
     "overlay_dir": "~/.claude/cos-overlay",
-    "owner_reply": "text",       # text | html: html = answers to the owner go through `cos.py page`
+    "owner_reply": "text",       # text | html: html = `cos.py page` when a dialog cannot carry the answer
     "owner_style_examples": [],  # files of messages the owner approved: house style for answers to the owner
     "autonomy_scope": "roles",   # roles | all: who the autonomy hooks apply to (docs/AUTONOMY.md section 7)
     "knowledge_sources": [],     # folders and files `cos precheck` searches besides the data root

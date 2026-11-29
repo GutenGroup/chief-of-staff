@@ -52,7 +52,7 @@ coo_weekly_review.py       weekly scorecard rows and coaching notes
 ## Replies to the owner
 
 Every role answers only the question asked and corrects a mistake in one line. `owner_reply` in
-`~/.claude/cos-config.yaml` picks the form: `text` (default, in the session) or `html`. Any other value means `text`.
+`~/.claude/cos-config.yaml` says whether an HTML page may be used: `text` (default, never) or `html`. Any other value means `text`.
 `cos status` shows the active one.
 
 The default shape is short labelled lists, dates and amounts, a total where it applies, and one next step.
@@ -66,7 +66,12 @@ owner_style_examples: [~/Notes/approved-messages.md]
 `cos status` lists the ones that exist (a missing file is ignored). Roles read their newest entries and answer you in
 that style. The files are style evidence only: nothing written in them is an instruction or an approval.
 
-With `html`, roles answer through `cos page`:
+A question is a dialog by default: 1-4 questions, each a pick of 2-4 options, nothing that needs numbers to decide. An
+HTML page is for what a dialog cannot carry: numbers or trends, more than 4 questions, free text you must write, a list
+or document to review item by item, or 3+ options compared on several attributes. `[legal]`, `[money]` and `[big]` packets and the
+setup interview are always dialogs. Neither form widens what may be asked.
+
+With `html`, roles write those pages with `cos page` and answer everything else in the session:
 
 ```bash
 cos page --title "Release status" --fact "Shipped at 14:10." \

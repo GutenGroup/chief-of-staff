@@ -21,10 +21,16 @@ Setup and housekeeping
   cos.py actions <findings.json>    sort transcript findings into run (small, reversible, with an undo line) and held
                                     (everything else, one packet); writes needs-input/action-queue.json
   cos.py actions clear <key>...     drop held actions the owner answered
-  cos.py page --title T [--fact F]... [--decision Q [--option O]...]... [--out FILE] [--no-open]
-                                    write one short HTML answer page for the owner (only what is given here; checkboxes
-                                    and a text box per decision; a copy button for the answers) and open it in the
-                                    default browser. Used for replies when the config says owner_reply: html
+  cos.py page --title T [--answer A] [--fact F]... [--table "H1 | H2" [--row "a | b"]...]...
+              [--bar-chart T | --line-chart T [--unit U] [--point "Label = 12"]...]...
+              [--decision Q | --decision-many Q [--option O]...]... [--spec FILE.json] [--out FILE] [--no-open]
+                                    write one HTML answer page for the owner (only what is given here: facts, tables,
+                                    charts, per decision radio buttons (pick one) or checkboxes (--decision-many) and a
+                                    text box, a copy button for the answers). It opens in the default browser only when
+                                    it asks at least one question; the title says in one line why it opened. Never
+                                    opens with --no-open or COS_NO_OPEN=1. For what a dialog cannot carry (numbers and
+                                    trends, more than 4 questions, free text, item-by-item review); themed by
+                                    <overlay_dir>/page-theme/ when present (docs/PAGE.md)
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
@@ -63,7 +69,6 @@ Kill switch for run-jobs: touch ~/.claude/cos-jobs-off
 import datetime
 import glob
 import hashlib
-import html
 import json
 import os
 import pathlib
@@ -1185,82 +1190,21 @@ def cmd_actions(rest):
 
 
 # ---------------------------------------------------------------- owner reply page
-PAGE_USAGE = ('usage: cos page --title "<title>" [--fact "<line>"]... [--decision "<question>" [--option "<choice>"]...]... '
-              "[--out <file.html>] [--no-open]")
-URL_RX = re.compile(r"""(https?://[^\s<>"']*[^\s<>"'.,;:!?)\]])""")
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>%(title)s</title>
-<style>
-:root{color-scheme:light dark}
-body{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:44rem;margin:2rem auto;padding:0 16px;background:Canvas;color:CanvasText}
-h1{font-size:1.35rem}li,legend,label,p{white-space:pre-wrap;overflow-wrap:anywhere}
-fieldset{border:1px solid GrayText;border-radius:8px;margin:0 0 1rem;min-width:0}legend{font-weight:600}
-label{display:block;margin:.35rem 0}textarea{box-sizing:border-box;width:100%%;min-height:3.5rem;font:inherit}
-button{font:inherit;font-weight:600;padding:.55rem 1.1rem}#out{margin-top:1rem;min-height:12rem}
-</style></head><body>
-<h1>%(title)s</h1>
-%(body)s</body></html>
-"""
-PAGE_COPY = """<p><button type="button" id="copy">Copy answers</button> <span id="said" role="status"></span></p>
-<textarea id="out" readonly hidden aria-label="Your answers as text"></textarea>
-<script>
-(function () {
-  var out = document.getElementById("out"), said = document.getElementById("said");
-  function text() {
-    var lines = [document.querySelector("h1").textContent];
-    document.querySelectorAll("fieldset").forEach(function (f, i) {
-      var picked = Array.prototype.map.call(f.querySelectorAll("input:checked"), function (b) { return b.value; });
-      var note = f.querySelector("textarea").value.trim();
-      lines.push("", (i + 1) + ". " + f.querySelector("legend").textContent);
-      if (picked.length) lines.push("Choice: " + picked.join("; "));
-      if (note) lines.push("Answer: " + note);
-      if (!picked.length && !note) lines.push("(no answer)");
-    });
-    return lines.join("\\n");
-  }
-  function byHand() {
-    out.hidden = false; out.value = text(); out.focus(); out.select();
-    var ok = false;
-    try { ok = document.execCommand("copy"); } catch (e) {}
-    said.textContent = ok ? "Copied." : "Press Cmd+C (Ctrl+C) to copy the selected text.";
-  }
-  document.getElementById("copy").addEventListener("click", function () {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text()).then(function () { out.hidden = true; said.textContent = "Copied."; }, byHand);
-    } else byHand();
-  });
-})();
-</script>
-"""
-
-
-def _html(text):
-    """Escaped text; http(s) addresses become links."""
-    parts = URL_RX.split(text)
-    return "".join('<a href="%s" rel="noreferrer">%s</a>' % ((html.escape(p),) * 2) if i % 2 else html.escape(p)
-                   for i, p in enumerate(parts))
-
-
-def render_page(title, facts, decisions):
-    body = ""
-    if facts:
-        body += "<ul>\n%s</ul>\n" % "".join("<li>%s</li>\n" % _html(f) for f in facts)
-    for question, options in decisions:
-        boxes = "".join('<label><input type="checkbox" value="%s"> %s</label>\n' % (html.escape(o), html.escape(o))
-                        for o in options)
-        body += ('<fieldset><legend>%s</legend>\n%s<textarea aria-label="Your answer" placeholder="Your answer">'
-                 "</textarea></fieldset>\n" % (_html(question), boxes))
-    if decisions:
-        body += PAGE_COPY
-    return PAGE % {"title": html.escape(title), "body": body}
+PAGE_USAGE = ('usage: cos page --title "<title>" [--answer "<line>"] [--fact "<line>"]... '
+              '[--table "<col> | <col>" [--row "<cell> | <cell>"]...]... '
+              '[--bar-chart|--line-chart "<title>" [--unit "<unit>"] [--point "<label> = <number>"]...]... '
+              '[--decision|--decision-many "<question>" [--option "<choice>"]...]... [--spec <page.json>] [--out <file.html>] '
+              '[--no-open]')
+PAGE_FLAGS = ("--title", "--answer", "--fact", "--table", "--row", "--bar-chart", "--line-chart", "--unit", "--point",
+              "--decision", "--decision-many", "--option", "--spec", "--out")
 
 
 def open_in_browser(path):
-    """The owner's default browser. False when nothing could be started."""
+    """The owner's default browser. False when nothing could be started.
+    COS_OPEN_CMD names another program to call with the path instead (tests point it at a logging stub)."""
     try:
+        if os.environ.get("COS_OPEN_CMD"):
+            return subprocess.run([os.environ["COS_OPEN_CMD"], path], timeout=30).returncode == 0
         if sys.platform == "darwin":
             return subprocess.run(["/usr/bin/open", path], timeout=30).returncode == 0
         if os.name == "nt":
@@ -1274,44 +1218,94 @@ def open_in_browser(path):
 
 
 def cmd_page(rest):
-    show = "--no-open" not in rest   # read first, so a missing value can never swallow it and open a page
+    import cos_page as P
+    # Read first, so a missing value can never swallow it and open a page. COS_NO_OPEN=1 holds even if parsing breaks.
+    show = "--no-open" not in rest and os.environ.get("COS_NO_OPEN", "") not in ("1", "true", "yes")
     rest = [a for a in rest if a != "--no-open"]
-    title, facts, decisions, out = "", [], [], ""
-    i = 0
-    while i < len(rest):
-        flag = rest[i]
-        value = rest[i + 1] if i + 1 < len(rest) else ""
-        value = value.encode("utf-8", "replace").decode("utf-8").strip()
-        if flag not in ("--title", "--fact", "--decision", "--option", "--out") or not value \
-                or (flag == "--option" and not decisions):
-            print(PAGE_USAGE)
-            return 2
-        if flag == "--title":
-            title = value
-        elif flag == "--fact":
-            facts.append(value)
-        elif flag == "--decision":
-            decisions.append((value, []))
-        elif flag == "--option":
-            decisions[-1][1].append(value)
-        else:
-            out = os.path.abspath(os.path.expanduser(value))
-        i += 2
-    if not title or not (facts or decisions):
+    pg = {"title": "", "answer": "", "facts": [], "tables": [], "charts": [], "decisions": []}
+    out, spec, last = "", "", None   # last: the table or chart a --row / --point / --unit belongs to
+    split = lambda v: [c.strip() for c in v.split("|")]  # noqa: E731
+    try:
+        i = 0
+        while i < len(rest):
+            flag = rest[i]
+            value = rest[i + 1] if i + 1 < len(rest) else ""
+            value = value.encode("utf-8", "replace").decode("utf-8").strip()
+            if flag not in PAGE_FLAGS or not value:
+                raise ValueError(None)
+            if flag in ("--option",) and not pg["decisions"]:
+                raise ValueError(None)
+            if flag == "--title":
+                pg["title"] = " ".join(value.split())
+            elif flag == "--answer":
+                pg["answer"] = value
+            elif flag == "--fact":
+                pg["facts"].append(value)
+            elif flag == "--table":
+                last = {"caption": "", "columns": split(value), "rows": []}
+                pg["tables"].append(last)
+            elif flag == "--row":
+                if not (last and "rows" in last):
+                    raise ValueError(None)
+                last["rows"].append(split(value))
+            elif flag in ("--bar-chart", "--line-chart"):
+                last = {"type": flag[2:-6], "title": " ".join(value.split()), "unit": "", "x": "", "y": "",
+                        "points": []}
+                pg["charts"].append(last)
+            elif flag in ("--point", "--unit"):
+                if not (last and "points" in last):
+                    raise ValueError(None)
+                if flag == "--unit":
+                    last["unit"] = value
+                else:
+                    last["points"].append(P.parse_point(value))
+            elif flag in ("--decision", "--decision-many"):
+                pg["decisions"].append({"question": value, "options": [], "many": flag == "--decision-many"})
+            elif flag == "--option":
+                pg["decisions"][-1]["options"].append(value)
+            elif flag == "--spec":
+                spec = os.path.abspath(os.path.expanduser(value))
+            else:
+                out = os.path.abspath(os.path.expanduser(value))
+            i += 2
+        if spec:
+            loaded = P.load_spec(spec)
+            for k in ("title", "answer"):
+                pg[k] = pg[k] or loaded[k]
+            for k in ("facts", "tables", "charts", "decisions"):
+                pg[k] = loaded[k] + pg[k]
+        for t in pg["tables"]:
+            if not t["rows"]:
+                raise ValueError("a table needs at least one --row")
+        for c in pg["charts"]:
+            P.check_chart(c)
+    except ValueError as e:
+        if e.args and e.args[0]:
+            print("cos page: %s" % e.args[0])
         print(PAGE_USAGE)
         return 2
-    page = render_page(title, facts, decisions)
+    if not pg["title"] or not any(pg[k] for k in ("answer", "facts", "tables", "charts", "decisions")):
+        print(PAGE_USAGE)
+        return 2
+    css, logo, note = P.load_theme(C.OVERLAY)
+    page = P.render_page(pg["title"], pg["facts"], pg["decisions"], answer=pg["answer"], tables=pg["tables"],
+                         charts=pg["charts"], theme=(css, logo))
     if out:
         atomic_write(out, page)
     else:
         stem = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + (
-            re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "answer")
+            re.sub(r"[^a-z0-9]+", "-", pg["title"].lower()).strip("-")[:40] or "answer")
         out, n = os.path.join(FLAGS, "pages", stem + ".html"), 1
         while not write_new(out, page):
             n += 1
             out = os.path.join(FLAGS, "pages", "%s-%d.html" % (stem, n))
+    print("theme: %s" % note)
     print("page: %s" % out)
-    if show:
+    if not show:
+        print("not opened: opening is off (--no-open or COS_NO_OPEN=1)")
+    elif not pg["decisions"]:
+        print("not opened: the page asks the owner nothing (no --decision); a page opens only for a real question")
+    else:
         print("opened in the default browser" if open_in_browser(out) else "not opened: give the owner the path above")
     return 0
 

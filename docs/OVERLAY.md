@@ -41,6 +41,11 @@ Write plain rules, one per line:
 - Ask me before anything that emails a customer.
 ```
 
+## Your look on the answer page
+
+A `page-theme/` folder in the overlay (a `theme.css`, optionally a `logo.svg`) gives the owner's answer page your
+colours, type and logo. See [The answer page](PAGE.md#light-dark-and-your-own-theme).
+
 ## Overlay or pull request?
 
 | Goes in your overlay | Goes upstream as a pull request |
