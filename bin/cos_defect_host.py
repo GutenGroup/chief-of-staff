@@ -60,6 +60,12 @@ class DefectHost:
                 return dict(pending,gaps=['defect_readback_incomplete'])
             result = self.coordinator.defect_transition(task_id,self.surface,self.owner_id,claim['receipt_id'],
                 event=copy.deepcopy(event), roster=roster, trusted_receipts=proofs)
+            if result.get('accepted') is True:
+                by_id={p['receipt_id']:p for p in proofs}
+                digest=event_digest([event,[by_id[rid] for rid in event['receipt_ids']]])
+                history=(result.get('workflow') or {}).get('events',[])
+                if not any(type(row) is dict and row.get('event_id')==event.get('event_id') and row.get('digest')==digest for row in history):
+                    return dict(pending,gaps=['defect_authority_readback_differs'])
         except Exception:
             return dict(pending,gaps=['defect_readback_unavailable'])
         result['claim_retained'] = True
