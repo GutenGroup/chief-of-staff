@@ -562,7 +562,7 @@ class LocalTest(unittest.TestCase):
     def test_crosshost_cloud_symlink_hardlink_and_alias_collisions_refused(self):
         with self.assertRaises(ValueError):
             self.make(storage_scope='cross-host')
-        cloud = self.root / 'CloudStorage'
+        cloud = self.root / 'cloudstorage'
         cloud.mkdir()
         with self.assertRaises(ValueError):
             learning.LearningLocal(cloud, {'Acme': 'COO_LESSONS.md'}, 'owner-a', 'brain-a')

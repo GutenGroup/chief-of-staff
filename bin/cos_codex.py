@@ -63,7 +63,7 @@ def child_env():
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "CODEX_HOME") if k in os.environ}
     env["PATH"] = os.pathsep.join([os.path.dirname(codex_bin()), "/usr/bin", "/bin", "/usr/sbin", "/sbin",
                                    "/opt/homebrew/bin", "/usr/local/bin"])
-    env.update(COS_CAPTURE_ORIGIN="machine", GUTENOS_CAPTURE_ORIGIN="machine")
+    env.update(COS_CAPTURE_ORIGIN="machine")
     return env
 
 
