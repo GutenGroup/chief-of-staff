@@ -22,6 +22,10 @@ job_repo_roots: []        # fleet mode only: folders a queued job may work in, e
 # its file after its own text and the overlay wins on conflict. Updates never touch it. See docs/REFERENCE.md.
 overlay_dir: ~/.claude/cos-overlay
 
+# How the roles answer you. text = in the session (default). html = a short page with answer boxes and a copy button,
+# opened in your own browser (cos page). Any other value means text.
+owner_reply: text
+
 # Who the autonomy hooks (ask gate, stop guard, pushback catcher; docs/AUTONOMY.md section 7) apply to.
 #   roles = only the sessions listed in ~/.claude/needs-input/roles.json: {"sessions": {"<session id>": "<role>"}}
 #   all   = every session on this computer. Touch ~/.claude/cos-autonomy-off to switch the hooks off.
