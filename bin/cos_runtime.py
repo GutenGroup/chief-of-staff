@@ -507,10 +507,13 @@ def main(argv=None):
             if not workspace.get('projectRoot'):
                 raise ValueError('Approved workspace needs an unambiguous canonical root')
             role['workspace']=workspace
-        cos_activation.prepare_workspaces(roles,C.RUNTIME)
+        pauses=lambda:cos_activation.load_role_pauses(C.surface_state_dir(args.surface),roles,args.surface)
+        paused=pauses()
+        active_roles=[r for r in roles if r['role'] not in paused]
+        cos_activation.prepare_workspaces(active_roles,C.RUNTIME)
         host_command=json.loads(args.host_command) if args.host_command else C.CONFIG.get('activation_host_command')
         if host_command:
-            result=cos_activation.drive(roles,cos_activation.CommandHost(host_command,args.surface,registry_path=args.registry or C.CONFIG.get(args.surface+'_role_registry') or C.CONFIG.get('role_registry')))
+            result=cos_activation.drive(roles,cos_activation.CommandHost(host_command,args.surface,registry_path=args.registry or C.CONFIG.get(args.surface+'_role_registry') or C.CONFIG.get('role_registry')),pauses=pauses)
         else:
             if not args.snapshot:
                 parser.error('Invoked Chief must capture actual native inventory or use a configured supported host adapter')
@@ -534,19 +537,19 @@ def main(argv=None):
             if catalog_path.exists() and active_path.exists():
                 catalog,active=read(catalog_path),read(active_path)
                 policy=policy_core.load_policy(C.TASK_POLICY_FILE if Path(C.TASK_POLICY_FILE).exists() else None)
-                for role in roles:
+                for role in active_roles:
                     task_class=role['task_class']
                     selections[task_class]=selection(task_class,args.surface,catalog,policy,active,
                                                        task_id='chief-of-staff:activate:'+role['role'])
             if catalog_path.exists(): snapshot['catalogVersion']=read(catalog_path).get('version')
-            result=cos_activation.plan(roles,snapshot,registry,selections)
+            result=cos_activation.plan(roles,snapshot,registry,selections,pauses=paused)
             result['registryPath']=str(Path(registry_path).expanduser())
             result['executor']='invoked-chief-of-staff-native-tools'
-            result['continueAutomatically']=not result['activated']
-            if not catalog_path.exists():
+            if active_roles and not catalog_path.exists():
                 result['actions'].insert(0,{'kind':'refresh_catalog','surface':args.surface,
                      'catalogDirectory':C.CATALOG_DIR,'requiresActualProviderEvidence':True,
                      'instruction':'Use supported provider catalog API or bounded canonical-alias resolution probe; preserve user auth/config. Persist source/timestamp and supported efforts. Do not approve candidates from catalog support.'})
+            result['continueAutomatically']=bool(result['actions'])
         write(args.output,result)
         print(json.dumps(result,indent=2))
         return 0 if result.get('activated') else 2
