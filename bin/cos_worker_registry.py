@@ -23,6 +23,8 @@ def _archived_ids(value):
     if isinstance(value, dict):
         if _text(value.get('threadId')):
             result.add(_identity(value))
+        elif _text(value.get('id')) and ('hostId' in value or value.get('kind') in ('codex', 'chatgpt')):
+            result.add((value.get('hostId', 'local'), value['id']))
         for key, item in value.items():
             if key in ('threadIds', 'archivedThreadIds') and isinstance(item, list):
                 result.update(('local', x) for x in item if _text(x))

@@ -62,3 +62,7 @@ class WorkerRegistryTests(unittest.TestCase):
         self.assertEqual(self.call()['gaps'],['duplicate_role_chat_identity'])
         self.registry['roles'].pop();self.registry['chief']['threadId']='coo'
         self.assertEqual(self.call()['gaps'],['duplicate_role_chat_identity'])
+
+    def test_native_archive_manifest_chat_rows_use_observed_id_field(self):
+        manifest={'keep':['other'], 'chats':[{'id':'worker','hostId':'local','kind':'codex','status':'active'}]}
+        self.assertEqual(self.call(archive_manifest=manifest)['gaps'],['archived_worker_must_not_restore'])
