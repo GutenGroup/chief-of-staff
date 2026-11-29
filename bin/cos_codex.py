@@ -294,7 +294,29 @@ def prepend(path, line):
     os.replace(tmp, path)
 
 
+def arg_gate(name, usage, rest, switches, valued=()):
+    """None when every argument is known. Otherwise the exit code, before anything is read or changed: 0 after
+    --help or -h, 2 for an unknown argument or an option without its value."""
+    if "--help" in rest or "-h" in rest:
+        print("usage: cos.py %s %s" % (name, usage))
+        return 0
+    i = 0
+    while i < len(rest):
+        if rest[i] in switches:
+            i += 1
+        elif rest[i] in valued and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+            i += 2
+        else:
+            print("%s: unknown argument or missing value: %s; nothing changed\nusage: cos.py %s %s"
+                  % (name, rest[i], name, usage))
+            return 2
+    return None
+
+
 def cmd_report(rest):
+    stop = arg_gate("codex-report", "[--dry-run]", rest, ("--dry-run",))
+    if stop is not None:
+        return stop
     dry = "--dry-run" in rest
     lock_dir = os.path.expanduser("~/.claude/needs-input")
     os.makedirs(lock_dir, exist_ok=True)
@@ -436,6 +458,9 @@ def remove_folder(project):
 
 
 def cmd_sync(rows, vps, rest):
+    stop = arg_gate("codex-sync", "[--check|--dry-run]", rest, ("--check", "--dry-run"))
+    if stop is not None:
+        return stop
     check, dry = "--check" in rest, "--dry-run" in rest
     if not os.path.isfile(C.config_path()) or not os.path.isdir(os.path.join(C.ROOT, "Context")):
         print("codex-sync: no config or no data root (%s, %s): nothing changed" % (C.config_path(), C.ROOT))
@@ -479,6 +504,13 @@ def cmd_sync(rows, vps, rest):
 
 # ---------------------------------------------------------------- schedule (macOS launchd)
 def cmd_schedule(rest):
+    usage = "[--install|--remove] [--minutes 7,37] [--python PATH]"
+    stop = arg_gate("codex-schedule", usage, rest, ("--install", "--remove"), ("--minutes", "--python"))
+    if stop is None and "--install" in rest and "--remove" in rest:
+        print("codex-schedule: --install and --remove exclude each other; nothing changed")
+        stop = 2
+    if stop is not None:
+        return stop
     def opt(name, default):
         return rest[rest.index(name) + 1] if name in rest and rest.index(name) + 1 < len(rest) else default
     path = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)

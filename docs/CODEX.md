@@ -4,6 +4,9 @@ Claude stays the lead: it runs the schedules, sends and merges. Codex gets two t
 there is one copy of every role's memory. You need the ChatGPT edition installed (README, "ChatGPT edition") and this
 repository (or the Claude Code plugin, which contains it).
 
+Every `codex-*` command prints its usage for `--help` or `-h`, and refuses an unknown argument (exit 2) without
+changing anything.
+
 ## One Codex project per role
 
 ```

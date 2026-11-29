@@ -146,6 +146,28 @@ class CodexTest(unittest.TestCase):
         self.run_cos("codex-report")
         self.assertIn("SKIP", self.run_cos("tick-peek"))
 
+    def test_codex_commands_print_help_and_refuse_unknown_arguments_without_changes(self):
+        def snapshot():
+            out = {}
+            for d, _dirs, files in os.walk(self.home):
+                out[d] = None
+                for f in files:
+                    with open(os.path.join(d, f), "rb") as fh:
+                        out[os.path.join(d, f)] = fh.read()
+            return out
+
+        before = snapshot()
+        for cmd in ("codex-sync", "codex-report", "codex-schedule"):
+            for flag in ("--help", "-h"):
+                self.assertIn("usage: cos.py " + cmd, self.run_cos(cmd, flag))
+            for bad in (["--hepl"], ["extra"], ["--dry-run", "--force"]):
+                self.assertIn("nothing changed", self.run_cos(cmd, *bad, rc=2))
+        # help wins over an action flag; a bad value or both actions never act (HOME is the temp folder)
+        self.run_cos("codex-schedule", "--install", "--help")
+        for bad in (["--minutes"], ["--python", "--install"], ["--install", "--remove"], ["--remove", "--nope"]):
+            self.run_cos("codex-schedule", *bad, rc=2)
+        self.assertEqual(snapshot(), before)
+
     def test_sync_mirrors_roles_and_removes_only_its_own(self):
         hand = {"id": "h1", "name": "Acme COO", "roots": [{"path": self.p("mine")}], "metadata": {}}
         json.dump([hand], open(self.p("projects.json"), "w"))
