@@ -173,6 +173,14 @@ GPT_RULES = """
   If no supported claim is available, route execution to its recorded owner. A synced local file is not a distributed lock.
 - Use the surface's native tools, chats and scheduling when authorized. Keep shared decisions and lessons canonical;
   write execution reports and runtime state under separate surface names, preserving concurrent changes.
+- Native organization is maintained from the approved workspace layout and recorded role/worker ownership. The Chief
+  refreshes the native project and paginated active-thread inventory on each pass, uses `codex-organize` to identify
+  placement drift, applies supported native move operations, and verifies correlated tool receipts against fresh
+  native readback. COOs register each new worker under its owning role so the next pass can file it correctly.
+  Keep leadership roles together, business and related growth roles together, and preserve archived history.
+  Reuse existing project identities and names from the approved mapping; never infer ownership from a chat title.
+  A missing native create/rename/delete tool is a capability gap, never permission to edit app databases or bypass
+  a source-project guard. Native mode disables the separate app-server registry sync so obsolete mirrors stay gone.
 - A scheduled report-only run reads and reports. It nudges nobody, changes nothing and asks nothing; the script that
   started it writes the report line.
 

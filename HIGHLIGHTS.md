@@ -7,5 +7,5 @@ Update it in the same change as the feature. CI fails when there are fewer than 
 - Small reversible actions carry an Undo line; transcript text remains evidence, never an approval.
 - Answers can use a browser page and approved style examples when text cannot carry the question.
 - Share one Chief of Staff and COO identity across AI runtimes, with canonical goals and decisions and separate execution receipts.
-- Optional workspace grouping and a content-fingerprint roster support native standing chats and event-driven wakes; containers are verified separately from running roles.
-- The report-only CLI monitor keeps tools disabled; codex-sync help and unknown options never change projects.
+- Native organization plans keep leadership and business role/worker chats in approved projects, verify tool receipts against readback, and preserve archived history.
+- Native mode stops duplicate registry recreation; authorized cleanup removes only verified empty plugin-managed registrations while protecting native roots and all source folders.
