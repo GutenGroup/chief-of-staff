@@ -79,3 +79,14 @@ plugin_maintenance_role: Chief_of_Staff_Plugin
 # codex_validation_receipts: /absolute/path/to/genuine-codex-quality-receipts.json
 # claude_validation_receipts: /absolute/path/to/genuine-claude-quality-receipts.json
 # claude_catalog_command: ["/absolute/path/to/canonical-model-catalog-adapter"]
+
+# macOS CLI/session fallback when native role persistence or scheduling is unavailable.
+# One per-user controller; existing native role identities must not be cloned.
+cli_controller_label: com.chiefofstaff.controller
+cli_controller_seconds: 1800   # shared maintenance period: finite whole seconds >= 60
+cli_controller_poll_seconds: 60  # cheap OS preflight; model work still requires a due shared lease
+# owner_model_picks_file: /absolute/path/to/explicit-owner-model-records.json
+
+# Optional shared fixed-schedule epoch, identical on every enabled surface/host.
+# Bind to the established scheduler record when one exists; never derive from local wake time.
+# maintenance_schedule_anchor: 0

@@ -66,6 +66,8 @@ class CosTest(unittest.TestCase):
             env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
         env.pop("COS_DATA_ROOT", None)
+        # These subprocesses use a fake external provider, never a nested real CLI.
+        env.pop("CLAUDECODE", None)
         for k in list(env):   # never the real session the tests happen to run in
             if k.startswith(("CLAUDE_", "CODEX_", "COS_SESSION_")) or k in ("XDG_CONFIG_HOME", "APPDATA"):
                 del env[k]
@@ -527,6 +529,26 @@ class CosTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.p("data","fleet","coo-reports","jobs","Acme.box1.md")))
         queued=glob.glob(self.p("data","fleet","inbox","box1","*.md"))
         self.assertEqual(len(queued),1)
+
+    def test_held_legacy_job_does_not_starve_new_native_job(self):
+        self.seed_worker_policy();self.run_cos('init')
+        self.run_cos('submit',self.write_job('type: job\nproject: Acme\nclass: code\n\nLegacy work.\n'))
+        inbox=self.p('data','fleet','inbox','box1')
+        legacy=glob.glob(os.path.join(inbox,'*.md'))[0]
+        os.rename(legacy,os.path.join(inbox,'000-legacy.md'))
+        self.run_cos('submit',self.write_job('type: job\nproject: Acme\nclass: search\nexecution_profile: native-user-config\ntask_id: new-search\n\nFind primary source.\n'))
+        result=self.run_cos('run-jobs')
+        self.assertIn('worker-policy-unavailable',result.stdout)
+        self.assertIn('executed-unverified',result.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(inbox,'000-legacy.md')))
+        self.assertEqual(len(glob.glob(os.path.join(inbox,'*.md'))),1)
+
+    def test_worker_surface_filter_preserves_other_surface_queue(self):
+        self.run_cos('init')
+        self.run_cos('submit',self.write_job('type: job\nproject: Acme\nclass: search\nsurface: claude\nexecution_profile: native-user-config\ntask_id: surface-job\n\nFind primary source.\n'))
+        before=glob.glob(self.p('data','fleet','inbox','box1','*.md'))
+        self.run_cos('run-jobs','--surface','codex')
+        self.assertEqual(glob.glob(self.p('data','fleet','inbox','box1','*.md')),before)
 
     def test_job_repo_must_be_under_allowed_roots(self):
         self.seed_worker_policy()

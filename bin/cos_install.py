@@ -199,6 +199,8 @@ def restore_config(path, previous, published):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--surface", choices=("claude", "codex"), required=True)
+    parser.add_argument("--activation-mode", choices=("auto", "native", "cli"),
+                        help="Invoked host selects native tools or the supported CLI controller")
     parser.add_argument("--primary-surface", choices=("claude", "codex"))
     parser.add_argument("--enabled-surfaces", type=lambda s: s.split(","))
     parser.add_argument("--runtime-dir")
@@ -224,6 +226,31 @@ def main(argv=None):
             if args.runtime_dir and Path(os.path.expanduser(args.runtime_dir)).absolute() != Path(os.path.expanduser(configured_runtime)).absolute():
                 raise ValueError("existing runtime_dir is preserved")
             runtime = Path(os.path.expanduser(configured_runtime)).absolute()
+            # launchd retains COS_CONFIG, not the invoking shell's XDG environment.
+            # Persist resolved local paths so an isolated/custom install stays isolated.
+            text=published.decode('utf-8')
+            resolved={'runtime_dir':str(runtime),'coordination_dir':str(neutral/'coordination'),
+                      'catalog_dir':str(neutral/'catalogs'),'task_policy_file':str(neutral/'task-policy.json')}
+            if not cfg.get('state_dir'):
+                for surface in cfg['enabled_surfaces']:
+                    default=(str(Path.home()/'.claude/needs-input') if config.absolute()==(Path.home()/'.claude/cos-config.yaml').absolute() and surface=='claude'
+                             else str(neutral/'state'/surface))
+                    resolved[surface+'_state_dir']=default
+            for key,value in resolved.items():
+                if not cfg.get(key):text=replace_setting(text,key,value)
+            if text.encode('utf-8')!=published:
+                if config.read_bytes()!=published:raise ValueError('Configuration changed concurrently; runtime paths were preserved')
+                if previous is not None:
+                    shutil.copy2(config,config.with_name(config.name+'.bak-runtime-paths-'+uuid.uuid4().hex[:12]))
+                fd,temporary=tempfile.mkstemp(prefix='.config-paths-',dir=config.parent)
+                try:
+                    with os.fdopen(fd,'w',encoding='utf-8') as handle:handle.write(text)
+                    C.load(temporary)
+                    os.replace(temporary,config)
+                finally:
+                    if os.path.exists(temporary):os.unlink(temporary)
+                published=config.read_bytes()
+                cfg=C.load(str(config))
             copy_runtime(Path(__file__).resolve().parent.parent, runtime)
         except Exception:
             if previous != published:
@@ -254,11 +281,18 @@ def main(argv=None):
                                str(neutral / "state" / args.surface)))
         activation_dir.mkdir(parents=True, exist_ok=True)
         activation_request = activation_dir / "activation-request.json"
-        request = {"type":"runtime-activation", "surface":args.surface, "status":"pending",
-                   "executor":"invoked-chief-of-staff", "config":str(config),
+        activation_mode = args.activation_mode or cfg.get("activation_mode", "auto")
+        request = {"type":"runtime-activation", "surface":args.surface, "status":"pending", "mode":activation_mode,
+                   "executor":"supported-cli-host-controller" if activation_mode == "cli" else "invoked-chief-of-staff", "config":str(config),
                    "instructions":"Continue automatically with actual native tools: refresh catalog, run bounded class quality probes, persist canonical roles/workspace identities, install one shared-lease maintenance schedule and verify an actual turn. Use runtime activate plans; never substitute manual owner setup or claim installed files are running roles."}
         activation_request.write_text(json.dumps(request, indent=2) + "\n", encoding="utf-8")
-        if cfg.get("activation_host_command"):
+        if activation_mode == "cli":
+            activated = subprocess.run([sys.executable, str(runtime / "bin/cos_cli_host.py"), "install",
+                           "--surface", args.surface, "--output", str(activation_dir / "cli-controller-install.json")],
+                           env=env, cwd=str(Path.home()))
+            if activated.returncode not in (0,2):
+                return activated.returncode
+        elif cfg.get("activation_host_command"):
             activated = subprocess.run([sys.executable, str(runtime / "bin/cos_runtime.py"), "activate",
                            "--surface", args.surface, "--host-command", json.dumps(cfg["activation_host_command"]),
                            "--output", str(activation_dir / "activation-result.json")], env=env, cwd=str(Path.home()))
@@ -269,9 +303,11 @@ def main(argv=None):
                    "nativeEntrypointLinksAdded": links,
                    "settingsChanged": False, "hooksEnabled": False, "permissionsChanged": False,
                    "nativeChatsStarted": False, "nativeScheduleStarted": False,
-                   "activationRequest":str(activation_request), "activationExecutor":"invoked-chief-of-staff"}
+                   "activationRequest":str(activation_request), "activationMode":activation_mode,
+                   "activationExecutor":request["executor"],
+                   "cliControllerRequested":activation_mode == "cli"}
         print(json.dumps(receipt, indent=2))
-        print("Invoked Chief of Staff: continue the activation request now with supported native tools; verify actual readback before reporting activation complete.")
+        print("Invoked Chief of Staff: continue the activation request with the selected supported host; verify actual role and scheduler readback before reporting activation complete.")
     return 0
 
 

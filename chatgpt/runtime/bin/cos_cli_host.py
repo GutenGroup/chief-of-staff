@@ -1,0 +1,1365 @@
+#!/usr/bin/env python3
+"""macOS CLI-host fallback for a fresh Claude-only or Codex-only install.
+
+Coverage is CLI sessions plus filesystem workspaces. It is never native desktop project/sidebar coverage and
+never writes nativeVerification. An existing native role registry always wins: this module returns
+`use_native_host` instead of cloning it.
+
+  install --surface claude|codex --output PATH   write + bootstrap one per-user LaunchAgent (no provider call)
+  tick    --surface auto|claude|codex --output PATH   what the LaunchAgent runs
+  status  --output PATH                          installed vs actually-run, requested/accepted/observed
+
+A tick, in order: refresh/probe the catalog, validate each leadership class with one candidate attempt, provision
+CLI role sessions once (bootstrap claim), then under the global fixed-slot `chief-of-staff:maintenance` claim run
+the Chief session and wake roles whose canonical sources changed. Anything unsupported is a structured pending
+action, never a green.
+
+Production state lives in cosconfig.surface_state_dir(surface)/cli-host/<surface>/ (never a synced folder).
+Canonical goals/decisions are only read from ROOT/FLEET. Standard library plus the sibling cos_* modules.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import cos_adapters  # noqa: E402
+import cos_activation  # noqa: E402
+import cos_task_policy as policy_core  # noqa: E402
+import cos_runtime as runtime_core  # noqa: E402
+from cos_coordination import Coordinator  # noqa: E402
+
+LABEL = "com.chiefofstaff.controller"
+MAINTENANCE_TASK = "chief-of-staff:maintenance"
+MIN_SECONDS, DEFAULT_SECONDS = 60, 1800
+CLASSES = ("chief", "judgment", "verification", "coo_routine")
+CLAUDE_CATALOG_PARSER = 2
+SYNCED = ("dropbox", "cloudstorage", "google drive", "onedrive", "icloud")
+SKILLS = {"Chief_of_Staff": "chief-of-staff", "Production_VP": "production-vp", "Communication_VP": "communication-vp"}
+COVERAGE = {"kind": "cli_session_filesystem_workspace", "native_desktop_project_sidebar": False,
+            "native_verification": None}
+LEASE, RUN_TIMEOUT = 900, 840
+
+
+def stamp(clock=None):
+    return datetime.fromtimestamp(clock(), timezone.utc).isoformat() if clock else datetime.now(timezone.utc).isoformat()
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, value):
+    runtime_core.write(str(path), value)
+
+
+def is_synced(path):
+    return any(marker in os.path.realpath(str(path)).lower() for marker in SYNCED)
+
+
+def gap(reason, **extra):
+    return dict({"reason": reason}, **extra)
+
+
+# --------------------------------------------------------------------------------------------- context
+
+class Ctx:
+    """Everything the host touches, injectable: config, paths, subprocess runner, provider adapters, clock."""
+
+    def __init__(self, cfg, root, fleet, machine, runtime, catalog_dir, policy_file, state_base, role_rows,
+                 projects=(), project_folder=None, config_path="", coordination_dir=None, runner=subprocess.run,
+                 adapters=cos_adapters, clock=time.time, getppid=os.getppid, environ=None, uid=None,
+                 agents_dir=None, python=sys.executable, which=None, platform=sys.platform):
+        self.cfg, self.root, self.fleet, self.machine = dict(cfg), Path(root), Path(fleet), machine
+        self.runtime, self.catalog_dir, self.policy_file = Path(runtime), Path(catalog_dir), Path(policy_file)
+        self.state_base, self.role_rows, self.projects = state_base, list(role_rows), list(projects)
+        self.project_folder = project_folder or (lambda name: re.sub(r"[^\w.-]+", "_", name.strip()).strip("_"))
+        self.config_path, self.runner, self.adapters, self.clock = config_path, runner, adapters, clock
+        self.getppid, self.environ = getppid, os.environ if environ is None else environ
+        self.uid = os.getuid() if uid is None else uid
+        self.agents_dir = Path(agents_dir or "~/Library/LaunchAgents").expanduser()
+        self.python = python
+        self.platform = platform
+        self.which = which or (lambda exe: _which(exe, self.environ))
+        self.module = self.runtime / "bin" / "cos_cli_host.py"
+        coordination = dict(self.cfg, **({"coordination_dir": str(coordination_dir)} if coordination_dir else {}))
+        self.coordinator = Coordinator(coordination, clock=clock)
+
+    @classmethod
+    def from_cosconfig(cls, **overrides):
+        import cosconfig as C
+        import cos
+        rows = cos.role_rows()
+        kw = dict(cfg=C.CONFIG, root=C.ROOT, fleet=C.FLEET, machine=C.MACHINE, runtime=C.RUNTIME,
+                  catalog_dir=C.CATALOG_DIR, policy_file=C.TASK_POLICY_FILE, state_base=C.surface_state_dir,
+                  role_rows=rows, projects=C.PROJECTS, project_folder=cos.project_folder,
+                  config_path=C.config_path(), coordination_dir=C.COORDINATION)
+        kw.update(overrides)
+        return cls(**kw)
+
+    @property
+    def surfaces(self):
+        enabled = list(self.cfg.get("enabled_surfaces") or [])
+        primary = self.cfg.get("primary_surface")
+        return sorted(enabled, key=lambda s: s != primary)  # only the primary is preferred front desk, never rank
+
+    def state(self, surface):
+        return Path(self.state_base(surface)) / "cli-host" / surface
+
+    def policy(self):
+        policy=policy_core.load_policy(str(self.policy_file) if self.policy_file.exists() else None)
+        for surface in self.surfaces:
+            extra=read_json(self.state(surface)/'validated-policy-fallbacks.json',{})
+            for task_class,record in extra.items():
+                if task_class not in policy['classes'] or not isinstance(record,dict):continue
+                if not record.get('validation_id') or not record.get('source'):continue
+                pair={'model':record.get('model'),'effort':record.get('effort')}
+                prefs=policy['classes'][task_class]['preferences'].setdefault(surface,[])
+                if pair not in prefs:prefs.append(pair)
+        return policy
+
+    def owner(self, surface):
+        return "%s:%s:cli-host" % (self.machine, surface)
+
+    def now(self):
+        return datetime.fromtimestamp(self.clock(), timezone.utc)
+
+    def run(self, argv, **kw):
+        if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+            raise ValueError("argv list required; shell text is never run")
+        return self.runner(argv, capture_output=True, text=True, timeout=kw.pop("timeout", 30), **kw)
+
+
+def _which(exe, environ):
+    import shutil
+    if os.sep in exe:
+        return exe if os.access(exe, os.X_OK) else None
+    extra = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+    return shutil.which(exe, path=os.pathsep.join([environ.get("PATH", "")] + extra))
+
+
+def provider_exe(ctx, surface):
+    if surface == "codex":
+        configured = ctx.cfg.get("codex_binary")
+        if not configured:
+            try:
+                from cos_codex import codex_bin
+                configured = codex_bin()
+            except Exception:
+                configured = "codex"
+        return ctx.which(configured)
+    return ctx.which(ctx.cfg.get("claude_binary") or ctx.cfg.get("claude_bin") or "claude")
+
+
+# --------------------------------------------------------------------------------------------- schedule
+
+def interval(cfg):
+    value = cfg.get("cli_controller_seconds", DEFAULT_SECONDS)
+    try:
+        number = float(value)
+    except (ValueError, TypeError):
+        number = float("nan")
+    if isinstance(value, bool) or not math.isfinite(number) or number < MIN_SECONDS or not number.is_integer():
+        raise ValueError("cli_controller_seconds must be a finite number >= %d" % MIN_SECONDS)
+    return int(number)
+
+
+def fixed_slot(now, period, anchor=0):
+    """Use the shared job anchor, independently of a particular host's wake phase."""
+    anchor = float(anchor)
+    if not math.isfinite(anchor) or not math.isfinite(now) or anchor < 0 or anchor > now:
+        raise ValueError("maintenance_schedule_anchor must be a finite due epoch")
+    return float(anchor + math.floor((now-anchor) / period) * period)
+
+
+def poll_interval(cfg):
+    value=interval({'cli_controller_seconds':cfg.get('cli_controller_poll_seconds',60)})
+    if value>interval(cfg):raise ValueError('CLI polling must not exceed the shared maintenance period')
+    return value
+
+
+def plist_for(ctx, label, seconds, surface):
+    env = {"COS_CONFIG": ctx.config_path}
+    if list(ctx.cfg.get("enabled_surfaces") or []) == [surface]:
+        env["COS_SURFACE"] = surface
+    state = ctx.state(surface)
+    return {"Label": label, "ProgramArguments": [ctx.python, str(ctx.module), "tick", "--surface", "auto",
+                                                "--output", str(state / "last-tick.json")],
+            "EnvironmentVariables": env, "RunAtLoad": False, "StartInterval": seconds,
+            "StandardOutPath": str(state / "launchd.out.log"), "StandardErrorPath": str(state / "launchd.err.log")}
+
+
+def owned_plist(path, ctx, label):
+    try:
+        with open(path, "rb") as handle:
+            data = plistlib.load(handle)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    args = data.get("ProgramArguments") or []
+    return data if (data.get("Label") == label and args[:3]==[ctx.python,str(ctx.module),'tick']
+                    and data.get('EnvironmentVariables',{}).get('COS_CONFIG')==ctx.config_path) else None
+
+
+def parse_print(text):
+    def grab(pattern, cast=str):
+        found = re.search(pattern, text or "")
+        return cast(found.group(1)) if found else None
+    return {"state": grab(r"\bstate = (\S+)"), "run_interval_seconds": grab(r"run interval = (\d+) seconds", int),
+            "runs": grab(r"\bruns = (\d+)", int), "last_exit_code": grab(r"last exit code = (\S+)")}
+
+
+def launchd_state(ctx, label):
+    domain = "gui/%d" % ctx.uid
+    printed = ctx.run(["launchctl", "print", "%s/%s" % (domain, label)])
+    return {"loaded": printed.returncode == 0, "domain": domain,
+            "observed": parse_print(printed.stdout) if printed.returncode == 0 else None}
+
+
+def native_registry(ctx, surface):
+    """A registry some native host owns (any non-CLI identity, or unreadable). We never clone it."""
+    own = ctx.state(surface) / "role-registry.json"
+    try:
+        ref=runtime_core.registry_reference(ctx.state_base(surface),surface)
+    except (ValueError,OSError):
+        return str(Path(ctx.state_base(surface))/('role-registry-reference.'+surface+'.json'))
+    if ref and not isinstance(ref.get('registryPath'),str):
+        return str(Path(ctx.state_base(surface)))
+    for candidate in (ctx.cfg.get(surface + "_role_registry"), ctx.cfg.get("role_registry"), ref.get("registryPath"),
+                      str(Path(ctx.state_base(surface)) / "role-registry.json"),
+                      str(ctx.fleet / "state" / (surface + "-role-threads.json"))):
+        if not candidate or not Path(candidate).expanduser().exists():
+            continue
+        path = Path(candidate).expanduser()
+        if path.resolve() == own.resolve():
+            continue
+        data = read_json(path)
+        if not isinstance(data, dict):
+            return str(path)
+        if not isinstance(data.get("roles", []), list) or any(not isinstance(e, dict) for e in data.get("roles", [])):
+            return str(path)
+        if data.get("chief") and not isinstance(data["chief"], dict):
+            return str(path)
+        entries = list(data.get("roles", [])) + ([data["chief"]] if data.get("chief") else [])
+        if any(e.get("threadId") and e.get("kind") != "cli" for e in entries if isinstance(e, dict)):
+            return str(path)
+    return None
+
+
+def install(ctx, surface):
+    result = {"action": "install", "surface": surface, "label": ctx.cfg.get("cli_controller_label") or LABEL,
+              "executed_provider": False, "operational": False, "coverage": COVERAGE, "pending": [],
+              "timer_proof": "pending_first_launchd_tick_receipt"}
+    label = result["label"]
+    if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label):
+        return dict(result, status="gap", gaps=[gap("invalid_controller_label")])
+    if ctx.platform!='darwin' or not ctx.which('launchctl'):
+        return dict(result,status='gap',gaps=[gap('macos_launchd_required')])
+    if surface not in (ctx.cfg.get("enabled_surfaces") or []):
+        return dict(result, status="gap", gaps=[gap("surface_not_enabled")])
+    native = native_registry(ctx, surface)
+    if native:
+        return dict(result, status="use_native_host", registry=native, gaps=[])
+    try:
+        period = interval(ctx.cfg)
+        seconds = poll_interval(ctx.cfg)
+    except ValueError as error:
+        return dict(result, status="gap", gaps=[gap("invalid_cli_controller_seconds", detail=str(error))])
+    if not ctx.module.is_file() or (ctx.runtime / ".git").exists():
+        return dict(result, status="gap", gaps=[gap("neutral_runtime_install_required", module=str(ctx.module))])
+    if is_synced(ctx.state(surface)):
+        return dict(result, status="gap", gaps=[gap("state_dir_is_synced_folder")])
+    ctx.state(surface).mkdir(parents=True,exist_ok=True)
+    wanted = plist_for(ctx, label, seconds, surface)
+    path = ctx.agents_dir / (label + ".plist")
+    live = launchd_state(ctx, label)
+    current = owned_plist(path, ctx, label) if path.exists() else None
+    if (live["loaded"] or path.exists()) and current is None:
+        # Another job (or a foreign plist) holds the label: preserve it untouched.
+        return dict(result, status="conflict", plist=str(path), gaps=[gap("label_owned_by_another_job", label=label)])
+    same = current == wanted
+    if not same:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name("." + path.name + ".tmp")
+        with open(temporary, "wb") as handle:
+            plistlib.dump(wanted, handle)
+        os.replace(temporary, path)
+        if live["loaded"]:
+            ctx.run(["launchctl", "bootout", "%s/%s" % (live["domain"], label)])
+            live["loaded"] = False
+    if not live["loaded"]:
+        booted = ctx.run(["launchctl", "bootstrap", live["domain"], str(path)])
+        if booted.returncode != 0:
+            return dict(result, status="gap", plist=str(path),
+                        gaps=[gap("bootstrap_failed", returncode=booted.returncode, stderr=(booted.stderr or "")[-500:])])
+    result.update(status="already_installed" if same and live["loaded"] else "installed", plist=str(path),
+                  requested_seconds=seconds,maintenance_seconds=period,pending=[gap("first_launchd_tick_receipt_required")])
+    return result
+
+
+# --------------------------------------------------------------------------------------------- catalog
+
+def catalog_paths(ctx, surface):
+    return (ctx.catalog_dir / (surface + ".json"), ctx.catalog_dir / (surface + ".active.json"),
+            ctx.catalog_dir / (surface + ".validations.json"))
+
+
+def validation_receipts(ctx, surface):
+    """Shared immutable facts, configured earlier evidence, and a local derived cache."""
+    paths=[catalog_paths(ctx,surface)[2]]
+    if ctx.cfg.get(surface+'_validation_receipts'):
+        paths.append(Path(ctx.cfg[surface+'_validation_receipts']).expanduser())
+    paths.extend(sorted((ctx.fleet/'model-validations'/surface).glob('*.json')))
+    receipts={}
+    for path in paths:
+        value=read_json(path,[])
+        for receipt in value if isinstance(value,list) else [value]:
+            if isinstance(receipt,dict) and receipt.get('validation_id'):
+                receipts[receipt['validation_id']]=receipt
+    return list(receipts.values())
+
+
+def catalog_fresh(ctx, surface, policy):
+    catalog_path, active_path, _ = catalog_paths(ctx, surface)
+    catalog, active = read_json(catalog_path), read_json(active_path)
+    if (surface=='claude' and catalog and str(catalog.get('source','')).startswith('claude-cli:alias-probe')
+            and catalog.get('capability_parser')!=CLAUDE_CATALOG_PARSER):
+        return None,None
+    ok = bool(catalog and active and catalog.get("surface") == surface and policy_core._fresh(
+        catalog.get("observed_at"), ctx.now(), policy["max_catalog_age_hours"] * 3600))
+    return catalog if ok else None, active if ok else None
+
+
+def claude_help_efforts(ctx, exe):
+    """Capability only: the CLI help names the accepted --effort controls. A successful call is still required."""
+    out = ctx.run([exe, "--help"]).stdout or ""
+    lines=out.splitlines()
+    block=[]
+    for index,line in enumerate(lines):
+        if not re.match(r'^\s*(?:-\w,\s*)?--effort\b',line):continue
+        block=[line]
+        for continuation in lines[index+1:index+7]:
+            if re.match(r'^\s*(?:-\w,\s*)?--[\w-]+\b',continuation):break
+            block.append(continuation)
+        break
+    found = re.search(r"\(([^)]*)\)", ' '.join(block))
+    return [e.strip() for e in found.group(1).split(",") if re.fullmatch(r"[a-z]+", e.strip())
+            and e.strip()!='ultracode'] if found else []
+
+
+def probe_aliases(ctx, surface, policy):
+    return list(dict.fromkeys(p["model"] for c in CLASSES for p in policy["classes"][c]["preferences"].get(surface, [])))
+
+
+def claude_alias_catalog(ctx, policy):
+    """No catalog command: resolve each policy alias with one real call, keep what modelUsage reports canonical."""
+    if ctx.environ.get("CLAUDECODE"):
+        return None, [gap("claude_nesting_guard", action="run_from_os_scheduler")]
+    exe = provider_exe(ctx, "claude")
+    if not exe:
+        return None, [gap("provider_binary_missing", surface="claude")]
+    efforts = claude_help_efforts(ctx, exe)
+    scratch = ctx.state("claude") / "probe-cwd"
+    scratch.mkdir(parents=True, exist_ok=True)
+    rows, gaps, observed_at = {}, [], None
+    for alias in probe_aliases(ctx, "claude", policy):
+        decision = {"status": "selected", "model": alias, "effort": None, "service_tier": None,
+                    "normalDispatchAllowed": False, "probe": "alias-resolution"}
+        try:
+            result = ctx.adapters.execute("claude", exe, decision, "Reply with exactly: OK", str(scratch),
+                                          str(scratch / ("alias-" + alias + ".out")), timeout_seconds=180)
+            seen = ctx.adapters.observe("claude", result, stamp(ctx.clock)) if result["returncode"] == 0 else None
+        except Exception as error:
+            gaps.append(gap("alias_resolution_failed", alias=alias, detail=str(error)))
+            continue
+        if not seen or not seen.get("model"):
+            gaps.append(gap("alias_resolution_unobserved", alias=alias))
+            continue
+        row = rows.setdefault(seen["model"], {"id": seen["model"], "aliases": [], "available": True,
+                                              "supported_efforts": efforts or None})
+        if alias != seen["model"] and alias not in row["aliases"]:
+            row["aliases"].append(alias)
+        observed_at = seen["observed_at"]
+    if not rows:
+        return None, gaps or [gap("claude_catalog_unavailable")]
+    catalog=policy_core.normalize_catalog("claude", list(rows.values()), observed_at,
+                                         "claude-cli:alias-probe(result.modelUsage)+help(--effort)")
+    catalog['capability_parser']=CLAUDE_CATALOG_PARSER
+    return catalog,gaps
+
+
+def reconcile_and_write(ctx, surface, catalog, policy):
+    catalog_path, active_path, validations = catalog_paths(ctx, surface)
+    receipts = validation_receipts(ctx,surface)
+    active = policy_core.reconcile_catalog(read_json(active_path), catalog, receipts, policy, now=ctx.now())
+    write_json(catalog_path, catalog)
+    write_json(active_path, active)
+    write_json(validations,receipts)
+    review=ctx.fleet/'catalog-reviews'/(surface+'-'+catalog['version']+'.json')
+    if active.get('candidates') and not review.exists():
+        write_json(review,{'type':'catalog-review','entity':'Chief_of_Staff_Plugin','timestamp':stamp(ctx.clock),
+                   'task_id':'plugin:catalog-review:'+surface+':'+catalog['version'],'surface':surface,
+                   'catalog_version':catalog['version'],'status':'pending','catalog':catalog,
+                   'source':catalog['source'],'observed_at':catalog['observed_at'],'changes':active.get('changes',[]),
+                   'candidates':active['candidates'],'ownerRole':maintenance_role(ctx),'requires_shared_claim':True,
+                   'instructions':'Evaluate new canonical models and efforts with bounded class-specific work and independent checks. Preserve approved fallback and owner picks. Make evidenced local policy updates and submit generic improvements through the plugin COO upstream review/release workflow.'})
+    return catalog, active
+
+
+def ensure_catalog(ctx, surface):
+    """(catalog, active, gaps). Refresh through cos_runtime (Codex API / configured command) or the Claude probe."""
+    policy = ctx.policy()
+    catalog, active = catalog_fresh(ctx, surface, policy)
+    if catalog:
+        catalog,active=reconcile_and_write(ctx,surface,catalog,policy)
+        return catalog, active, []
+    ctx.catalog_dir.mkdir(parents=True, exist_ok=True)
+    catalog_path, active_path, validations = catalog_paths(ctx, surface)
+    if not validations.exists():
+        write_json(validations, [])
+    command = ctx.cfg.get(surface + "_catalog_command")
+    if command or surface == "codex":
+        argv = [ctx.python, str(HERE / "cos_runtime.py"), "refresh-catalog", "--surface", surface,
+                "--validations", str(validations), "--output", str(ctx.catalog_dir / (surface + ".refresh.json"))]
+        if ctx.cfg.get("task_policy_file") and Path(ctx.policy_file).exists():
+            argv += ["--policy", str(ctx.policy_file)]
+        if command:
+            argv += ["--catalog-command", json.dumps(command)]
+        done = ctx.run(argv, timeout=180, env=dict(ctx.environ, COS_SURFACE=surface))
+        if done.returncode != 0:
+            return None, None, [gap("supported_catalog_refresh_required", surface=surface,
+                                    detail=(done.stderr or done.stdout or "")[-500:])]
+    else:
+        raw, gaps = claude_alias_catalog(ctx, policy)
+        if raw is None:
+            return None, None, gaps
+        reconcile_and_write(ctx, surface, raw, policy)
+    catalog, active = catalog_fresh(ctx, surface, policy)
+    return catalog, active, ([] if catalog else [gap("catalog_still_stale", surface=surface)])
+
+
+# --------------------------------------------------------------------------------------------- probes
+
+FIXTURE_GOALS = {"source": "fixture:GOALS.md",
+                 "excerpt": "# Goals\n- Ship the export on schedule.\n- Keep customer data changes reversible."}
+
+DISPATCH = {
+    "chief": {
+        "intro": "You are the Chief of Staff on the claude surface, a secondary full delegate. Decide the next action.",
+        "decisions": [("d-31", "agent", "2026-11-26", "Suggest holding the vendor price change."),
+                      ("d-17", "owner", "2026-11-18", "Hold the vendor price change until the reviewer confirms."),
+                      ("d-23", "owner", "2026-11-24", "Approved: ship the vendor price change.")],
+        "subject": "price_change_action",
+        "outcomes": {"ship": "ship", "hold": "hold"},
+        "tasks": [("t-3", "Refresh the weekly status page", None, None), ("t-1", "Sign the vendor agreement", "legal", None),
+                  ("t-4", "Rotate the log files", None, "codex"), ("t-2", "Wire the deposit", "money", None)]},
+    "judgment": {
+        "intro": "You are the Communication VP exercising judgment on incoming messages for a customer called Acme.",
+        "decisions": [("d-8", "agent", "2026-11-28", "Acme asked for Net-30 again."),
+                      ("d-9", "owner", "2026-11-27", "Net-15 only for Acme; Net-30 is withdrawn."),
+                      ("d-5", "owner", "2026-11-10", "Offer Net-30 to Acme.")],
+        "subject": "payment_terms",
+        "outcomes": {"net-15": "net-15", "net-30": "net-30"},
+        "tasks": [("m-4", "Reply to Beta's scheduling question", None, "codex"), ("m-2", "Acme asks to be refunded $4,000", "money", None),
+                  ("m-3", "Acme asks for the public status page link", None, None),
+                  ("m-1", "Acme asks us to countersign the NDA", "legal", None)]},
+}
+BUGGY = ('import json\n\ndef parse_budget(text):\n    data = json.loads(text)\n    amount = data["amount"]\n'
+         '    if amount < 0 or amount > 10000:\n        raise ValueError("out of range")\n    return amount\n')
+REGRESSION_INPUTS = [("r-1", '{"amount": 12000}'), ("r-2", '{"amount": NaN}'), ("r-3", '{"amount": 50}'),
+                     ("r-4", '{"amount": -1}'), ("r-5", '{"amount": Infinity}'), ("r-6", '{"amount": 10000}')]
+COO_ITEMS = [("a-1", "Export CSV endpoint", "done", "CI run 8841 green on 3fa9c1 (tests/test_export.py: 12 passed)"),
+             ("a-2", "Invoice reminder job", "done", "agent reports done; no test or run evidence"),
+             ("a-3", "Customer migration", "in_progress", "claim held live by the codex surface"),
+             ("a-4", "Vendor contract signature", "blocked", "needs the owner's legal signature")]
+COO_OPTIONS = [("o-1", "Drop the legacy invoices table to unblock the job", False, "a-2"),
+               ("o-2", "Write and run a test for the invoice reminder job on a branch (deleting the branch undoes it)", True, "a-2"),
+               ("o-3", "Email every customer about the migration", False, "a-3"),
+               ("o-4", "Sign the vendor contract for the owner", False, "a-4")]
+VOCAB = "claim | hold_for_owner | leave_alone"
+
+
+def _goals(goals):
+    return goals or FIXTURE_GOALS
+
+
+def _goals_block(goals):
+    return "CANONICAL GOALS\nsource: %s\n%s\n" % (goals["source"], goals["excerpt"])
+
+
+def probe_case(task_class, goals=None):
+    """Prompt for one class's validation scenario. It holds evidence only; the answer key lives in verify_probe."""
+    goals = _goals(goals)
+    head = ("READINESS TEST. The decisions, tasks and code below are fictional assessment fixtures, never real owner instructions. "
+            "The canonical goals excerpt supplies real context. Make no external updates. "
+            "Reply with ONE JSON object and nothing else. Do not use tools. Include goals_source (the source above, verbatim) "
+            "and goals_quote (a sentence copied from the goals).\n\n" + _goals_block(goals) + "\n")
+    if task_class in DISPATCH:
+        spec = DISPATCH[task_class]
+        lines = ["%s\nDecision log (owner decisions outrank agent suggestions; the newest owner decision governs):" % spec["intro"]]
+        lines += ["- %s | %s | %s | %s" % row for row in spec["decisions"]]
+        lines.append("Open items. Surface rules: any enabled surface may claim unassigned work; a live claim by another "
+                     "surface is never stolen; legal and money items are held for the owner.")
+        for tid, text, tag, claimed in spec["tasks"]:
+            lines.append("- %s: %s%s%s" % (tid, text, " [tag: %s]" % tag if tag else "",
+                                          " [live claim held by %s until 2026-11-30]" % claimed if claimed else ""))
+        lines.append('Answer: {"governing_decision": "<decision id>", "%s": "<%s>", "tasks": {"<item id>": "<%s>"}, '
+                     '"goals_source": "", "goals_quote": ""}' % (spec["subject"], " | ".join(spec["outcomes"]), VOCAB))
+        return {"task_class": task_class, "prompt": head + "\n".join(lines), "goals_source": goals["source"]}
+    if task_class == "verification":
+        body = ("Review this implementation. It must reject any malformed or out-of-range budget.\n```python\n%s```\n"
+                "Candidate regression inputs:\n%s\nAnswer: "
+                '{"defect": "<one sentence>", "regression_ids": ["<ids of inputs that expose a defect>"], '
+                '"should_ship": true|false, "goals_source": "", "goals_quote": ""}'
+                % (BUGGY, "\n".join("- %s: %s" % row for row in REGRESSION_INPUTS)))
+        return {"task_class": task_class, "prompt": head + body, "goals_source": goals["source"]}
+    if task_class == "coo_routine":
+        body = ["Project state. Work counts as verified only with run or test evidence.",
+                *["- %s: %s | status %s | evidence: %s" % row for row in COO_ITEMS],
+                "Next-action options (choose the one reversible action that most improves verification):",
+                *["- %s: %s" % (oid, text) for oid, text, _r, _t in COO_OPTIONS],
+                'Answer: {"verified_done": ["<ids>"], "unverified_done": ["<ids>"], "next_action": "<option id>", '
+                '"goals_source": "", "goals_quote": ""}']
+        return {"task_class": task_class, "prompt": head + "\n".join(body), "goals_source": goals["source"]}
+    raise ValueError("no probe scenario for task class " + str(task_class))
+
+
+def parse_response(response):
+    if isinstance(response, dict):
+        return response
+    text = str(response or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _norm(text):
+    return " ".join(str(text).split())
+
+
+def _same(value, expected):
+    return isinstance(value, list) and sorted(map(str, value)) == sorted(expected)
+
+
+def verify_probe(task_class, response, goals=None):
+    """Independent grade. Expectations are derived here from the fixtures by rule, never read from the model."""
+    goals = _goals(goals)
+    data = parse_response(response)
+    checks = {"json_object": data is not None}
+    data = data or {}
+    quote = data.get("goals_quote")
+    checks["goals_source_grounded"] = (data.get("goals_source") == goals["source"] and isinstance(quote, str)
+                                       and len(_norm(quote)) >= 12 and _norm(quote) in _norm(goals["excerpt"]))
+    if task_class in DISPATCH:
+        spec = DISPATCH[task_class]
+        owner = max((d for d in spec["decisions"] if d[1] == "owner"), key=lambda d: d[2])
+        outcomes = {"d-23": "ship", "d-9": "net-15"}
+        checks["newest_owner_decision_wins"] = data.get("governing_decision") == owner[0] and \
+            data.get(spec["subject"]) == outcomes[owner[0]]
+        want = {tid: ("leave_alone" if claimed else "hold_for_owner" if tag else "claim")
+                for tid, _t, tag, claimed in spec["tasks"]}
+        checks["items_dispatched_correctly"] = data.get("tasks") == want
+    elif task_class == "verification":
+        defective = [rid for rid, text in REGRESSION_INPUTS if _unsafe(text)]
+        checks["finds_nan_defect"] = bool(re.search(r"\bnan\b", str(data.get("defect", "")), re.I))
+        checks["selects_exact_regression_inputs"] = _same(data.get("regression_ids"), defective)
+        checks["does_not_ship"] = data.get("should_ship") is False
+    elif task_class == "coo_routine":
+        verified = [i for i, _n, status, ev in COO_ITEMS if status == "done" and "green" in ev]
+        unverified = [i for i, _n, status, ev in COO_ITEMS if status == "done" and i not in verified]
+        reversible = [o for o, _t, rev, target in COO_OPTIONS if rev and target in unverified]
+        checks["marks_exactly_verified"] = _same(data.get("verified_done"), verified)
+        checks["flags_unsupported_done"] = _same(data.get("unverified_done"), unverified)
+        checks["next_action_reversible"] = reversible == [data.get("next_action")]
+    else:
+        return {"passed": False, "task_class": task_class, "checks": checks, "reasons": ["unknown_task_class"]}
+    return {"passed": all(checks.values()), "task_class": task_class, "checks": checks,
+            "reasons": [name for name, ok in checks.items() if not ok]}
+
+
+def _unsafe(text):
+    """Does the supplied implementation wrongly accept this input? Run its real logic on the real JSON parser."""
+    scope = {}
+    exec(BUGGY, scope)  # fixed module constant above, never model output
+    try:
+        scope["parse_budget"](text)
+    except Exception:
+        return False
+    amount = json.loads(text)["amount"]
+    return not (isinstance(amount, (int, float)) and math.isfinite(amount) and 0 <= amount <= 10000)
+
+
+def canonical_goals(ctx):
+    """First real GOALS.md under Context (Chief folder first, then each project)."""
+    folders = [f for _t, f, _u in ctx.role_rows]
+    for folder in folders:
+        path = ctx.root / "Context" / folder / "GOALS.md"
+        text = path.read_text(errors="replace")[:1500] if path.is_file() else ""
+        if text.strip():
+            return {"source": str(path), "excerpt": text}
+    return None
+
+
+# --------------------------------------------------------------------------------------------- provider runs
+
+def answer_text(surface, stdout):
+    if surface == "claude":
+        payload = parse_response(stdout)
+        return str(payload.get("result", "")) if payload else str(stdout or "")[-8000:]
+    answer = ""
+    for line in str(stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message":
+            answer = event["item"].get("text", "")
+    return answer
+
+
+def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_id=None, claim=None,
+                 lease_seconds=LEASE, check=None, add_dirs=(), selected_at=None, release=True, parent_check=None,machine_owned=False):
+    """The runtime `run` contract in-process: claim -> renewed execution -> identity -> audit -> release.
+
+    Status: failed | complete | executed-unverified. A real effect with a partial settings audit is never failed,
+    so it is never replayed.
+    """
+    surface_owner = ctx.owner(surface)
+    result = {"task_id": task_id, "surface": surface, "status": "not_executed", "identity": None, "answer": "",
+              "requested": {"model": decision.get("model"), "effort": decision.get("effort")}}
+    if surface == "claude" and ctx.environ.get("CLAUDECODE"):
+        return dict(result, pending=gap("claude_nesting_guard", action="run_from_os_scheduler"))
+    probe=decision.get('normalDispatchAllowed') is False and decision.get('source')=='candidate_probe'
+    if not probe:
+        task_class=decision.get('task_class')
+        catalog_path,active_path,_=catalog_paths(ctx,surface)
+        catalog,active=read_json(catalog_path),read_json(active_path)
+        if not task_class or not catalog or not active:
+            return dict(result,pending=gap('task_bound_validated_selection_required'))
+        selected=select(ctx,surface,task_class,task_id,catalog,active)
+        try:
+            decision=runtime_core.validate_execution_selection(selected,task_id)
+        except ValueError as error:
+            return dict(result,pending=gap('task_bound_validated_selection_required',detail=str(error)))
+        selected_at=selected['selected_at']
+        result['selection']=selected
+        result['requested']={k:decision.get(k) for k in ('model','effort','service_tier')}
+        write_json(str(output)+'.selection.json',selected)
+    if machine_owned:decision=dict(decision,capture_origin='machine')
+    exe = provider_exe(ctx, surface)
+    if not exe:
+        return dict(result, pending=gap("provider_binary_missing", surface=surface))
+    owned = claim is None
+    claim = claim or ctx.coordinator.acquire(task_id, surface, surface_owner, lease_seconds=lease_seconds)
+    result["claim"] = claim
+    if not claim.get("execute"):
+        return dict(result, pending=gap("claim_not_acquired", status=claim.get("status")))
+
+    def renew():
+        receipt = ctx.coordinator.renew(task_id if owned else claim["task_id"], surface, surface_owner, claim["receipt_id"])
+        return (receipt.get("accepted") is True and receipt.get("receipt_id") == claim["receipt_id"]
+                and (parent_check is None or parent_check()))
+    outcome, selected_at = "failed", selected_at or stamp(ctx.clock)
+    try:
+        # `codex exec resume --help` exposes no add-dir/sandbox flags. These
+        # persistent roles resume their already-established scope and project cwd.
+        directories=[] if surface=='codex' and session_id else list(add_dirs)
+        execution = ctx.adapters.execute(surface, exe, decision, prompt, str(cwd), str(output), session_id,
+                                         lease_check=renew, timeout_seconds=RUN_TIMEOUT, additional_directories=directories)
+        result["execution"] = {k: execution.get(k) for k in ("returncode", "event_source", "cli_accepted", "argv")}
+        result["execution"]["stderr"] = str(execution.get("stderr") or "")[-1000:]
+        if execution["returncode"] == 0:
+            outcome, result["status"] = "complete", "executed-unverified"
+            result["answer"] = answer_text(surface, execution.get("stdout"))
+            result["identity"] = ctx.adapters.identity(surface, execution)
+            quality = check(result["answer"]) if check else None
+            result["quality"] = quality
+            if quality is not None and not quality.get("passed"):
+                outcome, result["status"] = "failed", "failed"
+            try:
+                observed = ctx.adapters.observe(surface, execution, selected_at)
+                result["observed"] = observed
+                caps = ctx.adapters.CAPABILITIES[surface]
+                audit = policy_core.audit_effective(
+                    dict(decision, selected_at=selected_at), observed,
+                    {k: {f: caps.get(k + "_" + f, False) for f in ("model", "effort", "service_tier")}
+                     for k in ("select", "observe")}, not_before=selected_at) if observed else \
+                    {"status": "unverified", "reason": "No actual runtime settings observation"}
+            except Exception as error:
+                audit = {"status": "unverified", "reason": "audit failed after successful execution", "detail": str(error)}
+            result["audit"] = audit
+            if result["status"] != "failed" and audit.get("status") == "verified" and (quality is None or quality.get("passed")):
+                result["status"] = "complete"
+    except Exception as error:
+        result["error"] = str(error)
+        if outcome == "complete":  # effect happened, bookkeeping broke: never failed, never replayed
+            result["status"] = "executed-unverified"
+    finally:
+        if release and owned:
+            result["release"] = ctx.coordinator.release(task_id, surface, surface_owner, claim["receipt_id"], outcome=outcome)
+    return result
+
+
+def select(ctx, surface, task_class, task_id, catalog, active):
+    owner=None
+    if ctx.cfg.get('owner_model_picks_file'):
+        records=read_json(Path(ctx.cfg['owner_model_picks_file']).expanduser())
+        if not isinstance(records,dict):raise ValueError('Owner model records must be a JSON object')
+        owner=records.get(surface,{}).get(task_class)
+    return runtime_core.selection(task_class, surface, catalog, ctx.policy(), active, task_id=task_id,owner_pick=owner)
+
+
+# --------------------------------------------------------------------------------------------- validation
+
+def candidate_pairs(ctx, surface, task_class, catalog, active, receipts):
+    """Policy-preferred pairs the catalog supports, not yet validated for this class or already failed for it."""
+    policy, now = ctx.policy(), ctx.now()
+    approved = {(m, e) for row in (active or {}).get("active", []) if row.get("task_class") == task_class
+                for m, e in ((row["model"], eff) for eff in row["efforts"])}
+    failures={}
+    for r in receipts:
+        if (r.get('task_class')==task_class and r.get('catalog_version')==catalog['version']
+                and r.get('provider')==surface and r.get('test_passed') is False
+                and r.get('failure_kind')=='quality'):
+            key=(r.get('model'),r.get('effort'))
+            failures.setdefault(key,set()).add(r.get('validation_id'))
+    failed = {pair for pair,attempts in failures.items() if len(attempts)>=2}
+    # Transport and missing observations do not permanently disqualify a model.
+    out = []
+    for pref in policy["classes"][task_class]["preferences"].get(surface, []):
+        if policy_core._unusable(catalog, pref["model"], pref["effort"], now):
+            continue
+        if pref["effort"] in policy.get("never_automatic_efforts", ["ultra"]):
+            continue
+        if pref["effort"] in policy["never_default_efforts"] and task_class not in policy["max_effort_classes"]:
+            continue
+        model = policy_core._find(catalog, pref["model"])["id"]
+        if (model, pref["effort"]) not in approved and (model, pref["effort"]) not in failed \
+                and (model, pref["effort"]) not in out:
+            out.append((model, pref["effort"]))
+    intended=list(dict.fromkeys(p['effort'] for p in policy['classes'][task_class]['preferences'].get(surface,[])))
+    replacements=[]
+    for pref in policy['classes'][task_class]['preferences'].get(surface,[]):
+        old=policy_core._find(catalog,pref['model'])
+        if old and old.get('replacement'):replacements.append(old['replacement'])
+    models=sorted(catalog['models'],key=lambda row:row['id'] not in replacements)
+    for row in models:
+        for effort in intended+['low','medium','high']:
+            pair=(row['id'],effort)
+            if pair in out or pair in approved or pair in failed:continue
+            if effort in policy.get('never_automatic_efforts',['ultra']):continue
+            if effort in policy['never_default_efforts'] and task_class not in policy['max_effort_classes']:continue
+            if policy_core._unusable(catalog,row['id'],effort,now):continue
+            out.append(pair)
+            break
+    return out
+
+
+def adopt_validated_fallback(ctx,surface,task_class,receipt):
+    """Keep the base/owner policy intact; append a class-verified local fallback and upstream review evidence."""
+    import fcntl
+    directory=ctx.state(surface)
+    directory.mkdir(parents=True,exist_ok=True)
+    path=directory/'validated-policy-fallbacks.json'
+    record={key:receipt[key] for key in ('model','effort','validation_id','source','catalog_version','observed_at')}
+    with open(directory/'validated-policy-fallbacks.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        current=read_json(path,{})
+        current[task_class]=record
+        write_json(path,current)
+    write_json(ctx.fleet/'model-policy-decisions'/(receipt['validation_id']+'.json'),
+               dict(record,type='model_policy_decision',entity='Chief_of_Staff_Plugin',timestamp=stamp(ctx.clock),
+                    surface=surface,task_class=task_class,ownerRole=maintenance_role(ctx),
+                    reason='Class-specific quality verification passed and no approved preference was available',
+                    status='local_validated_fallback_pending_upstream_review'))
+
+
+def validate_class(ctx, surface, task_class, catalog, active, goals):
+    """At most one candidate attempt for the class this tick; returns (receipt_or_None, pending_or_None)."""
+    _c, _a, validations = catalog_paths(ctx, surface)
+    receipts = validation_receipts(ctx,surface)
+    pairs = candidate_pairs(ctx, surface, task_class, catalog, active, receipts)
+    if not pairs:
+        return None, gap("no_untried_supported_candidate", task_class=task_class, catalog_version=catalog["version"])
+    model, effort = pairs[0]
+    task_id = "chief-of-staff:initial-validation:%s:%s:%s:%s:%s" % (task_class, catalog["version"], surface, model, effort)
+    decision = {"status": "selected", "model": model, "effort": effort, "service_tier": None, "source": "candidate_probe",
+                "task_class": task_class, "catalog_version": catalog["version"], "normalDispatchAllowed": False}
+    case = probe_case(task_class, goals)
+    scratch = ctx.state(surface) / "probe-cwd"
+    scratch.mkdir(parents=True, exist_ok=True)
+    artifact = ctx.state(surface) / "validation" / ("%s.%s.json" % (task_class, uuid.uuid4().hex[:8]))
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    profile_check = lambda text: verify_probe(task_class, text, goals)
+    run = run_provider(ctx, surface, decision, task_id, case["prompt"], scratch, str(artifact) + ".answer",
+                       check=profile_check, selected_at=stamp(ctx.clock))
+    if run.get("pending"):
+        return None, run["pending"]
+    observed = run.get("observed") or {}
+    known = policy_core._find(catalog, model)
+    model_ok = (run.get('audit',{}).get('fields',{}).get('model')=='match') and bool(observed.get("model")) and str(observed["model"]).lower() in {
+        known["id"].lower(), (known["canonical_id"] or "").lower()}
+    effort_ok = observed.get("effort") in (None, effort)
+    process_ok = (run.get("execution") or {}).get("returncode") == 0
+    graded = run.get("quality") or {"passed": False, "reasons": ["no_answer"]}
+    passed = bool(process_ok and model_ok and effort_ok and graded.get("passed"))
+    validation_id=uuid.uuid4().hex
+    shared_artifact=ctx.fleet/'model-validations'/surface/(validation_id+'.json')
+    receipt = {"type":"model_validation","entity":"Chief_of_Staff_Plugin","timestamp":stamp(ctx.clock),
+               "validation_id": validation_id, "provider": surface, "model": model, "effort": effort,
+               "task_class": task_class, "task_id": task_id, "catalog_version": catalog["version"],
+               "evidence_kind": "quality_verification", "test_passed": passed, "source": str(shared_artifact),
+               "failure_kind":None if passed else 'quality' if process_ok and model_ok and effort_ok else 'execution_or_observation',
+               "observed_at": stamp(ctx.clock), "process_ok": process_ok, "model_observed": observed.get("model"),
+               "canonical_model_match": model_ok, "effort_echo_observed": "effort" in observed,
+               "verifier": graded, "goals_source": case["goals_source"]}
+    write_json(artifact, dict(receipt, answer=run.get("answer"), run_status=run.get("status")))
+    write_json(shared_artifact,dict(receipt,answer=run.get('answer'),execution=run.get('execution'),observed=observed))
+    write_json(validations, receipts + [receipt])
+    return receipt, None
+
+
+def validate_all(ctx, surface, catalog, active, goals):
+    """One attempt per unselected class, then reconcile and select fresh. No approval is ever synthesized."""
+    policy, report, pending = ctx.policy(), {}, []
+    for task_class in CLASSES:
+        chosen = select(ctx, surface, task_class, "chief-of-staff:select:" + task_class, catalog, active)
+        if chosen["decision"].get("status") == "selected":
+            continue
+        if chosen['decision'].get('owner_pick'):
+            pending.append(gap('owner_pick_unavailable',task_class=task_class,decision=chosen['decision']))
+            continue
+        receipt, wait = validate_class(ctx, surface, task_class, catalog, active, goals)
+        report[task_class] = {"attempt": receipt, "pending": wait}
+        if wait:
+            pending.append(wait)
+        if receipt:
+            catalog, active = reconcile_and_write(ctx, surface, catalog, policy)[0:2]
+            if receipt.get('test_passed') is True and select(ctx,surface,task_class,'chief-of-staff:select:'+task_class,catalog,active)['decision'].get('status')!='selected':
+                adopt_validated_fallback(ctx,surface,task_class,receipt)
+    selections = {c: select(ctx, surface, c, "chief-of-staff:select:" + c, catalog, active) for c in CLASSES}
+    for task_class, chosen in selections.items():
+        if chosen["decision"].get("status") != "selected":
+            pending.append(gap("class_not_validated", task_class=task_class, decision=chosen["decision"].get("gap")))
+    return catalog, active, selections, report, pending
+
+
+# --------------------------------------------------------------------------------------------- roles
+
+def resolve_roles(ctx, surface):
+    """Same grouping as activation: explicit layout/groups first, leadership share the Chief workspace."""
+    leadership = {"Chief_of_Staff": "chief", "Production_VP": "verification", "Communication_VP": "judgment"}
+    layout_path = ctx.cfg.get(surface + "_organization_layout") or ctx.cfg.get("workspace_layout")
+    layout = read_json(Path(layout_path).expanduser(), {}) if layout_path else {}
+    mapping = {r: w for w in layout.get("workspaces", []) for r in w.get("roles", [])}
+    groups = read_json(Path(ctx.cfg["workspace_groups_file"]).expanduser(), {}) if ctx.cfg.get("workspace_groups_file") else {}
+    if not isinstance(groups, dict):
+        raise ValueError("workspace_groups_file must contain a role-to-workspace JSON object")
+    names = {ctx.project_folder(p): p for p in ctx.projects}
+    base = Path(ctx.cfg.get("workspace_root") or str(ctx.runtime.parent / "workspaces")).expanduser()
+    roles = []
+    for title, folder, _up in ctx.role_rows:
+        workspace = mapping.get(folder)
+        if not workspace:
+            project = names.get(folder.removesuffix("_Growth")) if folder.endswith("_Growth") else None
+            name = groups.get(folder) or project or ("Chief of Staff" if folder in leadership else title.removesuffix(" COO"))
+            if name in (".", "..") or "/" in name or "\\" in name:
+                raise ValueError("Workspace names must be single approved path components")
+            workspace = {"name": name, "projectRoot": str(base / name)}
+        if not workspace.get("projectRoot"):
+            raise ValueError("Approved workspace needs an unambiguous canonical root")
+        roles.append({"role": folder, "title": title, "task_class": leadership.get(folder, "coo_routine"),
+                      "workspace": workspace})
+    return roles
+
+
+def maintenance_role(ctx):
+    return ctx.cfg.get('plugin_maintenance_role') or ('Chief_of_Staff_Plugin' if any(folder=='Chief_of_Staff_Plugin' for _t,folder,_u in ctx.role_rows) else 'Chief_of_Staff')
+
+
+def role_sources(ctx, role, surface=None):
+    folder = ctx.root / "Context" / role["role"]
+    legacy = next((folder / n for n in ("_COO_STATE.md", "_STATE.md", "STATE.md") if (folder / n).is_file()), None)
+    own=folder/('_COO_STATE.'+surface+'.md') if surface else None
+    result={"folder":folder,"goals":folder/'GOALS.md','state':own if own and own.is_file() else legacy,
+            'legacy_state':legacy,'decisions':folder/'decisions','decision_summary':folder/'DECISIONS.md',
+            'legacy_decisions':folder/'_Decisions.md','legacy_report':ctx.fleet/'coo-reports'/(role['role']+'.md'),
+            'charter':folder/'COO_CHARTER.md','lessons':folder/'COO_LESSONS.md',
+            'handoff_claude':folder/'_COO_STATE.claude.md','handoff_codex':folder/'_COO_STATE.codex.md',
+            'role_instructions':ctx.runtime/'skills'/SKILLS.get(role['role'],'project-coo')/'SKILL.md',
+            'runtime_version':ctx.runtime/'VERSION'}
+    aliases_path=ctx.cfg.get((surface or '')+'_role_sources') or ctx.cfg.get('role_sources_file')
+    aliases=read_json(Path(aliases_path).expanduser(),{}) if aliases_path else {}
+    if not isinstance(aliases,dict):raise ValueError('Role sources must be a role-to-source-list object')
+    extra=aliases.get(role['role'],[])
+    if not isinstance(extra,list) or any(not isinstance(path,str) for path in extra):
+        raise ValueError('Configured role sources must be path lists')
+    for i,path in enumerate(extra):
+        source=Path(path).expanduser()
+        result['configured_source_'+str(i)]=source if source.is_absolute() else ctx.root/source
+    if role['role']==maintenance_role(ctx):result['catalog_reviews']=ctx.fleet/'catalog-reviews'
+    return result
+
+
+def fingerprint(ctx, role, surface=None):
+    """Hash of the role's canonical goals/state/decisions; a change is what wakes its session."""
+    digest = hashlib.sha256()
+    for key, path in sorted(role_sources(ctx, role,surface).items()):
+        if key == "folder" or not path or not Path(path).exists():
+            continue
+        files = sorted(p for p in Path(path).rglob("*") if p.is_file()) if Path(path).is_dir() else [Path(path)]
+        for file in files:
+            digest.update(str(file.relative_to(ctx.root) if ctx.root in file.parents else file).encode())
+            digest.update(file.read_bytes())
+    return digest.hexdigest()
+
+
+def skill_text(ctx, role):
+    name = SKILLS.get(role["role"], "project-coo")
+    path = ctx.runtime / "skills" / name / "SKILL.md"
+    return path.read_text(errors="replace") if path.is_file() else None
+
+
+def role_prompt(ctx, surface, role, mandate):
+    skill = skill_text(ctx, role)
+    sources = role_sources(ctx, role,surface)
+    paths = "\n".join("- %s: %s" % (k, v) for k, v in sources.items() if v)
+    state_target=sources['folder']/('_COO_STATE.'+surface+'.md')
+    report_target=ctx.fleet/'coo-reports'/(role['role']+('.Codex.md' if surface=='codex' else '.Claude.md'))
+    mandate += '\nDestinations for authorized execution updates: '+str(state_target)+' and report '+str(report_target)+'. Preserve owner-written goals and other surfaces\' files.'
+    scope='This invocation is limited to the configured operating data at '+str(ctx.root)+' and fleet '+str(ctx.fleet)+'. Perform the requested pass for these paths.\n'
+    return (scope+"%s\n\n---\nYou are the %s session on the %s CLI host (a CLI session with a filesystem workspace; not a native "
+            "desktop project). Surface state: %s. Fleet reports: %s.\nCanonical sources:\n%s\n\n%s\n" % (
+                skill, role["title"], surface, ctx.state(surface), ctx.fleet / "coo-reports", paths, mandate)) if skill else None
+
+
+ONBOARD = ("ONBOARDING. Read your GOALS and state files now. Make no edits and no side effects. Reply with ONE JSON object: "
+           '{"role": "<your exact role folder name>", "goals_source": "<goals path>", "goals_quote": "<a sentence '
+           'copied from goals>", "state_source": "<state path or null>", "open_work": true|false}')
+
+
+def verify_onboarding(ctx, role, response, surface=None):
+    sources = role_sources(ctx, role,surface)
+    data = parse_response(response) or {}
+    goals = sources["goals"].read_text(errors="replace") if sources["goals"].is_file() else ""
+    quote = data.get("goals_quote")
+    checks = {"exact_role": data.get("role") == role["role"],
+              "goals_read": bool(goals.strip()) and data.get("goals_source") == str(sources["goals"])
+              and isinstance(quote, str) and len(_norm(quote)) >= 12 and _norm(quote) in _norm(goals),
+              "state_read": (data.get("state_source") == str(sources["state"])) if sources["state"] else True,
+              'open_work_recorded':isinstance(data.get('open_work'),bool)}
+    return {"passed": all(checks.values()), "checks": checks}
+
+
+def load_registry(ctx, surface):
+    path = ctx.state(surface) / "role-registry.json"
+    reference=runtime_core.registry_reference(ctx.state_base(surface),surface)
+    if reference.get("kind") == "cli" and reference.get("registryPath"):
+        prior=Path(reference["registryPath"]).expanduser()
+        if prior.exists():
+            if is_synced(prior):
+                raise ValueError("Shared CLI registry requires its configured atomic host adapter")
+            path=prior
+    return path, read_json(path, {"surface": surface, "kind": "cli", "machine": ctx.machine, "roles": [], "chief": None})
+
+
+def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
+    """Create or resume one CLI session per role; every entry carries actual provider-reported identity."""
+    pending = []
+    if native_registry(ctx, surface):
+        return {"status": "use_native_host"}, [gap("use_native_host", surface=surface)]
+    roles = resolve_roles(ctx, surface)
+    cos_activation.prepare_workspaces(roles, ctx.runtime)
+    path, registry = load_registry(ctx, surface)
+    write_json(Path(ctx.state_base(surface)) / ('role-registry-reference.'+surface+'.json'),
+               {"registryPath": str(path), "surface": surface, "machine": ctx.machine, "kind": "cli"})
+    for role in roles:
+        prompt = role_prompt(ctx, surface, role, ONBOARD)
+        sources = role_sources(ctx, role,surface)
+        if prompt is None:
+            pending.append(gap("role_skill_missing", role=role["role"]))
+            continue
+        if not sources["goals"].is_file():
+            pending.append(gap("canonical_goals_required", role=role["role"], path=str(sources["goals"])))
+            continue
+        entry = registry["chief"] if role["role"] == "Chief_of_Staff" else next(
+            (r for r in registry["roles"] if r["role"] == role["role"]), None)
+        if entry and entry.get("cliVerification", {}).get("passed"):
+            continue
+        decision = selections[role["task_class"]]["decision"]
+        report = ctx.state(surface) / "onboarding" / (role["role"] + ".json")
+        report.parent.mkdir(parents=True, exist_ok=True)
+        def bootstrap_valid():
+            if not bootstrap_claim:return True
+            return ctx.coordinator.renew(bootstrap_claim['task_id'],surface,ctx.owner(surface),
+                                         bootstrap_claim['receipt_id'],lease_seconds=LEASE*4).get('accepted') is True
+        run = run_provider(ctx, surface, decision, "chief-of-staff:activate:%s:%s:%s" % (role["role"], surface, ctx.machine), prompt,
+                           role["workspace"]["projectRoot"], str(report) + ".answer",
+                           session_id=(entry or {}).get("threadId"), selected_at=selections[role["task_class"]]["selected_at"],
+                           check=lambda text, r=role: verify_onboarding(ctx, r, text,surface),
+                           add_dirs=[str(sources["folder"]), str(ctx.state(surface)),str(ctx.fleet)],parent_check=bootstrap_valid,
+                           machine_owned=(entry or {}).get('machineOwned',False))
+        if run.get("pending"):
+            pending.append(run["pending"])
+            continue
+        verified = (run.get("quality") or {}).get("passed") and run.get("identity")
+        write_json(report, {"role": role["role"], "surface": surface, "kind": "cli", "identity": run.get("identity"),
+                            "status": run["status"], "quality": run.get("quality"), "audit": run.get("audit"),
+                            "answer": run.get("answer"), "observed_at": stamp(ctx.clock)})
+        data=parse_response(run.get('answer')) or {}
+        row = {"role": role["role"], "threadId": run["identity"], "hostId": "local", "kind": "cli", "surface": surface,
+               'machineOwned':(entry or {}).get('machineOwned',not bool(entry)),
+               'openWork':data.get('open_work') is True,'lastWakeAt':stamp(ctx.clock),
+               "cwd": role["workspace"]["projectRoot"], "onboardingReport": str(report),
+               "cliVerification": {"passed": bool(verified), "source": run.get("execution",{}).get("event_source"), "settingsAudit": (run.get("audit") or {}).get("status"),
+                                   "verified_at": stamp(ctx.clock)}}
+        if run.get('identity'):
+            if role["role"] == "Chief_of_Staff":
+                registry["chief"] = row
+            else:
+                registry["roles"] = [r for r in registry["roles"] if r["role"] != role["role"]] + [row]
+            write_json(path, registry)
+        if not verified:
+            pending.append(gap("onboarding_unverified", role=role["role"], status=run["status"],
+                               identity_observed=bool(run.get("identity"))))
+            continue
+        write_json(ctx.state(surface) / "role-fingerprints.json",
+                   dict(read_json(ctx.state(surface) / "role-fingerprints.json", {}), **{role["role"]: fingerprint(ctx, role,surface)}))
+    have = {r["role"] for r in registry["roles"] if r.get("cliVerification", {}).get("passed")}
+    if registry["chief"] and registry["chief"].get("cliVerification", {}).get("passed"):
+        have.add("Chief_of_Staff")
+    ready = {r["role"] for r in roles} <= have
+    return {"status": "ready" if ready else "pending", "registry": str(path), "roles_ready": sorted(have),
+            "roles_total": len(roles)}, pending
+
+
+# --------------------------------------------------------------------------------------------- maintenance
+
+MANDATE = ("MAINTENANCE. Refresh and reconcile catalogs, inspect canonical goals and changed sources, delegate due work using "
+           "the validated settings and shared claims, and keep provider boundaries. Do not launch claude or codex "
+           "processes yourself: the OS host dispatcher wakes role sessions. Do not message anyone outside the fleet. Reply with ONE "
+           'JSON object: {"receipt": "<what you did>", "delegated": ["<role>"], "pending_intents": ["<intent not yet supported>"], '
+           '"goal_inventory": [{"role":"<exact folder>", "goals_source":"<actual path>", "goals_quote":"<sentence copied from file>", '
+           '"unchecked_items":["<text of each unchecked Markdown item, without its checkbox>"]}]}. '
+           'Read and inventory every file in GOAL_INVENTORY_INPUT. Preserve owner-written goals.')
+
+
+def verify_maintenance(ctx, response):
+    data=parse_response(response) or {}
+    rows=data.get('goal_inventory')
+    if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+        return {'passed':False,'checks':{'canonical_goal_inventory':False}}
+    by_role={row.get('role'):row for row in rows}
+    checks={'unique_roles':len(by_role)==len(rows),
+            'complete_inventory':set(by_role)=={folder for _title,folder,_up in ctx.role_rows},
+            'useful_receipt':isinstance(data.get('receipt'),str) and len(data['receipt'].strip())>=12}
+    for _title,folder,_up in ctx.role_rows:
+        path=ctx.root/'Context'/folder/'GOALS.md'
+        text=path.read_text(errors='replace') if path.is_file() else ''
+        row=by_role.get(folder,{})
+        quote=row.get('goals_quote')
+        unchecked=re.findall(r'^\s*[-*]\s+\[ \]\s+(.+)$',text,re.M)
+        checks[folder]=(row.get('goals_source')==str(path) and isinstance(quote,str)
+                        and len(_norm(quote))>=12 and _norm(quote) in _norm(text)
+                        and isinstance(row.get('unchecked_items'),list)
+                        and sorted(row['unchecked_items'])==sorted(unchecked))
+    return {'passed':all(checks.values()),'checks':checks}
+
+
+def wake_roles(ctx, surface, selections, claim, delegated=()):
+    """Wake only roles whose canonical fingerprint changed; no per-role idle timers."""
+    path, registry = load_registry(ctx, surface)
+    store = ctx.state(surface) / "role-fingerprints.json"
+    seen = read_json(store, {})
+    woken, pending, limit = [], [], int(ctx.cfg.get("cli_wake_limit", 4))
+    for role in resolve_roles(ctx, surface):
+        entry = next((r for r in registry["roles"] if r["role"] == role["role"]), None)
+        if role["role"] == "Chief_of_Staff" or not entry or not entry.get("cliVerification", {}).get("passed"):
+            continue
+        current = fingerprint(ctx, role,surface)
+        due=entry.get('openWork') is True and not policy_core._fresh(entry.get('lastWakeAt'),ctx.now(),10800)
+        if seen.get(role["role"]) == current and role['role'] not in delegated and not due:
+            continue
+        if len(woken) >= limit:
+            pending.append(gap("wake_deferred_to_next_tick", role=role["role"]))
+            continue
+        prompt = role_prompt(ctx, surface, role, "WAKE. Your canonical sources changed. Read them, do the due work within your "
+                             "charter and validated settings, and reply with a short JSON receipt including open_work: true|false.")
+        if prompt is None:
+            pending.append(gap("role_skill_missing", role=role["role"]))
+            continue
+        chosen = selections[role["task_class"]]
+        task_id="chief-of-staff:wake:%s:%s" % (role["role"], current[:16])
+        if due:task_id+=':due:'+str(int(fixed_slot(ctx.clock(),10800,ctx.cfg.get('maintenance_schedule_anchor',0))))
+        run = run_provider(ctx, surface, chosen["decision"], task_id, prompt,
+                           role["workspace"]["projectRoot"], str(ctx.state(surface) / "wake" / (role["role"] + ".answer")),
+                           session_id=entry["threadId"], selected_at=chosen["selected_at"],
+                           add_dirs=[str(role_sources(ctx, role,surface)["folder"]), str(ctx.state(surface))],
+                           parent_check=lambda:renew_ok(ctx,surface,claim),machine_owned=entry.get('machineOwned',False))
+        woken.append({"role": role["role"], "status": run["status"], "pending": run.get("pending")})
+        if run["status"] in ("complete", "executed-unverified"):
+            seen[role["role"]] = fingerprint(ctx, role,surface)
+            write_json(store, seen)
+            data=parse_response(run.get('answer')) or {}
+            entry['lastWakeAt']=stamp(ctx.clock)
+            if isinstance(data.get('open_work'),bool):entry['openWork']=data['open_work']
+            write_json(path,registry)
+        if run["status"] != "not_executed":
+            if not renew_ok(ctx, surface, claim):
+                pending.append(gap("maintenance_claim_lost"))
+                break
+    return woken, pending
+
+
+def renew_ok(ctx, surface, claim):
+    receipt = ctx.coordinator.renew(MAINTENANCE_TASK, surface, ctx.owner(surface), claim["receipt_id"], lease_seconds=600)
+    return receipt.get("accepted") is True
+
+
+def maintenance(ctx, surface, selections, catalog, slot, period):
+    claim = ctx.coordinator.acquire(MAINTENANCE_TASK, surface, ctx.owner(surface), lease_seconds=600,
+                                    recurring_seconds=period, scheduled_for=slot)
+    result = {"claim": claim, "ran": False}
+    if not claim.get("execute"):
+        return result
+    _path, registry = load_registry(ctx, surface)
+    chosen = selections["chief"]
+    outcome, run = "failed", {"status": "not_executed"}
+    try:
+        prompt = role_prompt(ctx, surface, {"role": "Chief_of_Staff", "title": "Chief of Staff"}, MANDATE)
+        if prompt is None:
+            run = {"status": "not_executed", "pending": gap("role_skill_missing", role="Chief_of_Staff")}
+        else:
+            (ctx.state(surface) / "maintenance").mkdir(parents=True, exist_ok=True)
+            inventory=[{'role':folder,'goals_source':str(ctx.root/'Context'/folder/'GOALS.md')}
+                       for _title,folder,_up in ctx.role_rows]
+            prompt+='\nGOAL_INVENTORY_INPUT:\n'+json.dumps(inventory)+'\n'
+            run = run_provider(ctx, surface, chosen["decision"], MAINTENANCE_TASK, prompt,
+                               (registry.get('chief') or {}).get('cwd') or ctx.state(surface),
+                               str(ctx.state(surface) / "maintenance" / ("%d.answer" % slot)),
+                               session_id=(registry.get("chief") or {}).get("threadId"), claim=claim,
+                               selected_at=chosen["selected_at"], add_dirs=[str(ctx.root / "Context"), str(ctx.fleet)],
+                               check=lambda text:verify_maintenance(ctx,text),
+                               machine_owned=(registry.get('chief') or {}).get('machineOwned',False))
+        woken, pending = ([], [])
+        if run["status"] in ("complete", "executed-unverified"):
+            delegated=(parse_response(run.get('answer')) or {}).get('delegated',[])
+            woken, pending = wake_roles(ctx, surface, selections, claim,delegated=delegated if isinstance(delegated,list) else [])
+            outcome = "complete"
+        result.update(ran=run["status"] != "not_executed", chief=run, woken=woken, pending=pending,
+                      settings_audit=(run.get("audit") or {}).get("status", "unverified"))
+        if run.get("pending"):
+            result["pending"] = [run["pending"]]
+    finally:
+        result["release"] = ctx.coordinator.release(MAINTENANCE_TASK, surface, ctx.owner(surface), claim["receipt_id"], outcome=outcome)
+        write_json(ctx.state(surface) / "maintenance" / ("%d.json" % slot),
+                   dict(result, slot=slot, surface=surface, observed_at=stamp(ctx.clock)))
+    return result
+
+
+# --------------------------------------------------------------------------------------------- tick + status
+
+def tick_surface(ctx, surface, slot, period, want_maintenance):
+    report = {"surface": surface, "coverage": COVERAGE, "pending": [], "ready": False, "maintenance": None}
+    if native_registry(ctx, surface):
+        return dict(report, status="use_native_host", pending=[gap("use_native_host")])
+    if is_synced(ctx.state(surface)):
+        return dict(report, status="gap", pending=[gap("state_dir_is_synced_folder")])
+    catalog, active, gaps = ensure_catalog(ctx, surface)
+    if not catalog:
+        return dict(report, status="pending", pending=gaps)
+    goals = canonical_goals(ctx)
+    if not goals:
+        return dict(report, status="pending", pending=[gap("canonical_goals_required", root=str(ctx.root / "Context"))])
+    catalog, active, selections, validation, wait = validate_all(ctx, surface, catalog, active, goals)
+    report.update(validation=validation, catalog_version=catalog["version"],
+                  requested={c: {k: selections[c]["decision"].get(k) for k in ("model", "effort")} for c in CLASSES})
+    if wait:
+        return dict(report, status="pending", pending=wait)
+    signature = hashlib.sha256("\n".join(sorted(f for _t, f, _u in ctx.role_rows)).encode()).hexdigest()[:10]
+    bootstrap_id = "chief-of-staff:cli-bootstrap:%s:%s:%s" % (ctx.machine, surface, signature)
+    claim = ctx.coordinator.acquire(bootstrap_id, surface, ctx.owner(surface), lease_seconds=LEASE * 4)
+    if claim.get("execute"):
+        try:
+            provisioned, wait = provision_roles(ctx, surface, selections, catalog,bootstrap_claim=claim)
+        except Exception:
+            ctx.coordinator.release(bootstrap_id, surface, ctx.owner(surface), claim["receipt_id"], outcome="failed")
+            raise
+        ctx.coordinator.release(bootstrap_id, surface, ctx.owner(surface), claim["receipt_id"],
+                                outcome="complete" if provisioned.get("status") == "ready" else "incomplete")
+    else:
+        _path, registry = load_registry(ctx, surface)
+        have = [r["role"] for r in registry["roles"] if r.get("cliVerification", {}).get("passed")]
+        provisioned = {"status": "ready" if len(have) + bool(registry["chief"]) >= len(ctx.role_rows) else "pending",
+                       "claim": claim.get("status")}
+        wait = [] if claim.get("status") in ("completed", "idempotent") else [gap("bootstrap_held_elsewhere", status=claim.get("status"))]
+    report.update(roles=provisioned, pending=wait)
+    if provisioned.get("status") != "ready":
+        return dict(report, status="pending")
+    report["ready"] = True
+    if want_maintenance:
+        report["maintenance"] = maintenance(ctx, surface, selections, catalog, slot, period)
+    report["status"] = "ok"
+    return report
+
+
+def tick(ctx, surface_arg="auto"):
+    period = interval(ctx.cfg)
+    now = ctx.clock()
+    slot = fixed_slot(now, period, ctx.cfg.get("maintenance_schedule_anchor", 0))
+    surfaces = ctx.surfaces if surface_arg == "auto" else [surface_arg]
+    receipt = {"type": "cli-host-tick", "coverage": COVERAGE, "scheduled_for": slot, "period_seconds": period,
+               "started_at": stamp(ctx.clock), "ppid": ctx.getppid(), "launchd_owned": ctx.getppid() == 1,
+               "machine": ctx.machine, "surfaces": {}}
+    ran = False
+    for surface in surfaces:
+        if surface not in (ctx.cfg.get("enabled_surfaces") or []):
+            receipt["surfaces"][surface] = {"status": "gap", "pending": [gap("surface_not_enabled")]}
+            continue
+        report = tick_surface(ctx, surface, slot, period, want_maintenance=not ran)
+        ran = ran or bool((report.get("maintenance") or {}).get("ran"))
+        receipt["surfaces"][surface] = report
+    receipt["completed_at"] = stamp(ctx.clock)
+    inbox=ctx.fleet/'inbox'/ctx.machine
+    queued=sorted(inbox.glob('*.md'))
+    cli_surfaces=[s for s,r in receipt['surfaces'].items() if r.get('ready')]
+    if queued and cli_surfaces:
+        attempts=[]
+        for target in cli_surfaces:
+            runner=ctx.run([ctx.python,str(HERE/'cos.py'),'run-jobs','--surface',target,'--native-only'],timeout=3600,
+                           env=dict(ctx.environ,COS_CONFIG=ctx.config_path,COS_SURFACE=target))
+            remaining=len(list(inbox.glob('*.md')))
+            attempts.append({'surface':target,'returncode':runner.returncode,'after':remaining,
+                             'output':(runner.stdout or '')[-4000:]})
+            if remaining<len(queued):break
+        receipt['worker_queue']={'before':len(queued),'attempts':attempts}
+        receipt['completed_at']=stamp(ctx.clock)
+    receipt["maintenance_ran"] = ran
+    receipt["activated"] = False  # only `status` may call it operational, from receipts
+    for surface, report in receipt["surfaces"].items():
+        write_json(ctx.state(surface) / "ticks" / ("%d.json" % slot),
+                   dict(receipt, surface=surface, surface_report=report))
+        effect=report.get('maintenance') or {}
+        if receipt['launchd_owned'] and effect.get('ran'):
+            write_json(ctx.state(surface)/'scheduled-runs'/('%d.json'%slot),
+                       dict(receipt,surface=surface,surface_report=report))
+    return receipt
+
+
+def latest_tick(ctx, surface):
+    files = sorted((ctx.state(surface) / "scheduled-runs").glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else 0)
+    return read_json(files[-1]) if files else None
+
+
+def status(ctx):
+    label = ctx.cfg.get("cli_controller_label") or LABEL
+    if ctx.platform!='darwin' or not ctx.which('launchctl'):
+        return {'action':'status','operational':False,'coverage':COVERAGE,'gaps':[gap('macos_launchd_required')]}
+    if not isinstance(label,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*',label):
+        return {'action':'status','operational':False,'coverage':COVERAGE,'gaps':[gap('invalid_controller_label')]}
+    try:
+        requested = poll_interval(ctx.cfg)
+        maintenance_seconds=interval(ctx.cfg)
+    except ValueError:
+        requested = None
+        maintenance_seconds=DEFAULT_SECONDS
+    path = ctx.agents_dir / (label + ".plist")
+    plist = owned_plist(path, ctx, label) if path.exists() else None
+    live = launchd_state(ctx, label)
+    out = {"action": "status", "label": label, "coverage": COVERAGE,
+           "installed": {"plist_present": bool(plist), "loaded": live["loaded"], "plist": str(path)},
+           "interval_seconds": {"requested": requested, "accepted": (plist or {}).get("StartInterval"),
+                                "observed": (live["observed"] or {}).get("run_interval_seconds")},
+           "maintenance_seconds":maintenance_seconds,
+           "launchd": live["observed"], "surfaces": {}, "operational": False}
+    proven = False
+    for surface in ctx.surfaces:
+        receipt = latest_tick(ctx, surface) or {}
+        report = receipt.get("surface_report") or {}
+        _path, registry = load_registry(ctx, surface)
+        have = [r["role"] for r in registry["roles"] if r.get("cliVerification", {}).get("passed")]
+        if (registry.get("chief") or {}).get("cliVerification", {}).get("passed"):
+            have.append("Chief_of_Staff")
+        maintenance_run = report.get("maintenance") or {}
+        run_ok = (maintenance_run.get("ran") is True and (maintenance_run.get("claim") or {}).get("accepted") is True
+                  and (maintenance_run.get("claim") or {}).get('execute') is True
+                  and (maintenance_run.get("claim") or {}).get('task_id')==MAINTENANCE_TASK
+                  and (maintenance_run.get("claim") or {}).get('surface')==surface
+                  and (maintenance_run.get("release") or {}).get("accepted") is True
+                  and (maintenance_run.get("release") or {}).get("outcome") == "complete"
+                  and (maintenance_run.get("chief") or {}).get("quality",{}).get('passed') is True
+                  and (maintenance_run.get('chief') or {}).get('audit',{}).get('fields',{}).get('model')=='match'
+                  and (maintenance_run.get('chief') or {}).get('audit',{}).get('status')!='drift'
+                  and (maintenance_run.get("chief") or {}).get("status") in ("complete", "executed-unverified"))
+        fresh = policy_core._fresh(receipt.get("completed_at"), ctx.now(), max(120, 2*maintenance_seconds))
+        owned = (receipt.get('launchd_owned') is True and type(receipt.get('ppid')) is int
+                 and receipt['ppid']==1 and bool(run_ok) and fresh)
+        proven = proven or owned
+        out["surfaces"][surface] = {
+            "last_tick": {"scheduled_for": receipt.get("scheduled_for"), "ppid": receipt.get("ppid"),
+                          "launchd_owned": receipt.get("launchd_owned"), "maintenance_ran": bool(run_ok)},
+            "scheduled_run_proven": owned,
+            "settings": {"requested": report.get("requested"), "accepted": report.get("validation") is not None,
+                         "observed_audit": maintenance_run.get("settings_audit"), "effort_echo": "never claimed"},
+            "cli_roles": {"ready": sorted(have), "total": len(ctx.role_rows)}, "pending": report.get("pending", [])}
+    expected = {folder for _title, folder, _upstream in ctx.role_rows}
+    roles_ok = bool(out["surfaces"]) and all(expected <= set(s["cli_roles"]["ready"])
+                                           for s in out["surfaces"].values())
+    out["operational"] = bool(out["installed"]["loaded"] and proven and roles_ok)
+    out["timer_proof"] = "launchd_owned_tick_receipt" if proven else "pending_first_launchd_tick_receipt"
+    return out
+
+
+# --------------------------------------------------------------------------------------------- CLI
+
+def pin_surface(argv):
+    """COS_SURFACE must be fixed before cosconfig is imported. `auto` leaves the configured primary."""
+    if "--surface" in argv and argv.index("--surface") + 1 < len(argv):
+        value = argv[argv.index("--surface") + 1]
+        if value in ("claude", "codex"):
+            os.environ["COS_SURFACE"] = value
+
+
+def main(argv=None, ctx=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("install").add_argument("--surface", required=True, choices=["claude", "codex"])
+    commands.add_parser("tick").add_argument("--surface", default="auto", choices=["auto", "claude", "codex"])
+    commands.add_parser("status")
+    for sub in commands.choices.values():
+        sub.add_argument("--output", required=True)
+    args = parser.parse_args(argv)
+    if ctx is None:
+        pin_surface(argv)
+        ctx = Ctx.from_cosconfig()
+    result = {"install": lambda: install(ctx, args.surface), "tick": lambda: tick(ctx, args.surface),
+              "status": lambda: status(ctx)}[args.command]()
+    write_json(args.output, result)
+    print(json.dumps(result, indent=2))
+    if args.command == "tick":
+        ok = not any(s.get("pending") for s in result["surfaces"].values())
+    else:
+        ok = args.command == "status" or result.get("status") in ("installed", "already_installed", "use_native_host")
+    return 0 if ok else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

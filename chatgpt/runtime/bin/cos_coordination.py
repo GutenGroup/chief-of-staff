@@ -489,7 +489,7 @@ class Coordinator:
                "execute": bool(accepted and op == "acquire" and resp.get("execute") is True),
                "owner": resp.get("owner"), "status": str(resp.get("status") or ("accepted" if accepted else "denied")),
                "reason": resp.get("reason") if isinstance(resp.get("reason"), str) else None}
-        for field in ("next_due_at", "scheduled_for", "recurring_mode"):
+        for field in ("next_due_at", "scheduled_for", "recurring_mode", "outcome"):
             if field in resp:
                 out[field] = resp[field]
         return out
