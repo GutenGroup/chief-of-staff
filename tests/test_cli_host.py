@@ -484,6 +484,21 @@ class IntegrationRegressionTest(HostCase):
         self.assertTrue((ctx.state('claude')/'management/current.json').is_file())
         self.assertTrue(all(r['training'].get('consumer') is None for r in result['management']['role_receipts']))
 
+    def test_role_consumer_needs_explicit_account_and_its_own_observed_session(self):
+        ctx=self.make();host.tick(ctx,'auto')
+        _path,registry=host.load_registry(ctx,'claude')
+        self.assertEqual(host.bound_role_consumers(ctx,'claude',registry),{})
+        ctx.cfg['runtime_account_bindings']={'claude':dict(account_id='explicit-seat',host_id=ctx.machine,
+            source='operator-binding',revision='binding-revision',verified=True)}
+        consumers=host.bound_role_consumers(ctx,'claude',registry)
+        self.assertEqual(set(consumers),set(FOLDERS))
+        self.assertEqual(consumers['Acme']['context_id'],next(r['threadId'] for r in registry['roles'] if r['role']=='Acme'))
+        self.assertNotEqual(consumers['Acme']['context_id'],consumers['Chief_of_Staff']['context_id'])
+        registry['roles'][0]['cliVerification']['passed']=False
+        self.assertNotIn(registry['roles'][0]['role'],host.bound_role_consumers(ctx,'claude',registry))
+        ctx.cfg['runtime_account_bindings']['claude']['host_id']='another-host'
+        self.assertEqual(host.bound_role_consumers(ctx,'claude',registry),{})
+
     def test_management_carry_rechecks_sources_without_sliding_gap_check_time(self):
         ctx=self.make();host.tick(ctx,'auto')
         _path,registry=host.load_registry(ctx,'claude')

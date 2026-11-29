@@ -1340,6 +1340,31 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
             "roles_total": len(roles),'owner_paused':paused}, pending
 
 
+def bound_role_consumers(ctx,surface,registry):
+    """Explicit operator account proof plus observed role session, never login inference."""
+    bindings=ctx.cfg.get('runtime_account_bindings',{})
+    binding=bindings.get(surface) if type(bindings) is dict else None
+    if (type(binding) is not dict or binding.get('verified') is not True
+        or binding.get('host_id')!=ctx.machine
+        or any(type(binding.get(k)) is not str or not binding[k].strip()
+               for k in ('account_id','source','revision'))):return {}
+    entries=([dict(registry['chief'],role='Chief_of_Staff')] if registry.get('chief') else [])+list(registry.get('roles',[]))
+    out={};duplicates=set();seen=set()
+    for entry in entries:
+        if type(entry) is not dict:continue
+        rid=entry.get('role')
+        if type(rid) is not str:continue
+        if rid in seen:duplicates.add(rid)
+        seen.add(rid)
+        if (type(rid) is str and entry.get('surface')==surface and entry.get('kind')=='cli'
+            and entry.get('cliVerification',{}).get('passed') is True
+            and type(entry.get('cliVerification',{}).get('source')) is str
+            and entry['cliVerification']['source'].strip()
+            and type(entry.get('threadId')) is str and entry['threadId'].strip()):
+            out[rid]=dict(surface_id=surface,account_id=binding['account_id'],host_id=ctx.machine,context_id=entry['threadId'])
+    return {rid:value for rid,value in out.items() if rid not in duplicates}
+
+
 def prepare_default_management(ctx,surface,registry,slot):
     """Every standard Chief pass inventories the full configured role roster."""
     from cos_role_sources import load_role_bindings
@@ -1351,10 +1376,11 @@ def prepare_default_management(ctx,surface,registry,slot):
     existing=([dict(registry['chief'],role='Chief_of_Staff')] if registry.get('chief') else [])+list(registry.get('roles',[]))
     registered=[r.get('role') for r in existing if isinstance(r,dict)]
     expected=sorted(set([r['role_id'] for r in roles]+[r for r in registered if isinstance(r,str)]))
-    actual_inputs={}
+    actual_inputs={'role_consumers':bound_role_consumers(ctx,surface,registry)}
     if callable(getattr(ctx,'management_inputs_reader',None)):
-        actual_inputs=ctx.management_inputs_reader(surface,registry)
-        if type(actual_inputs) is not dict:raise ValueError('actual management input adapter must return an object')
+        supplied=ctx.management_inputs_reader(surface,registry)
+        if type(supplied) is not dict:raise ValueError('actual management input adapter must return an object')
+        actual_inputs.update(supplied)
     prior=read_json(ctx.state(surface)/'management'/'current.json',{})
     prepared=prepare_management(root=ctx.root,roles=roles,bindings=aliases,surface=surface,host_id=ctx.machine,
         now=stamp(ctx.clock),scheduled_for=datetime.fromtimestamp(slot,timezone.utc).isoformat(),
