@@ -519,6 +519,9 @@ def cmd_sync(rows, vps, rest):
     if unknown:
         print("unknown codex-sync option: %s" % ", ".join(sorted(unknown)))
         return 2
+    if C.CONFIG.get("codex_organization_mode") == "native":
+        print("codex-sync: native organization mode; registry sync disabled. Use codex-organize with fresh native inventories.")
+        return 0
     check, dry = "--check" in rest, "--dry-run" in rest
     if not os.path.isfile(C.config_path()) or not os.path.isdir(os.path.join(C.ROOT, "Context")):
         print("codex-sync: no config or no data root (%s, %s): nothing changed" % (C.config_path(), C.ROOT))
@@ -558,6 +561,73 @@ def cmd_sync(rows, vps, rest):
         "in sync" if ok else "MISMATCH", len(want), len(managed),
         "" if ok else " (%s)" % ", ".join(sorted({"%s %s" % (k, r) for k, r, _ in after})[:12])))
     return 0 if ok or dry else 1
+
+
+def cmd_clean_registry(rest):
+    usage = "usage: cos.py codex-clean-registry [--apply] --native-snapshot FILE"
+    if rest in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    try:
+        args = [a for a in rest if a != "--apply"]
+        if len(args) != 2 or args[0] != "--native-snapshot" or C.CONFIG.get("codex_organization_mode") != "native":
+            raise ValueError(usage + "; requires codex_organization_mode: native")
+        with open(args[1], encoding="utf-8") as f:
+            native = json.load(f)
+        import cos_organization
+        cos_organization.validate_snapshot(native)
+        protected = {p.get("id") or p["projectId"] for p in native["projects"]}
+        protected_roots = {os.path.realpath(path) for p in native["projects"]
+                           for path in ([p["path"]] if p.get("path") else []) + [r["path"] for r in p.get("roots", [])]}
+        def overlaps_native(root):
+            path = os.path.realpath(root)
+            return any(os.path.commonpath([path, native_root]) in (path, native_root) for native_root in protected_roots)
+        removed, blocked, candidates = [], [], []
+        with AppServer() as server:
+            for project in server.projects():
+                if (project.get("metadata") or {}).get("managedBy") != MANAGED or project["id"] in protected:
+                    continue
+                current = server.call("project/read", {"projectId": project["id"]})["project"]
+                if current["id"] != project["id"] or current.get("metadata", {}).get("managedBy") != MANAGED:
+                    blocked.append(project["id"])
+                    continue
+                roots = current.get("roots") or []
+                if any(overlaps_native(r["path"]) for r in roots):
+                    continue
+                base = os.path.realpath(projects_dir()) + os.sep
+                if not roots or any(not os.path.realpath(r["path"]).startswith(base) for r in roots):
+                    blocked.append(project["id"])
+                    continue
+                occupied = False
+                for archived in (False, True):
+                    cursor = None
+                    while True:
+                        page = server.call("thread/list", {"projectId": project["id"], "archived": archived,
+                            "includeAttachedThreads": True, "useStateDbOnly": True, "limit": 100, "cursor": cursor,
+                            "sourceKinds": ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview",
+                                            "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]})
+                        if page["data"]:
+                            occupied = True
+                        cursor = page.get("nextCursor")
+                        if not cursor:
+                            break
+                if occupied:
+                    blocked.append(project["id"])
+                    continue
+                candidates.append(project["id"])
+                if "--apply" in rest:
+                    # Container only. Never delete a thread, source folder or generated instruction file.
+                    server.call("project/delete", {"projectId": project["id"]})
+                    removed.append(project["id"])
+            remaining = {p["id"] for p in server.projects()}
+            if set(removed) & remaining:
+                raise RuntimeError("Registry delete readback did not match")
+        print(json.dumps({"candidates": candidates, "removed": removed, "blocked": blocked,
+                          "protectedNativeIds": sorted(protected), "protectedNativeRoots": sorted(protected_roots), "sourceFoldersChanged": False}, indent=2))
+        return 1 if blocked else 0
+    except (OSError, ValueError, KeyError, RuntimeError) as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
 
 
 # ---------------------------------------------------------------- schedule (macOS launchd)

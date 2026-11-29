@@ -333,6 +333,20 @@ active COOs for one project.
 you only for an urgent blocker. Backstop: a COO silent over 4 h (its loop is every 3 h) gets resumed with a full brief;
 tell the owner only if it stays down after one resume.
 
+## Native AI-surface project organization
+
+When this role also runs in a native AI app, use that app's supported project and thread tools rather than treating
+an external CLI registry as its sidebar. The approved layout is the owner's configured organization record: leadership
+roles share the Chief of Staff project; each business or operating area holds its COOs and workers, and related growth
+roles share that business project when the layout says so. The same role identity and task ownership persist.
+
+On each native pass, refresh the complete native project and paginated active-thread inventory, read the role/worker
+registry, and run `cos.py codex-organize` with those snapshots and the approved layout. Apply supported native moves,
+record plan-correlated accepted receipts, refresh the inventory, and verify the readback. New workers must be registered
+under their actual owning role. Never infer ownership from a title, resurrect archived chats, or overwrite task claims.
+Missing native creation/rename/delete capabilities remain explicit gaps; never edit the app database or bypass source-folder
+consent. With `codex_organization_mode: native`, legacy `codex-sync` does not recreate external role-project mirrors.
+
 ## Your own context
 
 - At your own limit (`clear at:` in `cos.py status`, default 150k tokens): finish the run, write `cos-state.json`, set `selfClearedAt` (ISO now) in it (the Workspace panel wakes

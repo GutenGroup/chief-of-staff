@@ -47,6 +47,69 @@ folders to arrays of extra absolute source paths. This extends the generic sourc
 The helper makes no model call, registers no projects and writes no runtime files. It does not by itself start a chat or
 provide a scheduler.
 
+## Maintain the native project organization
+
+Set `codex_organization_mode: native` when the actual desktop organization is maintained by native tools. This makes
+`codex-sync` a non-mutating notice; it cannot recreate obsolete app-server role projects. Existing installations must
+also stop any older installed wrapper from invoking a version that does not know this mode.
+
+Use the native `list_projects` and every page of active `list_threads` to write a fresh snapshot with `complete: true`,
+UTC `capturedAt`, `projects`, `threads`, and `capabilities: {"moveThread": true}` only when that tool is available.
+Raw native project rows (`projectId`, `label`, `path`) and normalized rows (`id`, `name`, `roots`) are supported.
+Snapshots over one hour old or future-dated are rejected. Keep archived threads archived.
+
+The approved layout is data, for example:
+
+```json
+{"workspaces":[
+ {"name":"Chief of Staff","projectId":"native-lead-id","roles":["Chief_of_Staff","Production_VP","Communication_VP"]},
+ {"name":"Acme","projectId":"native-business-id","aliases":["old acme label"],"roles":["Acme","Acme_Growth"]}
+]}
+```
+
+The registry holds `chief: {threadId, hostId}`, `roles: [{role, threadId, hostId}]` and optional
+`workers: [{threadId, hostId, ownerRole, archived}]`. Explicit IDs reuse existing projects. Otherwise only a unique
+native exact/alias name matches. Every role maps to one workspace; worker execution ownership is unchanged.
+
+```sh
+python3 bin/cos.py codex-organize --layout layout.json --snapshot native.json --registry roles.json --check
+```
+
+This emits a saved plan with `planId`, `generatedAt`, exact native `move_thread_to_project` tool operations, and gaps.
+It never operates on an app database or silently substitutes an external registry. Missing or ambiguous projects,
+renames without a native tool and native source-project consent guards stay explicit gaps. An archived chat is never
+moved or unarchived. Only recorded roles and workers are candidates; unrelated chats are left alone.
+
+The native Chief executes each supported operation through its actual tool, preserving its tool result and recording
+`{planId, tool, arguments, ok, observedAt}`. The receipt time must follow the plan time. Refresh native inventory after
+execution, save it as the readback snapshot, and verify:
+
+```sh
+python3 bin/cos.py codex-organize --plan plan.json --receipts receipts.json --snapshot readback.json --check
+```
+
+A receipt is accepted only for that plan and matching arguments, with `ok: true`, and a native readback at or after
+its receipt time showing the expected project. A successful tool call alone is not verified organization. `--check`
+exits 1 on drift/gaps, 2 on malformed/stale input, and 0 only when the result is verified. Without `--check` the command
+emits the plan/result without treating unresolved gaps as a process error. This is the helper contract for a native
+assistant/heartbeat, not a claim that a standalone CLI has access to app tools it was not given.
+
+### Remove obsolete external registry duplicates
+
+After native mode is enabled, an owner-authorized cleanup can inspect the old plugin-managed app-server containers:
+
+```sh
+python3 bin/cos.py codex-clean-registry --native-snapshot native.json
+python3 bin/cos.py codex-clean-registry --apply --native-snapshot native.json
+```
+
+Only `managedBy: chief-of-staff` containers under the configured generated-project root qualify. Every native project
+ID and canonical native root overlap is protected, including different ID namespaces. Each candidate is read again
+and checked for active and archived member threads, all sources, with pagination; any thread or failed check preserves
+it. Deletion uses the supported project API, then verifies registry readback. It never deletes source folders,
+instruction files or threads. This cleans obsolete external registrations, not native projects whose delete tool is
+unavailable. No app restart or database edit is needed.
+
 ## One execution owner per item
 
 Before executing, use the configured work board or fleet coordinator's atomic claim operation and verify its
@@ -126,6 +189,7 @@ over `codex_max_used_percent` (default 90).
 | `codex_effort` | `low` |
 | `codex_max_used_percent` | `90` |
 | `codex_projects_dir` | `~/ChiefOfStaff-Codex` |
+| `codex_organization_mode` | unset; `native` disables obsolete app-server role-project sync |
 | `codex_workspace_map` | unset; optional JSON file mapping role folders to project names |
 | `codex_role_sources` | unset; optional JSON file mapping role folders to extra canonical source paths |
 | `codex_report_file` | `<fleet dir>/coo-reports/Codex.md` |
