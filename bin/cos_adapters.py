@@ -4,6 +4,13 @@ import os
 import subprocess
 from pathlib import Path
 
+
+class ExecutionUncertain(RuntimeError):
+    """A child started; its effects cannot be inferred from interruption alone."""
+    def __init__(self, reason, execution):
+        super().__init__('Execution outcome unknown: ' + reason)
+        self.reason, self.execution = reason, execution
+
 CAPABILITIES = {
     'codex': {'execute': True, 'select_model': True, 'select_effort': True,
               'observe_model': True, 'observe_effort': True, 'observe_service_tier': True,'legacy_worker_scope':False},
@@ -71,38 +78,76 @@ def execute(surface, executable, decision, prompt, cwd, output, session_id=None,
     process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                start_new_session=True)
-    elapsed = 0
+    import time
+    started = time.monotonic()
     first = True
+    interruption = None
+    partial=['','']
+    stop_errors=[]
+    def lease_valid():
+        try:
+            return lease_check is None or lease_check()
+        except Exception:
+            return False
+    def stop_and_drain():
+        import signal
+        for sig in (signal.SIGTERM,signal.SIGKILL):
+            try:
+                os.killpg(process.pid,sig)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                stop_errors.append(type(error).__name__)
+            try:
+                return process.communicate(timeout=5)
+            except Exception as error:
+                actual_out=getattr(error,'output',None)
+                actual_err=getattr(error,'stderr',None)
+                if actual_out is not None:partial[0]=actual_out
+                if actual_err is not None:partial[1]=actual_err
+        return tuple(partial)
     while True:
         try:
-            stdout, stderr = process.communicate(input=prompt if first else None, timeout=10)
+            remaining = max(0.01, timeout_seconds - (time.monotonic() - started))
+            stdout, stderr = process.communicate(input=prompt if first else None, timeout=min(10, remaining))
             break
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as pending:
             first = False
-            elapsed += 10
-            if elapsed >= timeout_seconds or (lease_check is not None and not lease_check()):
-                import signal
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
-                raise RuntimeError('Execution stopped: timeout or execution lease lost')
-    if lease_check is not None and not lease_check():
-        raise RuntimeError('Execution lease lost before accepting subprocess result')
+            if pending.output is not None:partial[0]=pending.output
+            if pending.stderr is not None:partial[1]=pending.stderr
+            expired = time.monotonic() - started >= timeout_seconds
+            lease_lost = not lease_valid()
+            if expired or lease_lost:
+                interruption = 'timeout' if expired else 'execution_lease_lost'
+                stdout,stderr=stop_and_drain()
+                break
+        except Exception as error:
+            # A transport error after Popen is not proof that the child made no changes.
+            interruption='transport_error_'+type(error).__name__
+            stdout,stderr=stop_and_drain()
+            break
+    if interruption is None and not lease_valid():
+        interruption = 'execution_lease_lost_after_exit'
     event_source=Path(str(output)+'.events')
+    stdout=stdout.decode('utf-8',errors='replace') if isinstance(stdout,bytes) else stdout
+    stderr=stderr.decode('utf-8',errors='replace') if isinstance(stderr,bytes) else stderr
     event_error=None
     try:
         event_source.write_text(stdout)
     except OSError as error:
         event_error=type(error).__name__
-    return {'returncode': process.returncode, 'stdout': stdout, 'stderr': stderr,
+    result = {'returncode': process.returncode, 'stdout': stdout, 'stderr': stderr,
             'event_source':str(event_source.resolve()) if event_error is None else None,'event_error':event_error,
             'requested': {'model': decision['model'], 'effort': decision['effort'],
                           'service_tier': decision.get('service_tier')},
-            'cli_accepted': process.returncode == 0, 'observed': None,
-            'argv': args}
+            'cli_accepted': process.returncode == 0 and interruption is None, 'observed': None,
+            'argv': args, 'spawned': True, 'pid': process.pid,'parent_exited':process.poll() is not None,
+            'stop_errors':stop_errors}
+    if interruption:
+        raise ExecutionUncertain(interruption, result)
+    if process.returncode != 0:
+        raise ExecutionUncertain('provider_nonzero_exit', result)
+    return result
 
 
 def observe(surface, result, not_before):

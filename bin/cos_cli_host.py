@@ -635,7 +635,8 @@ def answer_text(surface, stdout):
 
 
 def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_id=None, claim=None,
-                 lease_seconds=LEASE, check=None, add_dirs=(), selected_at=None, release=True, parent_check=None,machine_owned=False):
+                 lease_seconds=LEASE, check=None, add_dirs=(), selected_at=None, release=True, parent_check=None,machine_owned=False,
+                 role=None):
     """The runtime `run` contract in-process: claim -> renewed execution -> identity -> audit -> release.
 
     Status: failed | complete | executed-unverified. A real effect with a partial settings audit is never failed,
@@ -644,6 +645,10 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
     surface_owner = ctx.owner(surface)
     result = {"task_id": task_id, "surface": surface, "status": "not_executed", "identity": None, "answer": "",
               "requested": {"model": decision.get("model"), "effort": decision.get("effort")}}
+    if role:
+        pending = runtime_core.pending_role_uncertainty(ctx.state_base(surface),surface,role)
+        if pending:
+            return dict(result,pending=gap('role_outcome_requires_reconciliation',executions=pending))
     if surface == "claude" and ctx.environ.get("CLAUDECODE"):
         return dict(result, pending=gap("claude_nesting_guard", action="run_from_os_scheduler"))
     probe=decision.get('normalDispatchAllowed') is False and decision.get('source')=='candidate_probe'
@@ -666,16 +671,29 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
     exe = provider_exe(ctx, surface)
     if not exe:
         return dict(result, pending=gap("provider_binary_missing", surface=surface))
+    role_claim = None
+    if role:
+        role_claim=ctx.coordinator.acquire(runtime_core.role_execution_task(role),surface,surface_owner,
+                                           lease_seconds=lease_seconds)
+        result['role_claim']=role_claim
+        if not role_claim.get('execute'):
+            return dict(result,pending=gap('role_execution_held',status=role_claim.get('status')))
     owned = claim is None
     claim = claim or ctx.coordinator.acquire(task_id, surface, surface_owner, lease_seconds=lease_seconds)
     result["claim"] = claim
     if not claim.get("execute"):
+        if role_claim:
+            result['role_release']=ctx.coordinator.release(role_claim['task_id'],surface,surface_owner,
+                                                            role_claim['receipt_id'],outcome='released')
         return dict(result, pending=gap("claim_not_acquired", status=claim.get("status")))
 
     def renew():
         receipt = ctx.coordinator.renew(task_id if owned else claim["task_id"], surface, surface_owner, claim["receipt_id"])
-        return (receipt.get("accepted") is True and receipt.get("receipt_id") == claim["receipt_id"]
-                and (parent_check is None or parent_check()))
+        valid=receipt.get("accepted") is True and receipt.get("receipt_id") == claim["receipt_id"]
+        if role_claim:
+            gate=ctx.coordinator.renew(role_claim['task_id'],surface,surface_owner,role_claim['receipt_id'])
+            valid=valid and gate.get('accepted') is True and gate.get('receipt_id')==role_claim['receipt_id']
+        return valid and (parent_check is None or parent_check())
     outcome, selected_at = "failed", selected_at or stamp(ctx.clock)
     try:
         # `codex exec resume --help` exposes no add-dir/sandbox flags. These
@@ -683,6 +701,8 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
         directories=[] if surface=='codex' and session_id else list(add_dirs)
         execution = ctx.adapters.execute(surface, exe, decision, prompt, str(cwd), str(output), session_id,
                                          lease_check=renew, timeout_seconds=RUN_TIMEOUT, additional_directories=directories)
+        if execution.get('returncode') != 0:
+            raise cos_adapters.ExecutionUncertain('provider_nonzero_exit',execution)
         result["execution"] = {k: execution.get(k) for k in ("returncode", "event_source", "cli_accepted", "argv")}
         result["execution"]["stderr"] = str(execution.get("stderr") or "")[-1000:]
         if execution["returncode"] == 0:
@@ -707,13 +727,27 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
             result["audit"] = audit
             if result["status"] != "failed" and audit.get("status") == "verified" and (quality is None or quality.get("passed")):
                 result["status"] = "complete"
+    except cos_adapters.ExecutionUncertain as error:
+        outcome='unknown'
+        result.update(status='outcome-unknown',effect_outcome='unknown',claim_retained=True,
+                      execution=error.execution,error=str(error),
+                      observed_at=stamp(ctx.clock),
+                      pending=gap('execution_effects_readback_required'),
+                      identity=ctx.adapters.identity(surface,error.execution) or session_id,
+                      audit={'status':'unverified','reason':'Interrupted execution is not accepted as completion'})
+        if role:
+            result['uncertainty_source']=runtime_core.record_role_uncertainty(ctx.state_base(surface),surface,role,result)
+        write_json(str(output)+'.uncertainty.json',result)
     except Exception as error:
         result["error"] = str(error)
         if outcome == "complete":  # effect happened, bookkeeping broke: never failed, never replayed
             result["status"] = "executed-unverified"
     finally:
-        if release and owned:
+        if release and owned and outcome!='unknown':
             result["release"] = ctx.coordinator.release(task_id, surface, surface_owner, claim["receipt_id"], outcome=outcome)
+        if role_claim and outcome!='unknown':
+            result['role_release']=ctx.coordinator.release(role_claim['task_id'],surface,surface_owner,
+                                                            role_claim['receipt_id'],outcome='released')
     return result
 
 
@@ -739,7 +773,7 @@ def candidate_pairs(ctx, surface, task_class, catalog, active, receipts):
                 and r.get('provider')==surface and r.get('test_passed') is False
                 and r.get('failure_kind')=='quality'):
             key=(r.get('model'),r.get('effort'))
-            failures.setdefault(key,set()).add(r.get('validation_id'))
+            failures.setdefault(key,set()).add(r.get('attempt_key') or r.get('validation_id'))
     failed = {pair for pair,attempts in failures.items() if len(attempts)>=2}
     # Transport and missing observations do not permanently disqualify a model.
     out = []
@@ -802,12 +836,29 @@ def validate_class(ctx, surface, task_class, catalog, active, goals):
     task_id = "chief-of-staff:initial-validation:%s:%s:%s:%s:%s" % (task_class, catalog["version"], surface, model, effort)
     decision = {"status": "selected", "model": model, "effort": effort, "service_tier": None, "source": "candidate_probe",
                 "task_class": task_class, "catalog_version": catalog["version"], "normalDispatchAllowed": False}
-    case = probe_case(task_class, goals)
-    scratch = ctx.state(surface) / "probe-cwd"
+    # Every attempt gets fresh artifacts; another model's old files cannot pass grading.
+    scratch = ctx.state(surface) / 'validation-workspaces' / uuid.uuid4().hex
     scratch.mkdir(parents=True, exist_ok=True)
+    if task_class in CLASSES:
+        case = probe_case(task_class, goals)
+        profile_check = lambda text: verify_probe(task_class, text, goals)
+    else:
+        try:
+            import cos_class_probes
+        except ImportError:
+            return None, gap('class_probe_adapter_unavailable',task_class=task_class)
+        quote = next((line.strip().lstrip('- ') for line in goals['excerpt'].splitlines()
+                      if len(line.strip())>=12 and not line.strip().startswith('#')),goals['excerpt'])
+        try:
+            case = cos_class_probes.prepare(task_class,str(scratch),goals['source'],quote)
+        except Exception as error:
+            return None,gap('class_probe_unavailable',task_class=task_class,detail=str(error))
+        if not isinstance(case,dict) or not isinstance(case.get('prompt'),str) or not isinstance(case.get('metadata'),dict):
+            return None,gap('class_probe_contract_invalid',task_class=task_class)
+        case['goals_source']=goals['source']
+        profile_check=lambda text:cos_class_probes.grade(task_class,str(scratch),text,case['metadata'])
     artifact = ctx.state(surface) / "validation" / ("%s.%s.json" % (task_class, uuid.uuid4().hex[:8]))
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    profile_check = lambda text: verify_probe(task_class, text, goals)
     run = run_provider(ctx, surface, decision, task_id, case["prompt"], scratch, str(artifact) + ".answer",
                        check=profile_check, selected_at=stamp(ctx.clock))
     if run.get("pending"):
@@ -819,14 +870,16 @@ def validate_class(ctx, surface, task_class, catalog, active, goals):
     effort_ok = observed.get("effort") in (None, effort)
     process_ok = (run.get("execution") or {}).get("returncode") == 0
     graded = run.get("quality") or {"passed": False, "reasons": ["no_answer"]}
-    passed = bool(process_ok and model_ok and effort_ok and graded.get("passed"))
+    measured = graded.get('quality_measured') is not False and graded.get('failure_kind') not in ('infrastructure','unknown')
+    passed = bool(process_ok and model_ok and effort_ok and measured and graded.get("passed") is True)
     validation_id=uuid.uuid4().hex
     shared_artifact=ctx.fleet/'model-validations'/surface/(validation_id+'.json')
     receipt = {"type":"model_validation","entity":"Chief_of_Staff_Plugin","timestamp":stamp(ctx.clock),
                "validation_id": validation_id, "provider": surface, "model": model, "effort": effort,
                "task_class": task_class, "task_id": task_id, "catalog_version": catalog["version"],
                "evidence_kind": "quality_verification", "test_passed": passed, "source": str(shared_artifact),
-               "failure_kind":None if passed else 'quality' if process_ok and model_ok and effort_ok else 'execution_or_observation',
+               "failure_kind":None if passed else 'infrastructure' if not measured else 'quality' if process_ok and model_ok and effort_ok else 'execution_or_observation',
+               'attempt_key':task_id+':'+str(run.get('claim',{}).get('fencing_token')),
                "observed_at": stamp(ctx.clock), "process_ok": process_ok, "model_observed": observed.get("model"),
                "canonical_model_match": model_ok, "effort_echo_observed": "effort" in observed,
                "verifier": graded, "goals_source": case["goals_source"]}
@@ -834,6 +887,37 @@ def validate_class(ctx, surface, task_class, catalog, active, goals):
     write_json(shared_artifact,dict(receipt,answer=run.get('answer'),execution=run.get('execution'),observed=observed))
     write_json(validations, receipts + [receipt])
     return receipt, None
+
+
+def ensure_validated_class(ctx,surface,task_class,task_id):
+    """One requested class only; select stays read-only and normal work is never dispatched here."""
+    if not isinstance(task_id,str) or not task_id.strip():
+        raise ValueError('A stable canonical task identity is required')
+    if surface not in ctx.surfaces or task_class not in ctx.policy()['classes']:
+        return {'status':'pending','selection':None,'validation':None,
+                'pending':[gap('unsupported_surface_or_task_class',surface=surface,task_class=task_class)]}
+    catalog,active,pending=ensure_catalog(ctx,surface)
+    if not catalog:
+        return {'status':'pending','selection':None,'validation':None,'pending':pending}
+    chosen=select(ctx,surface,task_class,task_id,catalog,active)
+    attempt=None
+    if chosen['decision'].get('status')!='selected' and not chosen['decision'].get('owner_pick'):
+        goals=canonical_goals(ctx)
+        if not goals:
+            pending.append(gap('canonical_goals_required'))
+        else:
+            attempt,wait=validate_class(ctx,surface,task_class,catalog,active,goals)
+            if wait:pending.append(wait)
+            if attempt:
+                catalog,active=reconcile_and_write(ctx,surface,catalog,ctx.policy())
+                if attempt.get('test_passed') is True and select(ctx,surface,task_class,task_id,catalog,active)['decision'].get('status')!='selected':
+                    adopt_validated_fallback(ctx,surface,task_class,attempt)
+                chosen=select(ctx,surface,task_class,task_id,catalog,active)
+    if chosen['decision'].get('status')!='selected':
+        pending.append(gap('class_not_validated',task_class=task_class,decision=chosen['decision'].get('gap')))
+    return {'status':'selected' if not pending and chosen['decision'].get('status')=='selected' else 'pending',
+            'selection':chosen,'validation':attempt,'pending':pending,
+            'catalog_path':str(catalog_paths(ctx,surface)[0]),'reconciliation_path':str(catalog_paths(ctx,surface)[1])}
 
 
 def validate_all(ctx, surface, catalog, active, goals):
@@ -1015,8 +1099,8 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
                            session_id=(entry or {}).get("threadId"), selected_at=selections[role["task_class"]]["selected_at"],
                            check=lambda text, r=role: verify_onboarding(ctx, r, text,surface),
                            add_dirs=[str(sources["folder"]), str(ctx.state(surface)),str(ctx.fleet)],parent_check=bootstrap_valid,
-                           machine_owned=(entry or {}).get('machineOwned',False))
-        if run.get("pending"):
+                           machine_owned=(entry or {}).get('machineOwned',False),role=role['role'])
+        if run.get("pending") and run['status']!='outcome-unknown':
             pending.append(run["pending"])
             continue
         verified = (run.get("quality") or {}).get("passed") and run.get("identity")
@@ -1112,8 +1196,10 @@ def wake_roles(ctx, surface, selections, claim, delegated=()):
                            role["workspace"]["projectRoot"], str(ctx.state(surface) / "wake" / (role["role"] + ".answer")),
                            session_id=entry["threadId"], selected_at=chosen["selected_at"],
                            add_dirs=[str(role_sources(ctx, role,surface)["folder"]), str(ctx.state(surface))],
-                           parent_check=lambda:renew_ok(ctx,surface,claim),machine_owned=entry.get('machineOwned',False))
+                           parent_check=lambda:renew_ok(ctx,surface,claim),machine_owned=entry.get('machineOwned',False),role=role['role'])
         woken.append({"role": role["role"], "status": run["status"], "pending": run.get("pending")})
+        if run.get('pending'):
+            pending.append(run['pending'])
         if run["status"] in ("complete", "executed-unverified"):
             seen[role["role"]] = fingerprint(ctx, role,surface)
             write_json(store, seen)
@@ -1134,6 +1220,9 @@ def renew_ok(ctx, surface, claim):
 
 
 def maintenance(ctx, surface, selections, catalog, slot, period):
+    uncertain=runtime_core.pending_role_uncertainty(ctx.state_base(surface),surface,'Chief_of_Staff')
+    if uncertain:
+        return {'ran':False,'pending':[gap('role_outcome_requires_reconciliation',executions=uncertain)]}
     claim = ctx.coordinator.acquire(MAINTENANCE_TASK, surface, ctx.owner(surface), lease_seconds=600,
                                     recurring_seconds=period, scheduled_for=slot)
     result = {"claim": claim, "ran": False}
@@ -1157,7 +1246,9 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
                                session_id=(registry.get("chief") or {}).get("threadId"), claim=claim,
                                selected_at=chosen["selected_at"], add_dirs=[str(ctx.root / "Context"), str(ctx.fleet)],
                                check=lambda text:verify_maintenance(ctx,text),
-                               machine_owned=(registry.get('chief') or {}).get('machineOwned',False))
+                               machine_owned=(registry.get('chief') or {}).get('machineOwned',False),role='Chief_of_Staff')
+        if run['status']=='outcome-unknown':
+            outcome='unknown'
         woken, pending = ([], [])
         if run["status"] in ("complete", "executed-unverified"):
             delegated=(parse_response(run.get('answer')) or {}).get('delegated',[])
@@ -1168,7 +1259,10 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
         if run.get("pending"):
             result["pending"] = [run["pending"]]
     finally:
-        result["release"] = ctx.coordinator.release(MAINTENANCE_TASK, surface, ctx.owner(surface), claim["receipt_id"], outcome=outcome)
+        if outcome=='unknown':
+            result.update(effect_outcome='unknown',claim_retained=True)
+        else:
+            result["release"] = ctx.coordinator.release(MAINTENANCE_TASK, surface, ctx.owner(surface), claim["receipt_id"], outcome=outcome)
         write_json(ctx.state(surface) / "maintenance" / ("%d.json" % slot),
                    dict(result, slot=slot, surface=surface, observed_at=stamp(ctx.clock)))
     return result
