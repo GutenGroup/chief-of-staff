@@ -18,6 +18,7 @@ the old process may still run, so it reads "expired_unreconciled" until the hold
 fencing-aware command backend proves the barrier. Every denial carries execute:false.
 """
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -207,6 +208,58 @@ class Coordinator:
         if self.backend == "command":
             return self._cmd("assign", task_id, to_surface, owner_id, by_surface=by_surface, reason=reason)
         return self._local(task_id, to_surface, owner_id, lambda st, now: self._assign(st, now, task_id, by_surface, to_surface, owner_id, reason))
+
+    def defect_snapshot(self, task_id, surface, owner_id, receipt_id):
+        """Read lifecycle state only for the exact live ledger holder."""
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:
+            return bad
+        if self.backend != "local":
+            return self._deny(task_id, surface, owner_id, "unsupported", "command authority lacks lifecycle snapshot")
+        def read(st, clock):
+            claim, error = self._holder(st, clock, task_id, surface, owner_id, receipt_id, False)
+            if error:
+                return error, False
+            receipt = self._receipt(st, claim, False, "workflow_snapshot", clock)
+            receipt["workflow"] = copy.deepcopy(st.get("defect_workflow"))
+            return receipt, False
+        return self._local(task_id, surface, owner_id, read)
+
+    def defect_transition(self, task_id, surface, owner_id, receipt_id, *, event,
+                          roster, trusted_receipts, policy=None):
+        """Commit source-backed lifecycle metadata under the existing task fence.
+
+        The trusted host must resolve receipts independently of model event JSON.
+        Local transactions reuse the task lock/file. Remote drivers require an
+        explicit authority implementation; this method never falls back locally.
+        This metadata receipt cannot authorize product effects or release a claim.
+        """
+        bad = self._precheck(task_id, surface, owner_id)
+        if bad:
+            return bad
+        if self.backend != "local":
+            return self._deny(task_id, surface, owner_id, "unsupported",
+                              "command authority does not yet expose defect lifecycle transactions")
+        if not isinstance(receipt_id, str) or not receipt_id:
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "receipt_id required")
+        def commit(st, clock):
+            claim, error = self._holder(st, clock, task_id, surface, owner_id, receipt_id, False)
+            if error:
+                return error, False
+            from cos_defects import transition_defect
+            result = transition_defect(st.get("defect_workflow"), event, roster=roster,
+                                       trusted_receipts=trusted_receipts,
+                                       now=datetime.fromtimestamp(clock, timezone.utc).isoformat(), policy=policy)
+            if result.get("ok") is not True:
+                denied = self._deny(task_id, surface, owner_id, "proof_rejected", "lifecycle proof not admitted")
+                denied["gaps"] = result.get("gaps", [])
+                return denied, False
+            changed = st.get("defect_workflow") != result["state"]
+            st["defect_workflow"] = result["state"]
+            receipt = self._receipt(st, claim, False, "workflow_committed", clock)
+            receipt.update(workflow=copy.deepcopy(result["state"]), actions=result["actions"], gaps=result["gaps"])
+            return receipt, changed
+        return self._local(task_id, surface, owner_id, commit)
 
     def transition(self, op, state, request):
         """Apply policy without IO; mutate state only when changed.
