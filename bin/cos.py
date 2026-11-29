@@ -100,7 +100,8 @@ if len(sys.argv) > 1 and sys.argv[1].startswith("codex-"):
 elif len(sys.argv) > 1 and sys.argv[1] == "runtime" and "--surface" in sys.argv:
     at = sys.argv.index("--surface")
     if at + 1 < len(sys.argv):
-        os.environ["COS_SURFACE"] = sys.argv[at + 1]
+        if sys.argv[at + 1] in ("claude", "codex"):
+            os.environ["COS_SURFACE"] = sys.argv[at + 1]
 elif "/.claude/chief-of-staff/" in os.path.abspath(__file__):
     os.environ.setdefault("COS_SURFACE", "claude")
 

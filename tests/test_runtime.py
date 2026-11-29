@@ -11,6 +11,15 @@ import cos_runtime as runtime
 import cos_adapters as adapters
 
 class RuntimeTests(unittest.TestCase):
+    def test_cli_host_forwards_supported_host_arguments(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        host=SimpleNamespace(main=Mock(return_value=2))
+        arguments=['install','--surface','claude','--output','receipt.json']
+        with patch.dict(sys.modules,{'cos_cli_host':host}):
+            self.assertEqual(runtime.main(['cli-host']+arguments),2)
+        host.main.assert_called_once_with(arguments)
+
     def test_missing_approval_stops_dispatch(self):
         result = runtime.selection('chief', 'codex', {}, {}, None)
         self.assertEqual(result['decision']['status'], 'gap')

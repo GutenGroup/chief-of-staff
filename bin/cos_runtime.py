@@ -94,6 +94,8 @@ def public_receipt(result,path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    cli_host = commands.add_parser('cli-host', help='Supported persistent CLI session and OS scheduler fallback')
+    cli_host.add_argument('arguments', nargs=argparse.REMAINDER)
     select = commands.add_parser('select')
     select.add_argument('--surface', required=True, choices=['codex', 'claude'])
     select.add_argument('--task-class', required=True)
@@ -190,6 +192,9 @@ def main(argv=None):
     run.add_argument('--recurring-seconds', type=int)
     run.add_argument('--scheduled-for', type=float,help='Due occurrence epoch for opt-in fixed scheduling')
     args = parser.parse_args(argv)
+    if args.command == 'cli-host':
+        import cos_cli_host
+        return cos_cli_host.main(args.arguments)
     if args.command == 'register-worker':
         os.environ['COS_SURFACE']=args.surface
         import cosconfig as C
