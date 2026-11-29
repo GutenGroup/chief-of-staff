@@ -21,13 +21,19 @@ Setup and housekeeping
   cos.py page --title T [--answer A] [--fact F]... [--table "H1 | H2" [--row "a | b"]...]...
               [--bar-chart T | --line-chart T [--unit U] [--point "Label = 12"]...]...
               [--decision Q | --decision-many Q [--option O]...]... [--spec FILE.json] [--out FILE] [--no-open]
+              [--answers-to T --answers-link URL]
                                     write one HTML answer page for the owner (only what is given here: facts, tables,
                                     charts, per decision radio buttons (pick one) or checkboxes (--decision-many) and a
                                     text box, a copy button for the answers). It opens in the default browser only when
                                     it asks at least one question; the title says in one line why it opened. Never
                                     opens with --no-open or COS_NO_OPEN=1. For what a dialog cannot carry (numbers and
                                     trends, more than 4 questions, free text, item-by-item review); themed by
-                                    <overlay_dir>/page-theme/ when present (docs/PAGE.md)
+                                    <overlay_dir>/page-theme/ when present (docs/PAGE.md). The top line of every page is
+                                    "Answers go to: <session title>", linked to that session: read from the desktop
+                                    app's record of the current session, or given with both --answers-to and
+                                    --answers-link (claude://, codex:// or https://). Without both, no page is written
+  cos.py answers-to [--answers-to T --answers-link URL]
+                                    print that line for a dialog, card or packet; exit 2 when it cannot be known
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
@@ -74,6 +80,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -1074,11 +1081,108 @@ def cmd_decided(rest):
 PAGE_USAGE = ('usage: cos page --title "<title>" [--answer "<line>"] [--fact "<line>"]... '
               '[--table "<col> | <col>" [--row "<cell> | <cell>"]...]... '
               '[--bar-chart|--line-chart "<title>" [--unit "<unit>"] [--point "<label> = <number>"]...]... '
-              '[--decision|--decision-many "<question>" [--option "<choice>"]...]... [--answers-to "<session title>"] '
+              '[--decision|--decision-many "<question>" [--option "<choice>"]...]... [--answers-to "<session title>" --answers-link "<url>"] '
               '[--spec <page.json>] [--out <file.html>] '
               '[--no-open]')
 PAGE_FLAGS = ("--title", "--answer", "--fact", "--table", "--row", "--bar-chart", "--line-chart", "--unit", "--point",
-              "--decision", "--decision-many", "--option", "--answers-to", "--spec", "--out")
+              "--decision", "--decision-many", "--option", "--answers-to", "--spec", "--out",
+              "--answers-link")
+SESSION_FLAGS = ("--answers-to", "--answers-link")
+
+
+# ---------------------------------------------------------------- where the owner's answers go
+APP_SESSION_LINK = "claude://claude.ai/epitaxy/%s"
+LINK_RX = re.compile(r"(?:claude|codex|https)://[^\s<>\"'`\\()|]+")
+LOCAL_ID_RX = re.compile(r"local_[A-Za-z0-9-]+")
+GIVE_BOTH = ("give both --answers-to and --answers-link (spec keys answers_to and answers_link, or COS_SESSION_TITLE "
+             "and COS_SESSION_LINK)")
+
+
+def one_line(text):
+    """One visible line: no control, direction-override or other invisible format characters."""
+    text = "".join(" " if c.isspace() else c for c in str(text or ""))
+    return " ".join("".join(c for c in text
+                            if c == "\u200d" or unicodedata.category(c) not in ("Cc", "Cf", "Cs")).split())
+
+
+def app_sessions_dir():
+    """Where the desktop app keeps one local_<id>.json record per session."""
+    if sys.platform == "darwin":
+        base = os.path.join(HOME, "Library", "Application Support")
+    elif os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    return os.path.join(base, "Claude", "claude-code-sessions")
+
+
+def current_app_session():
+    """(title, link) of the desktop app session this process runs in. ValueError when it is not certain: the app's
+    record must name this exact CLI session. Nothing is picked by recency, folder or title."""
+    env = os.environ.get
+    if env("CODEX_THREAD_ID") or env("CODEX_SANDBOX"):
+        raise ValueError("this runs under Codex, which the Claude app's session records do not cover")
+    if env("CLAUDE_CODE_ENTRYPOINT") not in (None, "", "claude-desktop"):
+        raise ValueError("this session does not run in the desktop app")
+    sid = session_id_env()
+    host = env("CLAUDE_CODE_HOST_SESSION_ID") or ""
+    if not sid:
+        raise ValueError("no session id in the environment")
+    if host and not LOCAL_ID_RX.fullmatch(host):
+        raise ValueError("the app session id in the environment is not a local_ id")
+    pattern = os.path.join(glob.escape(app_sessions_dir()), "*", "*", (host or "local_*") + ".json")
+    found = []
+    for path in glob.glob(pattern):
+        rec = _read_json(path)
+        if not isinstance(rec, dict) or rec.get("sessionId") != os.path.basename(path)[:-5]:
+            continue
+        ids = [rec.get("cliSessionId")]
+        if host:   # the app named the session; an earlier CLI id of that same session is still that session
+            prior = rec.get("priorCliSessionIds")
+            ids += prior if isinstance(prior, list) else []
+        if sid in ids or (not host and sid == rec.get("sessionId")):
+            found.append(rec)
+    if len(found) != 1:
+        raise ValueError("%s app session records match this session" % (len(found) or "no"))
+    local_id = str(found[0]["sessionId"])
+    title = one_line(found[0].get("title"))
+    if not LOCAL_ID_RX.fullmatch(local_id):
+        raise ValueError("the app session id is malformed")
+    if not title:
+        raise ValueError("the app session record has no title yet")
+    return title, APP_SESSION_LINK % local_id
+
+
+def answers_to(flags, spec=None):
+    """(title, link): the flags, else the spec file, else COS_SESSION_TITLE / COS_SESSION_LINK, else the current app
+    session. One source gives both, so a title is never paired with another session's link. ValueError otherwise."""
+    env = {"answers_to": os.environ.get("COS_SESSION_TITLE"), "answers_link": os.environ.get("COS_SESSION_LINK")}
+    for given in (flags, spec or {}, env):
+        title, link = one_line(given.get("answers_to")), str(given.get("answers_link") or "").strip()
+        if title or link:
+            if not (title and link):
+                raise ValueError(GIVE_BOTH)
+            if not LINK_RX.fullmatch(link) or one_line(link) != link:
+                raise ValueError("the session link must be one claude://, codex:// or https:// address "
+                                 "(no spaces, quotes, brackets or |)")
+            return title, link
+    try:
+        return current_app_session()
+    except ValueError as e:
+        raise ValueError("cannot tell which session the answers go to: %s; %s" % (e, GIVE_BOTH))
+
+
+def cmd_answers_to(rest):
+    if len(rest) % 2 or any(f not in SESSION_FLAGS for f in rest[::2]):
+        print('usage: cos answers-to [--answers-to "<title>" --answers-link "<url>"]')
+        return 2
+    try:
+        title, link = answers_to({f[2:].replace("-", "_"): v for f, v in zip(rest[::2], rest[1::2])})
+    except ValueError as e:
+        print("cos answers-to: %s" % e, file=sys.stderr)
+        return 2
+    print("Answers go to: %s (%s)" % (title, link))
+    return 0
 
 
 def open_in_browser(path):
@@ -1102,9 +1206,10 @@ def open_in_browser(path):
 def cmd_page(rest):
     import cos_page as P
     # Read first, so a missing value can never swallow it and open a page. COS_NO_OPEN=1 holds even if parsing breaks.
+    spec_session = {}
     show = "--no-open" not in rest and os.environ.get("COS_NO_OPEN", "") not in ("1", "true", "yes")
     rest = [a for a in rest if a != "--no-open"]
-    pg = {"title": "", "answer": "", "answers_to": "", "facts": [], "tables": [], "charts": [], "decisions": []}
+    pg = {"title": "", "answer": "", "answers_to": "", "answers_link": "", "facts": [], "tables": [], "charts": [], "decisions": []}
     out, spec, last = "", "", None   # last: the table or chart a --row / --point / --unit belongs to
     split = lambda v: [c.strip() for c in v.split("|")]  # noqa: E731
     try:
@@ -1121,8 +1226,8 @@ def cmd_page(rest):
                 pg["title"] = " ".join(value.split())
             elif flag == "--answer":
                 pg["answer"] = value
-            elif flag == "--answers-to":
-                pg["answers_to"] = " ".join(value.split())
+            elif flag in SESSION_FLAGS:
+                pg[flag[2:].replace("-", "_")] = value
             elif flag == "--fact":
                 pg["facts"].append(value)
             elif flag == "--table":
@@ -1154,7 +1259,8 @@ def cmd_page(rest):
             i += 2
         if spec:
             loaded = P.load_spec(spec)
-            for k in ("title", "answer", "answers_to"):
+            spec_session = {k: loaded[k] for k in ("answers_to", "answers_link")}
+            for k in ("title", "answer"):
                 pg[k] = pg[k] or loaded[k]
             for k in ("facts", "tables", "charts", "decisions"):
                 pg[k] = loaded[k] + pg[k]
@@ -1163,10 +1269,6 @@ def cmd_page(rest):
                 raise ValueError("a table needs at least one --row")
         for c in pg["charts"]:
             P.check_chart(c)
-        # The owner pastes answers into a session; a question page must say which one (Daniel 2026-11-29).
-        pg["answers_to"] = pg["answers_to"] or " ".join(os.environ.get("COS_SESSION_TITLE", "").split())
-        if pg["decisions"] and not pg["answers_to"]:
-            raise ValueError('a page that asks a question needs --answers-to "<session title>" (or COS_SESSION_TITLE)')
     except ValueError as e:
         if e.args and e.args[0]:
             print("cos page: %s" % e.args[0])
@@ -1175,9 +1277,15 @@ def cmd_page(rest):
     if not pg["title"] or not any(pg[k] for k in ("answer", "facts", "tables", "charts", "decisions")):
         print(PAGE_USAGE)
         return 2
+    # The owner pastes answers into a session: every page says which one, or is not written.
+    try:
+        goes_to = answers_to({k: pg[k] for k in ("answers_to", "answers_link")}, spec_session)
+    except ValueError as e:
+        print("cos page: no page written: %s" % e)
+        return 2
     css, logo, note = P.load_theme(C.OVERLAY)
     page = P.render_page(pg["title"], pg["facts"], pg["decisions"], answer=pg["answer"], tables=pg["tables"],
-                         charts=pg["charts"], theme=(css, logo), answers_to=pg["answers_to"])
+                         charts=pg["charts"], theme=(css, logo), answers_to=goes_to)
     if out:
         atomic_write(out, page)
     else:
@@ -1238,6 +1346,8 @@ def main(argv):
         return cmd_layout()
     if cmd == "sidebar":
         return cmd_sidebar()
+    if cmd == "answers-to":
+        return cmd_answers_to(rest)
     if cmd == "page":
         return cmd_page(rest)
     if cmd == "status":

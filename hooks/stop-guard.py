@@ -15,7 +15,7 @@ OFFER = re.compile(r"want me to|shall i\b|should i\b|would you like|do you want|
 
 
 def handler(data, session):
-    msg = str(data.get("last_assistant_message") or "")
+    msg = A.strip_answers_line(data.get("last_assistant_message")).rstrip()
     tail = msg[-300:]
     closing_q = re.sub(r"[\s\"'`*_)\]>]+$", "", tail).endswith("?")
     offer = bool(OFFER.search(tail)) or closing_q

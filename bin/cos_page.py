@@ -58,6 +58,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font-sa
  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 .wrap{max-width:var(--content-width);margin:0 auto;padding:0 16px}
 .head{background:var(--head);color:var(--head-ink);padding:40px 0 28px}
+.answers-to{margin:0 0 20px;font-size:15px;overflow-wrap:anywhere}
 .head .logo{display:block;height:28px;width:auto;margin:0 0 22px}
 h1{font-family:var(--font-head);font-size:clamp(26px,4vw,32px);line-height:1.15;font-weight:700;
  letter-spacing:-.01em;margin:0;text-wrap:balance;overflow-wrap:anywhere}
@@ -141,7 +142,7 @@ PAGE = """<!doctype html>
 <style>
 %(css)s</style>%(theme)s
 </head><body>
-<header class="head"><div class="wrap">%(logo)s<h1>%(title)s</h1>%(lead)s</div></header>
+<header class="head"><div class="wrap">%(answers_to)s%(logo)s<h1>%(title)s</h1>%(lead)s</div></header>
 <main class="wrap">
 %(body)s</main>
 </body></html>
@@ -348,14 +349,12 @@ def render_line(chart):
         html.escape(chart["title"]), "".join(out), _data_table(chart))
 
 
-def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=("", ""), answers_to=""):
-    """One page. answers_to: the session that takes the owner's answers, shown first so they know where
-    to paste. tables: [{"caption", "columns", "rows"}]; charts: [{"type": bar|line, "title", "unit", "points"}];
+def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=("", ""), *, answers_to):
+    """One page. answers_to: (session title, session link), the top line, so the owner knows where to paste; cos.py
+    has checked the link's scheme. tables: [{"caption", "columns", "rows"}]; charts: [{"type": bar|line, "title", "unit", "points"}];
     decisions: [{"question", "options", "many"}] (many: checkboxes, else radio buttons)."""
     css, logo = theme
     body = ""
-    if answers_to:
-        body += '<p class="card answers-to">Answers go to: <strong>%s</strong></p>\n' % html.escape(answers_to)
     if facts:
         body += '<ul class="card facts">\n%s</ul>\n' % "".join("<li>%s</li>\n" % _html(f) for f in facts)
     for t in tables:
@@ -371,7 +370,9 @@ def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=
             body += ('<fieldset><legend>%s</legend>\n%s<textarea aria-label="Your answer" placeholder="Your answer">'
                      "</textarea></fieldset>\n" % (_html(d["question"]), boxes))
         body += "</form>\n" + PAGE_COPY
-    return PAGE % {"title": html.escape(title), "css": DEFAULT_CSS,
+    goes_to = ('<p class="answers-to">Answers go to: <a href="%s"><strong>%s</strong></a></p>'
+               % (html.escape(answers_to[1]), html.escape(answers_to[0])))
+    return PAGE % {"answers_to": goes_to, "title": html.escape(title), "css": DEFAULT_CSS,
                    "theme": "\n<style>\n%s\n</style>" % css if css else "", "logo": logo,
                    "lead": '<p class="lead">%s</p>' % _html(answer) if answer else "", "body": body}
 
@@ -413,7 +414,7 @@ def load_spec(path):
         raise ValueError("spec must be a JSON object")
     s = lambda v: " ".join(str(v).split()) if v is not None else ""  # noqa: E731
     out = {"title": s(spec.get("title")), "answer": str(spec.get("answer") or "").strip(),
-           "answers_to": s(spec.get("answers_to")),
+           "answers_to": s(spec.get("answers_to")), "answers_link": s(spec.get("answers_link")),
            "facts": [str(f).strip() for f in spec.get("facts") or [] if str(f).strip()],
            "tables": [], "charts": [], "decisions": []}
     for t in spec.get("tables") or []:

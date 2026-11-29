@@ -41,6 +41,7 @@ format. Never "look at this", never "sign this".
 
 | Part | What it holds |
 |---|---|
+| **Answers go to:** | Always the first line: the session title and link (`cos answers-to`), so the owner knows where to answer. In a report line it is the first part of the `needs-owner[...]` field, followed by ` \| `. |
 | **Title** | Verb plus object: "Sign the contractor agreement for X". |
 | **Recommend:** | Sign, pay, don't, or sign after a named change. One or two lines of why, with the numbers (for a payment or a rate: current versus proposed). |
 | **What you agree to:** | 3-5 plain bullets: parties, money, term, termination, anything unusual, and what differs from the standard or the last version. |

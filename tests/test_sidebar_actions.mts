@@ -6,6 +6,24 @@ import { PROMPTS_LINE, dedupe, holdsLease, isReportFile, linksIn, parseReport, p
 const NOW = Date.parse('2026-11-26T13:00:00Z')
 const SID = ['local', '0a1b2c3d-1111-2222-3333-444455556666'].join('_') // a session id, built so the release scan passes
 
+test('the Answers go to line is split off the ask, tagged or not', () => {
+  const link = `claude://claude.ai/epitaxy/${SID}`
+  const text = [
+    `- 2026-11-26T12:20Z | done: x | needs-owner[money]: Answers go to: Acme | Ops COO (${link}) | pay the invoice | 10 USD`,
+    `- 2026-11-26T12:10Z | done: y | needs-owner: Answers go to: Acme COO (${link}) | which region?`,
+  ].join('\n')
+  const r = parseReport(text, 'Acme.md', NOW, '')
+  assert.deepEqual(r.actions.map(a => a.ask), ['pay the invoice'])
+  assert.deepEqual(r.actions[0]!.answersTo, { title: 'Acme | Ops COO', link })
+  assert.equal(r.actions[0]!.sessionId, SID)
+  assert.equal(r.actions[0]!.details, '10 USD')
+  assert.equal(r.latest!.forCos, 'which region?')
+  const bare = parseReport('- 2026-11-26T12:20Z | needs-owner[legal]: Answers go to: Acme COO | sign it', 'Acme.md', NOW, '')
+  assert.deepEqual(bare.actions.map(a => a.ask), ['sign it'])
+  const none = parseReport(`- 2026-11-26T12:20Z | needs-owner: none`, 'Acme.md', NOW, '')
+  assert.deepEqual(none.actions, [])
+})
+
 test('collects needs-owner and needs-<owner> lines from the last 24 h only', () => {
   const text = [
     '- 2026-11-26T12:20Z | status: amber | done: payments set up | needs-owner[money]: approve the payments with BankID | options: A / B',

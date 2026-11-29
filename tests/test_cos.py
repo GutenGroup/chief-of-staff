@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover -s tests"""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,9 +37,19 @@ class CosTest(unittest.TestCase):
             with open(os.path.join(self.shims, name), "w") as f:
                 f.write('#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' % (name, self.shim_log))
             os.chmod(os.path.join(self.shims, name), 0o755)
+        # The desktop app's record of the session the tests "run in" (every page names it).
+        self.app_id = "local_" + "test-session"
+        self.write_record(self.app_id, "cli-now", "Acme COO")
         with open(self.cfg, "w") as f:
             f.write('owner_name: "Alex"\ndata_root: %s/data\nprojects:\n  - Acme\nfleet_mode: single\n'
                     'machine_id: box1\nclaude_bin: %s\n' % (self.home, fake))
+
+    def write_record(self, local_id, cli, title, prior=()):
+        base = (("Library", "Application Support") if sys.platform == "darwin" else (".config",))
+        d = os.path.join(self.home, *base, "Claude", "claude-code-sessions", "acct", "org")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, local_id + ".json"), "w") as f:
+            json.dump({"sessionId": local_id, "cliSessionId": cli, "title": title, "priorCliSessionIds": list(prior)}, f)
 
     def tearDown(self):
         calls = open(self.open_log).read() if os.path.exists(self.open_log) else ""
@@ -47,16 +58,20 @@ class CosTest(unittest.TestCase):
         self.assertEqual(calls, "", "a test called the browser opener")
         self.assertEqual(shim_calls, "", "a test called the clipboard or a browser through PATH")
 
-    def run_cos(self, *args, ok=True, allow_open=False, session="Test COO"):
+    def run_cos(self, *args, ok=True, allow_open=False, session=None):
         env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_OPEN_CMD=self.opener,
                    PATH=self.shims + os.pathsep + os.environ.get("PATH", ""))
-        env.pop("COS_SESSION_TITLE", None)
-        if session:
-            env["COS_SESSION_TITLE"] = session
         if allow_open:
             env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
         env.pop("COS_DATA_ROOT", None)
+        for k in list(env):   # never the real session the tests happen to run in
+            if k.startswith(("CLAUDE_", "CODEX_", "COS_SESSION_")) or k in ("XDG_CONFIG_HOME", "APPDATA"):
+                del env[k]
+        if session is None:
+            session = {"CLAUDE_CODE_SESSION_ID": "cli-now", "CLAUDE_CODE_HOST_SESSION_ID": self.app_id,
+                       "CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+        env.update(session)
         r = subprocess.run([sys.executable, COS] + list(args), capture_output=True, text=True, env=env)
         if ok:
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -151,7 +166,7 @@ class CosTest(unittest.TestCase):
             self.assertNotIn(raw, page)
         self.assertNotIn("<button", page)           # nothing to answer, so no copy button
         self.assertNotIn("<link", page)
-        self.assertNotRegex(page, r'(src|href)="(?!data:)[a-z]+:')
+        self.assertNotRegex(re.sub(r'<p class="answers-to">.*?</p>', "", page), r'(src|href)="(?!data:)[a-z]+:')
         self.assertIn("default-src 'none'", page)
 
     def test_page_bad_tables_and_charts(self):
@@ -190,16 +205,76 @@ class CosTest(unittest.TestCase):
         self.assertIn('picked.join("; ")', page)
 
     def test_page_names_the_session_that_takes_the_answers(self):
-        r = self.run_cos("page", "--title", "Q", "--decision", "Go?", "--no-open", ok=False, session="")
+        r = self.run_cos("page", "--title", "Q", "--decision", "Go?", "--no-open", ok=False, session={})
         self.assertEqual(r.returncode, 2)
-        self.assertIn("needs --answers-to", r.stdout)
+        self.assertIn("--answers-to", r.stdout)
         out = self.p("named.html")
-        self.run_cos("page", "--title", "Q", "--decision", "Go?", "--answers-to", "botreeve COO", "--out", out,
-                     "--no-open", session="")
+        self.run_cos("page", "--title", "Q", "--decision", "Go?", "--out", out, "--no-open",
+                     session={"COS_SESSION_TITLE": "botreeve COO", "COS_SESSION_LINK": "https://example.com/s"})
         page = open(out).read()
-        self.assertIn("Answers go to: <strong>botreeve COO</strong>", page)
-        self.assertLess(page.index("Answers go to"), page.index("<fieldset>"))
-        self.run_cos("page", "--title", "Facts", "--fact", "x", "--no-open", session="")  # no question: not required
+        self.assertIn('Answers go to: <a href="https://example.com/s"><strong>botreeve COO</strong></a>', page)
+        self.assertLess(page.index("Answers go to"), page.index("<h1>"))
+        r = self.run_cos("page", "--title", "Facts", "--fact", "x", "--no-open", ok=False, session={})
+        self.assertEqual(r.returncode, 2)   # every page, with or without a question
+
+    def test_page_top_line_names_the_current_session(self):
+        _, page = self.page_text("--title", "T", "--fact", "x")
+        line = ('<p class="answers-to">Answers go to: <a href="claude://claude.ai/epitaxy/%s"><strong>Acme COO</strong></a></p>'
+                % self.app_id)
+        self.assertIn('<div class="wrap">' + line, page)
+        out = self.run_cos("answers-to").stdout
+        self.assertEqual(out, "Answers go to: Acme COO (claude://claude.ai/epitaxy/%s)\n" % self.app_id)
+        # no host id: exactly one record names this CLI session; an earlier CLI id counts only with the host id
+        self.assertEqual(self.run_cos("answers-to", session={"CLAUDE_CODE_SESSION_ID": "cli-now"}).stdout, out)
+        self.write_record(self.app_id, "cli-next", "Acme COO", prior=["cli-now"])
+        self.assertEqual(self.run_cos("answers-to").stdout, out)
+        r = self.run_cos("answers-to", ok=False, session={"CLAUDE_CODE_SESSION_ID": "cli-now"})
+        self.assertEqual(r.returncode, 2)
+
+    def test_page_refuses_an_unknown_or_ambiguous_session(self):
+        here = {"CLAUDE_CODE_SESSION_ID": "cli-now", "CLAUDE_CODE_HOST_SESSION_ID": self.app_id}
+        self.write_record("local_other", "cli-other", "Other COO")
+        target = self.p("never.html")
+
+        def refused(session, why, *extra):
+            r = self.run_cos("page", "--title", "T", "--decision", "Go?", "--out", target, *extra, ok=False,
+                             session=session)
+            self.assertEqual(r.returncode, 2, (session, extra, r.stdout))
+            self.assertIn("no page written", r.stdout)
+            self.assertIn(why, r.stdout)
+            self.assertFalse(os.path.exists(target))
+
+        refused({}, "no session id")
+        refused({"CLAUDE_CODE_HOST_SESSION_ID": self.app_id}, "no session id")
+        refused(dict(here, CLAUDE_CODE_SESSION_ID="nested-run"), "no app session records")
+        refused(dict(here, CLAUDE_CODE_HOST_SESSION_ID="local_other"), "no app session records")
+        refused(dict(here, CLAUDE_CODE_HOST_SESSION_ID="local_*"), "not a local_ id")
+        refused(dict(here, CLAUDE_CODE_ENTRYPOINT="cli"), "desktop app")
+        refused(dict(here, CODEX_THREAD_ID="t1"), "Codex")
+        self.write_record("local_twin", "cli-now", "Twin")
+        refused({"CLAUDE_CODE_SESSION_ID": "cli-now"}, "2 app session records")
+        self.write_record(self.app_id, "cli-now", "  ")
+        refused(here, "no title")
+        refused(here, "give both", "--answers-to", "Only a title")
+        refused(here, "give both", "--answers-link", "https://example.com/s")
+        for bad in ("javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "http://example.com",
+                    "https://", "https://a b", 'https://x"onclick="y', "HTTPS-ish://x", "https://x|y"):
+            refused(here, "claude://", "--answers-to", "T", "--answers-link", bad)
+
+    def test_page_session_overrides_are_escaped(self):
+        spec = self.p("s.json")
+        with open(spec, "w") as f:
+            json.dump({"title": "T", "facts": ["x"], "answers_to": "From spec",
+                       "answers_link": "codex://threads/abc"}, f)
+        none = {}
+        out = self.run_cos("page", "--spec", spec, "--no-open", session=none).stdout
+        page = open(out.split("page: ", 1)[1].splitlines()[0], encoding="utf-8").read()
+        self.assertIn('<a href="codex://threads/abc"><strong>From spec</strong></a>', page)
+        out = self.run_cos("page", "--spec", spec, "--answers-to", 'A <b> & "c"\u202e\nz', "--answers-link",
+                           "https://example.com/s?a=1&b=2", "--no-open", session=none).stdout
+        page = open(out.split("page: ", 1)[1].splitlines()[0], encoding="utf-8").read()
+        self.assertIn('<a href="https://example.com/s?a=1&amp;b=2"><strong>A &lt;b&gt; &amp; &quot;c&quot; z</strong></a>', page)
+        self.assertNotIn("From spec", page)
 
     def test_page_opens_only_for_a_question_and_never_when_off(self):
         out = self.run_cos("page", "--title", "Facts only", "--fact", "x", allow_open=True).stdout
