@@ -146,6 +146,84 @@ class CodexTest(unittest.TestCase):
         self.run_cos("codex-report")
         self.assertIn("SKIP", self.run_cos("tick-peek"))
 
+    def test_only_codex_report_files_are_left_out_of_the_tick(self):
+        reports = self.p("data", "fleet", "coo-reports")
+        env = dict(os.environ, HOME=self.home)
+        for k in ("COS_CONFIG", "COS_DATA_ROOT", "COS_OVERLAY"):
+            env.pop(k, None)
+        code = "import sys; sys.path.insert(0, %r); import cos; print(cos.tick_inputs())" % os.path.dirname(COS)
+
+        def changes(name):
+            """True when a new line in this report file changes what the tick guard compares."""
+            seen = []
+            for _ in range(2):
+                r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                seen.append(r.stdout)
+                with open(os.path.join(reports, name), "a") as f:
+                    f.write("- line\n")
+            return seen[0] != seen[1]
+
+        for name in ("Codex.md", "Acme.Codex.md", "Codex_Sync.md", "CodexNotes.md"):
+            open(os.path.join(reports, name), "a").close()
+        for quiet in ("Codex.md", "Acme.Codex.md", "Production_VP.Codex.md"):
+            self.assertFalse(changes(quiet), quiet)
+        for seen in ("Codex_Sync.md", "CodexNotes.md", "Acme.md"):
+            self.assertTrue(changes(seen), seen)
+        with open(self.p(".claude", "cos-config.yaml"), "a") as f:
+            f.write("codex_report_file: %s\n" % os.path.join(reports, "Mirror.md"))
+        self.assertFalse(changes("Mirror.md"))
+        self.assertTrue(changes("Codex.md"))
+
+    def test_codex_commands_print_help_and_refuse_unknown_arguments_without_changes(self):
+        def snapshot():
+            out = {}
+            for d, _dirs, files in os.walk(self.home):
+                out[d] = None
+                for f in files:
+                    with open(os.path.join(d, f), "rb") as fh:
+                        out[os.path.join(d, f)] = fh.read()
+            return out
+
+        before = snapshot()
+        for cmd in ("codex-sync", "codex-report", "codex-schedule"):
+            for flag in ("--help", "-h"):
+                self.assertIn("usage: cos.py " + cmd, self.run_cos(cmd, flag))
+            for bad in (["--hepl"], ["extra"], ["--dry-run", "--force"]):
+                self.assertIn("nothing changed", self.run_cos(cmd, *bad, rc=2))
+        # help wins over an action flag; a bad value or both actions never act (HOME is the temp folder)
+        self.run_cos("codex-schedule", "--install", "--help")
+        for bad in (["--minutes"], ["--python", "--install"], ["--install", "--remove"], ["--remove", "--nope"]):
+            self.run_cos("codex-schedule", *bad, rc=2)
+        self.assertEqual(snapshot(), before)
+
+    def test_each_mirror_names_a_readable_role_skill_file(self):
+        def skill_paths(folder):
+            text = open(self.p("mirrors", folder, "AGENTS.md")).read()
+            return [l.strip()[3:-1] for l in text.splitlines() if l.strip().startswith("- `") and l.endswith("SKILL.md`")]
+
+        self.run_cos("codex-sync")
+        for folder, skill in (("Acme", "project-coo"), ("Production_VP", "production-vp"),
+                              ("Chief_of_Staff", "chief-of-staff"), ("Communication_VP", "communication-vp")):
+            paths = skill_paths(folder)
+            self.assertEqual(len(paths), 1, folder)      # no plugin installed: the copy shipped with this release
+            self.assertTrue(paths[0].endswith(os.path.join("chatgpt", "skills", skill, "SKILL.md")), paths)
+            self.assertTrue(os.path.isfile(paths[0]))
+        self.assertIn("read this whole file", open(self.p("mirrors", "Acme", "AGENTS.md")).read())
+
+        def install(version):
+            d = self.p(".codex", "plugins", "cache", "market", "chief-of-staff", version, "skills", "project-coo")
+            os.makedirs(d)
+            open(os.path.join(d, "SKILL.md"), "w").write("x")
+            return os.path.join(d, "SKILL.md")
+
+        install("0.9.0")                                  # older than this release: not used
+        self.run_cos("codex-sync")
+        self.assertIn(os.path.join("chatgpt", "skills"), skill_paths("Acme")[0])
+        newer = install("99.0.0")
+        self.run_cos("codex-sync")
+        self.assertEqual(skill_paths("Acme"), [newer])
+
     def test_sync_mirrors_roles_and_removes_only_its_own(self):
         hand = {"id": "h1", "name": "Acme COO", "roots": [{"path": self.p("mine")}], "metadata": {}}
         json.dump([hand], open(self.p("projects.json"), "w"))

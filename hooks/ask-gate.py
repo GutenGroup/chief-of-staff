@@ -12,7 +12,7 @@ except Exception:
 
 
 def texts(q):
-    parts = [str(q.get("question") or ""), str(q.get("header") or "")]
+    parts = [A.strip_answers_line(q.get("question")), str(q.get("header") or "")]
     for o in q.get("options") or []:
         if isinstance(o, dict):
             parts += [str(o.get("label") or ""), str(o.get("description") or "")]
@@ -38,7 +38,7 @@ def handler(data, session):
     if data.get("tool_name") != "AskUserQuestion":
         return None
     qs = [q for q in ((data.get("tool_input") or {}).get("questions") or []) if isinstance(q, dict)]
-    summary = qs[0].get("question") if qs else ""
+    summary = A.strip_answers_line(qs[0].get("question")) if qs else ""
     if not qs:
         A.ledger(session, "ask-gate", "ask", "allow", "no questions", tagged=False, reason="no-questions")
         return None
@@ -46,7 +46,7 @@ def handler(data, session):
         if hit:
             A.ledger(session, "ask-gate", "ask", "allow", summary, tagged=False, reason=reason)
             return None
-    tagged = all(A.TAG_RX.search(str(q.get("question") or "") + " " + str(q.get("header") or "")) for q in qs)
+    tagged = all(A.TAG_RX.search(A.strip_answers_line(q.get("question")) + " " + str(q.get("header") or "")) for q in qs)
     if not tagged:
         A.ledger(session, "ask-gate", "ask", "deny", summary, tagged=False, reason="untagged")
         return deny(A.UNTAGGED)

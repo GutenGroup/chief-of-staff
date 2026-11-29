@@ -24,6 +24,13 @@ PACKET = ("Owner-ready packet required: Recommend, What you agree to, Checked, V
           "Do it (one link to the final step, all fields filled), After, Time.")
 TAG_RX = re.compile(r"\[(legal|money)\]", re.I)
 PRECHECK_MAX_AGE = 15 * 60
+# The first line of every ask (the role skills) names the session the answer goes to. It is never part of the ask: its
+# link and the session title must not count as a packet's link, tag or offer.
+ANSWERS_RX = re.compile(r"^[ \t>*_]*answers go to:.*(?:\n|$)", re.I | re.M)
+
+
+def strip_answers_line(text):
+    return ANSWERS_RX.sub("", str(text or ""))
 
 
 def home():

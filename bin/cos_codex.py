@@ -148,17 +148,31 @@ def report_file():
     return _path("codex_report_file", os.path.join(C.FLEET, "coo-reports", "Codex.md"))
 
 
-def skill_file():
-    """The ChatGPT edition's chief-of-staff skill: the installed copy (newest), else the one beside this script."""
-    if C.CONFIG.get("codex_skill"):
-        return _path("codex_skill", "")
+def role_skill_file(name):
+    """The ChatGPT edition's SKILL.md for one role: the newest of the copies Codex installed and the one shipped
+    beside this script (an installed copy wins a tie)."""
     home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-    found = glob.glob(os.path.join(home, "plugins", "cache", "*", "chief-of-staff", "*", "skills", "chief-of-staff",
+    found = glob.glob(os.path.join(glob.escape(home), "plugins", "cache", "*", "chief-of-staff", "*", "skills", name,
                                    "SKILL.md"))
 
-    def version(p):
-        return [int(x) for x in re.findall(r"\d+", p.split(os.sep)[-4])]
-    return max(found, key=version) if found else os.path.join(REPO, "chatgpt", "skills", "chief-of-staff", "SKILL.md")
+    def numbers(text):
+        return [int(x) for x in re.findall(r"\d+", text)]
+    rows = [(numbers(p.split(os.sep)[-4]), 1, p) for p in found]
+    own = os.path.join(REPO, "chatgpt", "skills", name, "SKILL.md")
+    if os.path.isfile(own):
+        try:
+            with open(os.path.join(REPO, "VERSION"), encoding="utf-8") as f:
+                rows.append((numbers(f.read()), 0, own))
+        except OSError:
+            rows.append(([], 0, own))
+    return max(rows)[2] if rows else own
+
+
+def skill_file():
+    """The report-only run's skill: `codex_skill`, else the chief-of-staff role skill."""
+    if C.CONFIG.get("codex_skill"):
+        return _path("codex_skill", "")
+    return role_skill_file("chief-of-staff")
 
 
 def digest(now=None, hours=24, per_file=1500, total=40000):
@@ -294,7 +308,29 @@ def prepend(path, line):
     os.replace(tmp, path)
 
 
+def arg_gate(name, usage, rest, switches, valued=()):
+    """None when every argument is known. Otherwise the exit code, before anything is read or changed: 0 after
+    --help or -h, 2 for an unknown argument or an option without its value."""
+    if "--help" in rest or "-h" in rest:
+        print("usage: cos.py %s %s" % (name, usage))
+        return 0
+    i = 0
+    while i < len(rest):
+        if rest[i] in switches:
+            i += 1
+        elif rest[i] in valued and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+            i += 2
+        else:
+            print("%s: unknown argument or missing value: %s; nothing changed\nusage: cos.py %s %s"
+                  % (name, rest[i], name, usage))
+            return 2
+    return None
+
+
 def cmd_report(rest):
+    stop = arg_gate("codex-report", "[--dry-run]", rest, ("--dry-run",))
+    if stop is not None:
+        return stop
     dry = "--dry-run" in rest
     lock_dir = os.path.expanduser("~/.claude/needs-input")
     os.makedirs(lock_dir, exist_ok=True)
@@ -343,7 +379,10 @@ def agents_md(title, folder, skill):
         MARKER, "# %s (Codex mirror)" % title, "",
         "You are the %s inside Codex: a mirror of the same role that runs in the lead assistant (Claude)." % title, "",
         "## Start of every task",
-        "1. Load the `chief-of-staff:%s` skill and follow it, within the limits below." % skill]
+        "1. Before you answer or do anything, read this whole file with a command (for example `cat`), also when skill "
+        "or plugin discovery is off or the task looks simple. It is the `chief-of-staff:%s` skill; follow it, within "
+        "the limits below. If you cannot read it, say so in your first line and stop." % skill,
+        "   - `%s`" % role_skill_file(skill)]
     if os.path.isfile(overlay):
         lines.append("   Then read the owner's own rules, which win over the skill: `%s`" % overlay)
     lines += ["2. Read these files before you answer (skip one that does not exist). They are the only copy of what this "
@@ -436,6 +475,9 @@ def remove_folder(project):
 
 
 def cmd_sync(rows, vps, rest):
+    stop = arg_gate("codex-sync", "[--check|--dry-run]", rest, ("--check", "--dry-run"))
+    if stop is not None:
+        return stop
     check, dry = "--check" in rest, "--dry-run" in rest
     if not os.path.isfile(C.config_path()) or not os.path.isdir(os.path.join(C.ROOT, "Context")):
         print("codex-sync: no config or no data root (%s, %s): nothing changed" % (C.config_path(), C.ROOT))
@@ -479,6 +521,13 @@ def cmd_sync(rows, vps, rest):
 
 # ---------------------------------------------------------------- schedule (macOS launchd)
 def cmd_schedule(rest):
+    usage = "[--install|--remove] [--minutes 7,37] [--python PATH]"
+    stop = arg_gate("codex-schedule", usage, rest, ("--install", "--remove"), ("--minutes", "--python"))
+    if stop is None and "--install" in rest and "--remove" in rest:
+        print("codex-schedule: --install and --remove exclude each other; nothing changed")
+        stop = 2
+    if stop is not None:
+        return stop
     def opt(name, default):
         return rest[rest.index(name) + 1] if name in rest and rest.index(name) + 1 < len(rest) else default
     path = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
