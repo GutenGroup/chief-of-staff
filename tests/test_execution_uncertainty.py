@@ -176,6 +176,36 @@ class RuntimeUncertaintyTests(unittest.TestCase):
 
 
 class HostUncertaintyTests(HostCase):
+    def test_unavailable_quality_checker_after_execution_cannot_release_as_complete(self):
+        ctx=self.make(surfaces=('codex',));host.tick(ctx)
+        catalog,active,_=host.ensure_catalog(ctx,'codex')
+        selected=host.select(ctx,'codex','coo_routine','checker-gap',catalog,active)
+        def unavailable(answer):raise OSError('readback unavailable')
+        result=host.run_provider(ctx,'codex',selected['decision'],'checker-gap','work',self.t,str(self.t/'answer'),
+                                 role='Acme',check=unavailable)
+        self.assertEqual(result['status'],'outcome-unknown')
+        self.assertTrue(result['claim_retained'])
+        self.assertFalse(ctx.coordinator.acquire('checker-gap','claude','another')['execute'])
+
+    def test_failed_quality_after_a_normal_role_effect_holds_claims_and_blocks_replay(self):
+        ctx=self.make(surfaces=('codex',));host.tick(ctx)
+        catalog,active,_=host.ensure_catalog(ctx,'codex')
+        selected=host.select(ctx,'codex','coo_routine','quality-effect',catalog,active)
+        original=ctx.adapters.execute;effect=self.t/'actual-effect'
+        calls=[]
+        def execute(*args,**kwargs):
+            calls.append(True);effect.write_text('effect happened')
+            return original(*args,**kwargs)
+        with mock.patch.object(ctx.adapters,'execute',side_effect=execute):
+            first=host.run_provider(ctx,'codex',selected['decision'],'quality-effect','work',self.t,str(self.t/'answer'),
+                                    role='Acme',check=lambda answer:{'passed':False,'checks':{'result_wrong':False}})
+            second=host.run_provider(ctx,'codex',selected['decision'],'new-attempt','work',self.t,str(self.t/'answer2'),role='Acme')
+        self.assertEqual(effect.read_text(),'effect happened')
+        self.assertEqual(first['status'],'outcome-unknown')
+        self.assertFalse(first['quality']['passed']);self.assertTrue(first['claim_retained'])
+        self.assertEqual(second['status'],'not_executed');self.assertEqual(len(calls),1)
+        self.assertFalse(ctx.coordinator.acquire('quality-effect','claude','another')['execute'])
+
     def test_prior_resume_identity_is_preserved_but_not_fabricated_as_observed(self):
         ctx=self.make(surfaces=('codex',));host.tick(ctx)
         catalog,active,_=host.ensure_catalog(ctx,'codex')

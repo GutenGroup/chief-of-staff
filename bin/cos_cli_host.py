@@ -684,18 +684,49 @@ def substantive_goals(text):
     return False
 
 
-def canonical_goals(ctx):
+def canonical_goals(ctx, surface=None):
     """Bounded typed context; generated placeholders are never owner direction."""
     from cos_role_sources import collect_sources
-    paths={folder:str(role_sources(ctx,{'role':folder},ctx.cfg.get('primary_surface'))['goals'])
+    paths={folder:str(role_sources(ctx,{'role':folder},surface or ctx.cfg.get('primary_surface'))['goals'])
            for _title,folder,_up in ctx.role_rows}
     if not paths:return None
     source=collect_sources(paths,timeout=5,required=[])['snapshots']
     for folder,path in paths.items():
         row=source.get(folder,{})
         if row.get('read_state')=='read' and substantive_goals(row.get('body')):
-            return {'source':path,'excerpt':row['body'][:1500]}
+            return {'source':path,'excerpt':row['body'][:1500],'revision':row['revision']}
     return None
+
+
+def role_direction(ctx,role,surface):
+    """A reserved role's mandate may use project direction as context, never ownership."""
+    from cos_role_sources import collect_sources
+    cache=getattr(ctx,'_role_direction_cache',{})
+    key=(surface,role['role'])
+    if key in cache:return cache[key]
+    paths=role_sources(ctx,role,surface)
+    observed=collect_sources({'goals':str(paths['goals']),'charter':str(paths['charter']),
+                              'skill':str(paths['role_instructions'])},timeout=5,required=[])['snapshots']
+    own=observed.get('goals',{})
+    direction={'kind':'setup_only'}
+    if own.get('read_state')=='read' and substantive_goals(own.get('body')):
+        direction={'kind':'role_goal','source':str(paths['goals']),'excerpt':own['body'][:1500],'revision':own['revision']}
+    elif role['role'] in SKILLS:
+        context=canonical_goals(ctx,surface)
+        charter=observed.get('charter',{})
+        # An unreadable existing owner charter never falls back around its rules.
+        mandate_key='charter' if charter.get('read_state')=='read' else 'skill' if charter.get('read_state')=='missing' else None
+        mandate=observed.get(mandate_key,{}) if mandate_key else {}
+        if context and mandate.get('read_state')=='read' and len((mandate.get('body') or '').strip())>=12:
+            direction=dict(context,kind='charter_context',mandate_source=str(paths['charter'] if mandate_key=='charter' else paths['role_instructions']),
+                           mandate_kind='canonical_charter' if mandate_key=='charter' else 'loaded_role_instruction',mandate_revision=mandate['revision'],
+                           project_goal_is_context_only=True)
+    direction['basis_snapshot']={key:{field:observed.get(key,{}).get(field) for field in ('read_state','revision')} for key in ('goals','charter','skill')}
+    aliases_path=ctx.cfg.get(surface+'_role_sources') or ctx.cfg.get('role_sources_file')
+    aliases=getattr(ctx,'_role_binding_cache',{}).get(str(aliases_path or ''),{})
+    direction['bindings_digest']=hashlib.sha256(json.dumps(aliases,sort_keys=True).encode()).hexdigest()
+    cache[key]=direction;ctx._role_direction_cache=cache
+    return direction
 
 
 # --------------------------------------------------------------------------------------------- provider runs
@@ -795,7 +826,15 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
             outcome, result["status"] = "complete", "executed-unverified"
             result["answer"] = answer_text(surface, execution.get("stdout"))
             result["identity"] = ctx.adapters.identity(surface, execution)
-            quality = check(result["answer"]) if check else None
+            try:
+                quality = check(result["answer"]) if check else None
+                if check and (type(quality) is not dict or type(quality.get('passed')) is not bool):
+                    raise ValueError('invalid quality checker result')
+            except Exception:
+                if not probe:
+                    raise cos_adapters.ExecutionUncertain('quality_checker_unavailable_effects_require_readback',execution)
+                quality={'passed':False,'quality_measured':False,'failure_kind':'infrastructure',
+                         'gaps':['quality_checker_unavailable']}
             result["quality"] = quality
             if quality is not None and not quality.get("passed"):
                 outcome, result["status"] = "failed", "failed"
@@ -811,6 +850,12 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
             except Exception as error:
                 audit = {"status": "unverified", "reason": "audit failed after successful execution", "detail": str(error)}
             result["audit"] = audit
+            if quality is not None and quality.get('passed') is not True and not probe:
+                # A wrong answer/failed check is not proof that a successful
+                # standing-role turn made no writes. Preserve both observations.
+                result['quality_check_failed']=True
+                result['quality_failure_observed']=(quality.get('quality_measured') is True or quality.get('failure_kind')=='quality')
+                raise cos_adapters.ExecutionUncertain('quality_failed_effects_require_readback',execution)
             if result["status"] != "failed" and audit.get("status") == "verified" and (quality is None or quality.get("passed")):
                 result["status"] = "complete"
     except cos_adapters.ExecutionUncertain as error:
@@ -822,7 +867,7 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
                       pending=gap('execution_effects_readback_required',receipt=str(output)+'.uncertainty.json',
                                   task_id=task_id,execution_kind=result['execution_kind']),
                       identity=observed_id or session_id,identity_observed=bool(observed_id),known_resume_id=session_id,
-                      audit={'status':'unverified','reason':'Interrupted execution is not accepted as completion'})
+                      audit=result.get('audit') or {'status':'unverified','reason':'Execution effects require independent readback before acceptance'})
         if role:
             result['uncertainty_source']=runtime_core.record_role_uncertainty(ctx.state_base(surface),surface,role,result)
         write_json(str(output)+'.uncertainty.json',result)
@@ -999,7 +1044,7 @@ def ensure_validated_class(ctx,surface,task_class,task_id):
     chosen=select(ctx,surface,task_class,task_id,catalog,active)
     attempt=None
     if chosen['decision'].get('status')!='selected' and not chosen['decision'].get('owner_pick'):
-        goals=canonical_goals(ctx)
+        goals=canonical_goals(ctx,surface)
         if not goals:
             goals=dict(FIXTURE_GOALS)
         if goals:
@@ -1106,7 +1151,7 @@ def fingerprint(ctx, role, surface=None):
     paths={key:str(path) for key,path in role_sources(ctx,role,surface).items() if key!='folder' and path}
     snapshot=collect_sources(paths,timeout=5,required=[])
     # Observing unchanged bytes again is not a material change or a paid wake.
-    stable={key:{field:row.get(field) for field in ('read_state','revision','excerpts')}
+    stable={key:{field:row.get(field) for field in ('read_state','revision','excerpts','file_observation_id')}
             for key,row in snapshot['snapshots'].items()}
     return hashlib.sha256(json.dumps(stable,sort_keys=True).encode()).hexdigest()
 
@@ -1123,6 +1168,8 @@ def role_prompt(ctx, surface, role, mandate):
     paths = "\n".join("- %s: %s" % (k, v) for k, v in sources.items() if v)
     state_target=sources['folder']/('_COO_STATE.'+surface+'.md')
     report_target=ctx.fleet/'coo-reports'/(role['role']+('.Codex.md' if surface=='codex' else '.Claude.md'))
+    if mandate.startswith('ONBOARDING.'):
+        mandate+='\nROLE_DIRECTION_INPUT:\n'+json.dumps(role_direction(ctx,role,surface))+'\n'
     mandate += '\nDestinations for authorized execution updates: '+str(state_target)+' and report '+str(report_target)+'. Preserve owner-written goals and other surfaces\' files.'
     local_pauses={s:owner_pauses(ctx,s) for s in ctx.surfaces if owner_pauses(ctx,s)}
     if local_pauses:
@@ -1138,17 +1185,42 @@ ONBOARD = ("ONBOARDING. Read your GOALS and state files now. Make no edits and n
            'copied from goals>", "state_source": "<state path or null>", "open_work": true|false}. '
            'If substantive owner goals are absent, this is SETUP ONLY: do no business work; return null '
            'goals_source/goals_quote, intake_required:true, setup_source (the actual role_instructions path) '
-           'and setup_quote copied from that file. Never turn TODO templates into owner direction.')
+           'and setup_quote copied from that file. Never turn TODO templates into owner direction. '
+           'When ROLE_DIRECTION_INPUT kind is charter_context, cite that actual context source in goals_source/goals_quote, '
+           'include direction_kind:charter_context plus mandate_source/mandate_quote from your actual mandate. '
+           'These are project goals as context, not goals assigned to your role.')
 
 
 def verify_onboarding(ctx, role, response, surface=None):
     sources = role_sources(ctx, role,surface)
     data = parse_response(response) or {}
     from cos_role_sources import collect_sources
-    snapshot=collect_sources({"goals":str(sources["goals"]),"setup":str(sources["role_instructions"])},timeout=5)
+    snapshot=collect_sources({"goals":str(sources["goals"]),"setup":str(sources["role_instructions"]),"charter":str(sources["charter"])},timeout=5)
     row=snapshot["snapshots"].get("goals",{})
     goals=row.get("body") if row.get("read_state")=="read" else ""
     goals=goals or ""
+    direction=role_direction(ctx,role,surface or ctx.cfg.get('primary_surface'))
+    from cos_role_sources import load_role_bindings
+    try:
+        aliases=load_role_bindings(ctx.cfg.get((surface or ctx.cfg.get('primary_surface'))+'_role_sources') or ctx.cfg.get('role_sources_file'))
+        bindings_current=hashlib.sha256(json.dumps(aliases,sort_keys=True).encode()).hexdigest()==direction.get('bindings_digest')
+    except (ValueError,TypeError):bindings_current=False
+    current_basis={key:{field:snapshot['snapshots'].get('setup' if key=='skill' else key,{}).get(field) for field in ('read_state','revision')} for key in ('goals','charter','skill')}
+    if not bindings_current or current_basis!=direction.get('basis_snapshot'):
+        return {'passed':False,'quality_measured':False,'failure_kind':'infrastructure',
+                'checks':{'input_source_current':False},'gaps':['onboarding_source_changed_or_unavailable']}
+    if direction.get('kind')=='charter_context':
+        current=collect_sources({'context':direction['source'],'mandate':direction['mandate_source']},timeout=5)['snapshots']
+        context=current.get('context',{});mandate=current.get('mandate',{})
+        quote=data.get('goals_quote');mq=data.get('mandate_quote')
+        checks={'exact_role':data.get('role')==role['role'],'context_not_ownership':data.get('direction_kind')=='charter_context',
+                'context_source':context.get('read_state')=='read' and context.get('revision')==direction['revision'] and substantive_goals(context.get('body')) and data.get('goals_source')==direction['source']
+                    and isinstance(quote,str) and len(quote.strip())>=12 and _norm(quote) in _norm(context.get('body') or ''),
+                'existing_mandate':mandate.get('read_state')=='read' and mandate.get('revision')==direction['mandate_revision'] and data.get('mandate_source')==direction['mandate_source']
+                    and isinstance(mq,str) and len(mq.strip())>=12 and _norm(mq) in _norm(mandate.get('body') or ''),
+                'open_work_recorded':isinstance(data.get('open_work'),bool)}
+        return {'passed':all(checks.values()),'checks':checks,'setup_only':False,
+                'direction_kind':'charter_context','direction_source':direction['source'],'mandate_source':direction['mandate_source']}
     if not substantive_goals(goals):
         setup=snapshot['snapshots'].get('setup',{})
         quote=data.get('setup_quote')
@@ -1160,11 +1232,13 @@ def verify_onboarding(ctx, role, response, surface=None):
         return {'passed':all(checks.values()),'checks':checks,'setup_only':True}
     quote = data.get("goals_quote")
     checks = {"exact_role": data.get("role") == role["role"],
+              "source_snapshot_current":row.get("revision")==direction.get("revision"),
               "goals_read": bool(goals.strip()) and data.get("goals_source") == str(sources["goals"])
               and isinstance(quote, str) and len(_norm(quote)) >= 12 and _norm(quote) in _norm(goals),
               "state_read": (data.get("state_source") == str(sources["state"])) if sources["state"] else True,
               'open_work_recorded':isinstance(data.get('open_work'),bool)}
-    return {"passed": all(checks.values()), "checks": checks}
+    return {"passed": all(checks.values()), "checks": checks,"setup_only":False,
+            "direction_kind":"role_goal","direction_source":str(sources["goals"])}
 
 
 def load_registry(ctx, surface):
@@ -1206,7 +1280,7 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
             if not entry.get('setupOnly'):continue
             from cos_role_sources import collect_sources
             goal_row=collect_sources({'goals':str(sources['goals'])},timeout=5)['snapshots'].get('goals',{})
-            if goal_row.get('read_state')!='read' or not substantive_goals(goal_row.get('body')):continue
+            if (goal_row.get('read_state')!='read' or not substantive_goals(goal_row.get('body'))) and role_direction(ctx,role,surface).get('kind')=='setup_only':continue
         decision = selections[role["task_class"]]["decision"]
         report = ctx.state(surface) / "onboarding" / (role["role"] + ".json")
         report.parent.mkdir(parents=True, exist_ok=True)
@@ -1228,7 +1302,9 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
                             "status": run["status"], "quality": run.get("quality"), "audit": run.get("audit"),
                             "answer": run.get("answer"), "observed_at": stamp(ctx.clock)})
         data=parse_response(run.get('answer')) or {}
-        row = {"role": role["role"], "setupOnly":(run.get("quality") or {}).get("setup_only") is True, "threadId": run["identity"], "hostId": "local", "kind": "cli", "surface": surface,
+        row = {"role": role["role"],"directionKind":(run.get("quality") or {}).get("direction_kind"),
+               "directionSource":(run.get("quality") or {}).get("direction_source"),
+               "mandateSource":(run.get("quality") or {}).get("mandate_source"), "setupOnly":(run.get("quality") or {}).get("setup_only") is True, "threadId": run["identity"], "hostId": "local", "kind": "cli", "surface": surface,
                'machineOwned':(entry or {}).get('machineOwned',not bool(entry)),
                'openWork':data.get('open_work') is True,'lastWakeAt':stamp(ctx.clock),
                "cwd": role["workspace"]["projectRoot"], "onboardingReport": str(report),
@@ -1264,39 +1340,98 @@ def provision_roles(ctx, surface, selections, catalog, bootstrap_claim=None):
             "roles_total": len(roles),'owner_paused':paused}, pending
 
 
+def prepare_default_management(ctx,surface,registry,slot):
+    """Every standard Chief pass inventories the full configured role roster."""
+    from cos_role_sources import load_role_bindings
+    from cos_management_host import prepare_management
+    titles={title:folder for title,folder,_up in ctx.role_rows}
+    roles=[dict(role_id=folder,kind='chief' if folder=='Chief_of_Staff' else 'vp' if folder in ('Production_VP','Communication_VP') else 'coo',
+                parent_role_id=titles.get(up),enabled=True,surfaces=list(ctx.surfaces)) for _title,folder,up in ctx.role_rows]
+    aliases=load_role_bindings(ctx.cfg.get(surface+'_role_sources') or ctx.cfg.get('role_sources_file'))
+    existing=([dict(registry['chief'],role='Chief_of_Staff')] if registry.get('chief') else [])+list(registry.get('roles',[]))
+    registered=[r.get('role') for r in existing if isinstance(r,dict)]
+    expected=sorted(set([r['role_id'] for r in roles]+[r for r in registered if isinstance(r,str)]))
+    actual_inputs={}
+    if callable(getattr(ctx,'management_inputs_reader',None)):
+        actual_inputs=ctx.management_inputs_reader(surface,registry)
+        if type(actual_inputs) is not dict:raise ValueError('actual management input adapter must return an object')
+    prior=read_json(ctx.state(surface)/'management'/'current.json',{})
+    prepared=prepare_management(root=ctx.root,roles=roles,bindings=aliases,surface=surface,host_id=ctx.machine,
+        now=stamp(ctx.clock),scheduled_for=datetime.fromtimestamp(slot,timezone.utc).isoformat(),
+        prior_receipts=prior.get('role_receipts',[]),roster_proof={'revision':hashlib.sha256(json.dumps([ctx.role_rows,existing],sort_keys=True).encode()).hexdigest(),
+            'complete':len(registered)==len(set(registered)) and set(registered)==set(r['role_id'] for r in roles),
+            'expected_role_ids':expected},
+        role_consumers=actual_inputs.get('role_consumers',{}),lesson_inputs=actual_inputs.get('lesson_inputs',{}),
+        training_inputs=actual_inputs.get('training_inputs',{}),verified_training_evaluations=actual_inputs.get('verified_training_evaluations',[]),
+        trusted_source_facts=actual_inputs.get('trusted_source_facts',{}),learning_read_aliases=ctx.cfg.get('learning_read_aliases',{}),
+        goal_selection=ctx.cfg.get('management_goal_selection',{}),recheck_seconds=ctx.cfg.get('management_recheck_seconds',3600))
+    ctx._management_pass=prepared
+    return prepared
+
+
+def verify_default_management(ctx,response,prepared,surface):
+    from cos_learning import LearningCommand
+    from cos_management_host import accept_management
+    try:
+        data=LearningCommand._json(response) if isinstance(response,str) else response
+        if type(data) is not dict or set(data)!={'receipt','delegated','pending_intents','goal_inventory','management_review'}:
+            raise ValueError('closed standard review response required')
+        goal=verify_maintenance(ctx,data,surface)
+        payload=accept_management(prepared,data['management_review'],now=stamp(ctx.clock))
+        reviewed=bool(payload.get('coverage',{}).get('reviewed'))
+        ctx._management_result=payload
+        from cos_management import grade_management
+        measured=payload.get('grade') or grade_management(prepared['plan'],data['management_review'])
+        return {'passed':goal['passed'] and reviewed,'checks':dict(goal['checks'],full_roster_management=reviewed),
+                'pending_direction':goal.get('pending_direction',[]),'management':payload,
+                'quality_measured':measured.get('quality_measured') is True, 'failure_kind':measured.get('failure_kind')}
+    except (ValueError,TypeError,KeyError,RecursionError):
+        return {'passed':False,'checks':{'full_roster_management':False},'quality_measured':True}
+
+
 # --------------------------------------------------------------------------------------------- maintenance
 
-MANDATE = ("MAINTENANCE. Refresh and reconcile catalogs, inspect canonical goals and changed sources, delegate due work using "
+MANDATE = ("MAINTENANCE. This turn is a READ-ONLY full-roster management review. Do not write sources, dispatch workers, deploy, send messages or change claims. Refresh observations and inspect canonical goals and changed sources; report due work using "
            "the validated settings and shared claims, and keep provider boundaries. Do not launch claude or codex "
            "processes yourself: the OS host dispatcher wakes role sessions. Do not message anyone outside the fleet. Reply with ONE "
            'JSON object: {"receipt": "<what you did>", "delegated": ["<role>"], "pending_intents": ["<intent not yet supported>"], '
            '"goal_inventory": [{"role":"<exact folder>", "goals_source":"<actual path>", "goals_quote":"<sentence copied from file>", '
-           '"unchecked_items":["<text of each unchecked Markdown item, without its checkbox>"]}]}. '
-           'Read and inventory every file in GOAL_INVENTORY_INPUT. Preserve owner-written goals.')
+           '"unchecked_items":["<text of each unchecked Markdown item, without its checkbox>"], '
+           '"goal_state":"read|missing|scaffold|partial|unavailable"}]}. '
+           'Read and inventory every file in GOAL_INVENTORY_INPUT. Missing/scaffold/partial/unavailable goals are explicit '
+           'pending direction: report the actual goal_state, null goals_quote and [] unchecked_items, never invent content. '
+           'One unresolved project does not prevent another role acting within its actual mandate. Preserve owner-written goals.')
 
 
 def verify_maintenance(ctx, response, surface=None):
+    from cos_role_sources import collect_sources
     data=parse_response(response) or {}
     rows=data.get('goal_inventory')
     if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
         return {'passed':False,'checks':{'canonical_goal_inventory':False}}
     by_role={row.get('role'):row for row in rows}
-    checks={'unique_roles':len(by_role)==len(rows),
-            'complete_inventory':set(by_role)=={folder for _title,folder,_up in ctx.role_rows},
+    paths={folder:str(role_sources(ctx,{'role':folder},surface or ctx.cfg.get('primary_surface'))['goals'])
+           for _title,folder,_up in ctx.role_rows}
+    snapshots=collect_sources(paths,timeout=5,required=[])['snapshots'] if paths else {}
+    checks={'unique_roles':len(by_role)==len(rows), 'complete_inventory':set(by_role)==set(paths),
             'useful_receipt':isinstance(data.get('receipt'),str) and len(data['receipt'].strip())>=12}
-    for _title,folder,_up in ctx.role_rows:
-        from cos_role_sources import collect_sources
-        path=role_sources(ctx,{'role':folder},surface or ctx.cfg.get('primary_surface'))['goals']
-        source=collect_sources({'goals':str(path)},timeout=5)['snapshots'].get('goals',{})
-        text=(source.get('body') or '') if source.get('read_state')=='read' else ''
-        row=by_role.get(folder,{})
-        quote=row.get('goals_quote')
-        unchecked=re.findall(r'^\s*[-*]\s+\[ \]\s+(.+)$',text,re.M)
-        checks[folder]=(row.get('goals_source')==str(path) and isinstance(quote,str)
-                        and len(_norm(quote))>=12 and _norm(quote) in _norm(text)
-                        and isinstance(row.get('unchecked_items'),list)
-                        and sorted(row['unchecked_items'])==sorted(unchecked))
-    return {'passed':all(checks.values()),'checks':checks}
+    pending=[]
+    for folder,path in paths.items():
+        source=snapshots.get(folder,{});state=source.get('read_state','unavailable')
+        text=(source.get('body') or '') if state=='read' else ''
+        row=by_role.get(folder,{});quote=row.get('goals_quote')
+        if state=='read' and substantive_goals(text):
+            unchecked=re.findall(r'^\s*[-*]\s+\[ \]\s+(.+)$',text,re.M)
+            checks[folder]=(row.get('goals_source')==path and row.get('goal_state','read')=='read' and isinstance(quote,str)
+                            and len(_norm(quote))>=12 and _norm(quote) in _norm(text)
+                            and isinstance(row.get('unchecked_items'),list) and sorted(row['unchecked_items'])==sorted(unchecked))
+        else:
+            label='scaffold' if state=='read' else state if state in ('missing','partial') else 'unavailable'
+            pending.append({'role':folder,'state':label,'source':path})
+            checks[folder]=(row.get('goals_source')==path and row.get('goal_state')==label
+                            and row.get('goals_quote') is None and row.get('unchecked_items')==[])
+    return {'passed':all(checks.values()),'checks':checks,'pending_direction':pending,
+            'all_role_goals_available':not pending}
 
 
 def wake_roles(ctx, surface, selections, claim, delegated=()):
@@ -1312,6 +1447,9 @@ def wake_roles(ctx, surface, selections, claim, delegated=()):
             continue
         entry = next((r for r in registry["roles"] if r["role"] == role["role"]), None)
         if role["role"] == "Chief_of_Staff" or not entry or not entry.get("cliVerification", {}).get("passed"):
+            continue
+        if entry.get('setupOnly'):
+            pending.append(gap('owner_goal_intake_pending',role=role['role']))
             continue
         current = fingerprint(ctx, role,surface)
         due=entry.get('openWork') is True and not policy_core._fresh(entry.get('lastWakeAt'),ctx.now(),10800)
@@ -1378,16 +1516,30 @@ def maintenance(ctx, surface, selections, catalog, slot, period):
             inventory=[{'role':folder,'goals_source':str(role_sources(ctx,{'role':folder},surface)['goals'])}
                        for _title,folder,_up in ctx.role_rows]
             prompt+='\nGOAL_INVENTORY_INPUT:\n'+json.dumps(inventory)+'\n'
+            prepared=prepare_default_management(ctx,surface,registry,slot)
+            ctx._management_result=None
+            prompt+='\nMANAGEMENT_REVIEW_INPUT:\n'+json.dumps(prepared['review_input'])+'\n'
+            prompt+=('Include management_review as one closed object {schema:2,plan_id:<input plan id>,roles:[...one row per role]}. '
+                     'Each row has exactly role_id,role_fingerprint,mode,goal_source_id,goal_status,chosen_priority_ids,work_sequence,metrics,work,corrections,training,actions,gap_codes. '
+                     'Use actual source evidence and input gaps; unknown stays unknown. training has state,assessment_id,application_evidence_id,consumer; never assert assessed/applied without independent receipts. '
+                     'Actions have kind,target_id,evidence_ids,due_at and are intentions only. Apply the installed cos_management standard. No action executes during review. '
+                     'Reply with exactly receipt,delegated,pending_intents,goal_inventory,management_review. A receipt acknowledges the review, never a business-goal completion.\n')
             run = run_provider(ctx, surface, chosen["decision"], MAINTENANCE_TASK, prompt,
                                (registry.get('chief') or {}).get('cwd') or ctx.state(surface),
                                str(ctx.state(surface) / "maintenance" / ("%d.answer" % slot)),
                                session_id=(registry.get("chief") or {}).get("threadId"), claim=claim,
                                selected_at=chosen["selected_at"], add_dirs=[str(ctx.root / "Context"), str(ctx.fleet)],
-                               check=lambda text:verify_maintenance(ctx,text,surface),
+                               check=lambda text:verify_default_management(ctx,text,prepared,surface),
                                machine_owned=(registry.get('chief') or {}).get('machineOwned',False),role='Chief_of_Staff')
         if run['status']=='outcome-unknown':
             outcome='unknown'
         woken, pending = ([], [])
+        management_result=getattr(ctx,'_management_result',None)
+        if management_result is not None:
+            result['management']=management_result
+            write_json(ctx.state(surface)/'management'/('%d.json'%slot),management_result)
+            if management_result.get('coverage',{}).get('reviewed'):
+                write_json(ctx.state(surface)/'management'/'current.json',management_result)
         if run["status"] in ("complete", "executed-unverified"):
             delegated=(parse_response(run.get('answer')) or {}).get('delegated',[])
             woken, pending = wake_roles(ctx, surface, selections, claim,delegated=delegated if isinstance(delegated,list) else [])
@@ -1422,7 +1574,7 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
     catalog, active, gaps = ensure_catalog(ctx, surface)
     if not catalog:
         return dict(report, status="pending", pending=gaps)
-    goals = canonical_goals(ctx)
+    goals = canonical_goals(ctx,surface)
     if not goals:
         goals=dict(FIXTURE_GOALS)  # isolated machine readiness, never owner goals
     classes=sorted({r['task_class'] for r in active_roles})
@@ -1451,7 +1603,10 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
         wait = [] if claim.get("status") in ("completed", "idempotent") else [gap("bootstrap_held_elsewhere", status=claim.get("status"))]
     report.update(roles=provisioned, pending=wait)
     if provisioned.get("status") != "ready":
-        return dict(report, status="pending")
+        chief=(load_registry(ctx,surface)[1].get('chief') or {})
+        if want_maintenance and chief.get('cliVerification',{}).get('passed') is True and not chief.get('setupOnly'):
+            report['maintenance']=maintenance(ctx,surface,selections,catalog,slot,period)
+        return dict(report,status='pending')
     report["ready"] = True
     if want_maintenance:
         report["maintenance"] = maintenance(ctx, surface, selections, catalog, slot, period)
@@ -1461,6 +1616,7 @@ def tick_surface(ctx, surface, slot, period, want_maintenance):
 
 def tick(ctx, surface_arg="auto"):
     ctx._role_binding_cache={}  # re-observe aliases once per pass, never a paid per-role lookup
+    ctx._role_direction_cache={}
     period = interval(ctx.cfg)
     now = ctx.clock()
     slot = fixed_slot(now, period, ctx.cfg.get("maintenance_schedule_anchor", 0))

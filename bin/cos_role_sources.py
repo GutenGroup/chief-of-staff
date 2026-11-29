@@ -132,7 +132,7 @@ def _collect(paths):
     result = {}
     for purpose, path in paths.items():
         row = {'source_id': path, 'read_state': 'unavailable', 'revision': None, 'body': None,
-               'excerpts': [], 'source_size': None, 'source_modified_at': None}
+               'excerpts': [], 'source_size': None, 'source_modified_at': None, 'file_observation_id': None}
         try:
             with open(path, 'rb') as stream:
                 before = os.fstat(stream.fileno())
@@ -152,6 +152,9 @@ def _collect(paths):
             if identity(before) != identity(after) or identity(after) != identity(named):
                 row['read_state'] = 'changed'
             elif len(raw) > MAX_BYTES:
+                # A stat-bound observation detects edits outside retained excerpts.
+                # It is NOT a full content digest/revision or complete-source claim.
+                row['file_observation_id']='stat:'+hashlib.sha256(repr(identity(after)).encode()).hexdigest()
                 row.update(read_state='partial', source_size=after.st_size,
                            excerpts=[_excerpt(start, chunk) for start, chunk in excerpts])
             else:

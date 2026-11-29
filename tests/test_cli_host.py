@@ -1,5 +1,6 @@
 """CLI-host fallback: launchd, fixed slots, probe grading, validation, roles, isolation. No provider or launchctl calls."""
 import hashlib
+import copy
 import json
 import math
 import plistlib
@@ -51,6 +52,12 @@ def good_probe(prompt):
     return dict(base, verified_done=["a-1"], unverified_done=["a-2"], next_action="o-2")
 
 
+def scripted_management_reply(ctx):
+    # A scripted transport fixture, not independent/live model review evidence.
+    plan=ctx._management_pass['plan']
+    return dict(schema=2,plan_id=plan['plan_id'],roles=[copy.deepcopy(row['expected_review']) for row in plan['rows']])
+
+
 class FakeAdapters:
     """Scripted provider. Real observe/identity logic for claude; codex output is synthesized the same way."""
     CAPABILITIES = cos_adapters.CAPABILITIES
@@ -72,7 +79,7 @@ class FakeAdapters:
                 row['goals_quote']=text.splitlines()[1].lstrip('- ')
                 row['unchecked_items']=re.findall(r'^\s*[-*]\s+\[ \]\s+(.+)$',text,re.M)
             return {'receipt':'Read and checked canonical project goals','delegated':[],
-                    'pending_intents':[],'goal_inventory':inventory}
+                    'pending_intents':[],'goal_inventory':inventory,'management_review':scripted_management_reply(self.context)}
         if "WAKE." in prompt:
             return {"receipt": "reconciled", "delegated": [], "pending_intents": ["native sidebar filing"]}
         return self.probe(prompt) if "CANONICAL GOALS" in prompt else "OK"
@@ -157,7 +164,7 @@ class HostCase(unittest.TestCase):
             d.mkdir(parents=True, exist_ok=True)
             (d / "GOALS.md").write_text("# Goals\n- Ship the export on schedule.\n")
             (d / "_COO_STATE.md").write_text("state v1\n")
-        config = {"enabled_surfaces": list(surfaces), "primary_surface": primary, "workspace_root": str(self.t / "ws")}
+        config = {"enabled_surfaces": list(surfaces), "primary_surface": primary, "workspace_root": str(self.t / "ws"), "codex_binary":"codex"}
         config.update(cfg or {})
         self.clock = clock or Clock()
         self.adapters = adapters or FakeAdapters()
@@ -168,6 +175,7 @@ class HostCase(unittest.TestCase):
                        coordination_dir=self.t / "coord", runner=self.launch, adapters=self.adapters, clock=self.clock,
                        getppid=lambda: ppid, environ=environ if environ is not None else {}, uid=501,
                        agents_dir=self.t / "LaunchAgents", which=lambda exe: "/bin/" + exe,platform='darwin')
+        self.adapters.context=ctx
         if seed:
             for surface in surfaces:
                 self.seed_catalog(ctx, surface)
@@ -430,7 +438,9 @@ class IntegrationRegressionTest(HostCase):
         self.adapters.answer=original
         host.tick(ctx,'auto')
         acme_calls=[c for c in self.adapters.calls if 'ONBOARDING.' in c['prompt'] and 'folder: '+str(ctx.root/'Context/Acme') in c['prompt']]
-        self.assertEqual(acme_calls[-1]['session'],identity)
+        self.assertEqual(len(acme_calls),1)
+        self.assertEqual(host.load_registry(ctx,'claude')[1]['roles'][-1]['threadId'],identity)
+        self.assertTrue(host.runtime_core.pending_role_uncertainty(ctx.state_base('claude'),'claude','Acme'))
 
     def test_own_write_does_not_keep_waking_same_role(self):
         ctx=self.make();host.tick(ctx,'auto')
@@ -464,6 +474,67 @@ class IntegrationRegressionTest(HostCase):
         self.assertFalse(host.status(ctx)['operational'])
         self.clock.now+=7200
         self.assertFalse(any(v['scheduled_run_proven'] for v in host.status(ctx)['surfaces'].values()))
+
+    def test_default_chief_pass_records_every_role_and_hides_computed_review_answers(self):
+        ctx=self.make();result=host.tick(ctx,'auto')['surfaces']['claude']['maintenance']
+        self.assertTrue(result['management']['coverage']['reviewed'])
+        self.assertEqual({r['role_id'] for r in result['management']['role_receipts']},set(FOLDERS))
+        prompt=next(c['prompt'] for c in self.adapters.calls if 'MAINTENANCE.' in c['prompt'])
+        self.assertNotIn('expected_review',prompt)
+        self.assertTrue((ctx.state('claude')/'management/current.json').is_file())
+        self.assertTrue(all(r['training'].get('consumer') is None for r in result['management']['role_receipts']))
+
+    def test_new_owner_charter_during_onboarding_cannot_be_skipped_by_context_fallback(self):
+        ctx=self.make();(ctx.root/'Context/Chief_of_Staff/GOALS.md').unlink()
+        role={'role':'Chief_of_Staff','title':'Chief of Staff'}
+        direction=host.role_direction(ctx,role,'claude')
+        self.assertEqual(direction['kind'],'charter_context')
+        (ctx.root/'Context/Chief_of_Staff/COO_CHARTER.md').write_text('New owner limit: hold this operating step.\n')
+        reply=dict(role='Chief_of_Staff',goals_source=direction['source'],goals_quote='Ship the export on schedule.',
+                   direction_kind='charter_context',mandate_source=direction['mandate_source'],
+                   mandate_quote=Path(direction['mandate_source']).read_text(),open_work=False)
+        checked=host.verify_onboarding(ctx,role,reply,'claude')
+        self.assertFalse(checked['passed']);self.assertFalse(checked['quality_measured'])
+        self.assertEqual(checked['failure_kind'],'infrastructure')
+
+    def test_reserved_roles_use_existing_mandate_and_project_context_without_owning_goal(self):
+        ctx=self.make()
+        for folder in FOLDERS[:-1]:(ctx.root/'Context'/folder/'GOALS.md').unlink()
+        ctx.role_rows.append(('Beta COO','Beta','Production VP'));ctx.projects.append('Beta')
+        (ctx.root/'Context/Beta').mkdir();(ctx.root/'Context/Beta/_COO_STATE.md').write_text('No owner direction yet.\n')
+        original=self.adapters.answer
+        def answer(prompt):
+            if 'ONBOARDING.' in prompt and 'ROLE_DIRECTION_INPUT:' in prompt:
+                fields=dict(re.findall(r'^- (\w+): (.*)$',prompt,re.M))
+                direction=json.loads(re.search(r'ROLE_DIRECTION_INPUT:\n([^\n]+)',prompt).group(1))
+                if direction.get('kind')=='setup_only':
+                    return dict(role=Path(fields['folder']).name,goals_source=None,goals_quote=None,
+                                state_source=fields.get('state'),open_work=False,intake_required=True,
+                                setup_source=fields['role_instructions'],setup_quote=Path(fields['role_instructions']).read_text().strip())
+                if direction.get('kind')=='charter_context':
+                    return dict(role=Path(fields['folder']).name,goals_source=direction['source'],
+                                goals_quote=Path(direction['source']).read_text().splitlines()[1].lstrip('- '),
+                                state_source=fields.get('state'),open_work=False,direction_kind='charter_context',
+                                mandate_source=direction['mandate_source'],mandate_quote=Path(direction['mandate_source']).read_text().strip())
+            if 'MAINTENANCE.' in prompt:
+                inventory=json.loads(re.search(r'GOAL_INVENTORY_INPUT:\n([^\n]+)',prompt).group(1))
+                for row in inventory:
+                    path=Path(row['goals_source'])
+                    row.update(goals_quote=path.read_text().splitlines()[1].lstrip('- ') if path.exists() else None,
+                               goal_state='read' if path.exists() else 'missing',unchecked_items=[])
+                return dict(receipt='Reviewed every configured role and unresolved goal direction',delegated=[],pending_intents=[],goal_inventory=inventory,management_review=scripted_management_reply(ctx))
+            return original(prompt)
+        self.adapters.answer=answer
+        result=host.tick(ctx,'auto')['surfaces']['claude']
+        registry=host.load_registry(ctx,'claude')[1]
+        self.assertTrue(result['maintenance']['ran'],result)
+        self.assertTrue(result['maintenance']['chief']['quality']['passed'])
+        self.assertTrue(next(r for r in registry['roles'] if r['role']=='Beta')['setupOnly'])
+        self.assertEqual(result['status'],'pending')
+        self.assertFalse(registry['chief']['setupOnly'])
+        self.assertEqual(registry['chief']['directionKind'],'charter_context')
+        self.assertEqual(registry['chief']['directionSource'],str(ctx.root/'Context/Acme/GOALS.md'))
+        self.assertEqual(host.role_sources(ctx,{'role':'Chief_of_Staff'},'claude')['goals'],ctx.root/'Context/Chief_of_Staff/GOALS.md')
 
     def test_generated_goal_scaffold_is_not_owner_direction(self):
         template=(Path(__file__).resolve().parents[1]/'templates/GOALS.md').read_text().replace('{{PROJECT}}','Acme')

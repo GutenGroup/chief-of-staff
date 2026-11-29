@@ -13,6 +13,17 @@ import cos_role_sources
 
 
 class SourceTests(unittest.TestCase):
+    def test_partial_source_middle_edit_changes_observation_without_full_digest_claim(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'large.md';path.write_text('A'*100000)
+            first=collect_sources({'journal':str(path)})['snapshots']['journal']
+            path.write_text('A'*50000+'B'+'A'*49999)
+            second=collect_sources({'journal':str(path)})['snapshots']['journal']
+            self.assertEqual(first['read_state'],'partial')
+            self.assertIsNone(first['revision']);self.assertIsNone(second['revision'])
+            self.assertEqual(first['excerpts'],second['excerpts'])
+            self.assertNotEqual(first['file_observation_id'],second['file_observation_id'])
+
     def test_explicit_binding_file_cannot_silently_fall_back_or_erase_duplicates(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'bindings.json'

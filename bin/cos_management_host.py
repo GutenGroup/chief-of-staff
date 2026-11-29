@@ -95,7 +95,7 @@ def prepare_management(*,root,roles,bindings,surface,host_id,now,scheduled_for,
                 excerpts[sid]=copy.deepcopy(raw.get('excerpts',[]))
                 # Exact excerpts remain visible, never asserted as a full read.
                 body='\n'.join(e['body'] for e in raw.get('excerpts',[]))
-                revision='partial:'+event_digest(raw.get('excerpts',[])); digest=None
+                revision='partial:'+event_digest([raw.get('file_observation_id'),raw.get('excerpts',[])]); digest=None
             else:
                 body=raw.get('body') if state=='read' else None
                 revision=raw.get('revision') if state=='read' else None
@@ -167,7 +167,7 @@ def accept_management(prepared,review,*,now=None,timeout=10,collector=collect_so
             row=actual.get(sid,{})
             state=row.get('read_state','unavailable')
             if state=='changed':state='unavailable'
-            revision=('partial:'+event_digest(row.get('excerpts',[])) if state=='partial' else row.get('revision'))
+            revision=('partial:'+event_digest([row.get('file_observation_id'),row.get('excerpts',[])]) if state=='partial' else row.get('revision'))
             if state!=expected[sid]['read_state'] or revision!=expected[sid]['revision']:
                 return pending('management_source_changed_or_unavailable:'+sid)
     return management.management_payload(prepared['plan'],review)
