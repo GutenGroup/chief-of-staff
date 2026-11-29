@@ -22,15 +22,25 @@ class CosTest(unittest.TestCase):
         with open(fake, "w") as f:
             f.write("#!/bin/sh\ncat >/dev/null\necho \"fake run: $* pwd=$(pwd -P)\"\n")
         os.chmod(fake, 0o755)
+        # No test may open a browser: COS_NO_OPEN=1 on every run, and the opener is a stub that logs each call.
+        self.open_log = os.path.join(self.home, "opener-calls.log")
+        self.opener = os.path.join(self.home, "fake-open")
+        with open(self.opener, "w") as f:
+            f.write('#!/bin/sh\necho "$@" >> "%s"\nexit 0\n' % self.open_log)
+        os.chmod(self.opener, 0o755)
         with open(self.cfg, "w") as f:
             f.write('owner_name: "Alex"\ndata_root: %s/data\nprojects:\n  - Acme\nfleet_mode: single\n'
                     'machine_id: box1\nclaude_bin: %s\n' % (self.home, fake))
 
     def tearDown(self):
+        calls = open(self.open_log).read() if os.path.exists(self.open_log) else ""
         self.tmp.cleanup()
+        self.assertEqual(calls, "", "a test called the browser opener")
 
-    def run_cos(self, *args, ok=True):
-        env = dict(os.environ, HOME=self.home)
+    def run_cos(self, *args, ok=True, allow_open=False):
+        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_OPEN_CMD=self.opener)
+        if allow_open:
+            env.pop("COS_NO_OPEN")
         env.pop("COS_CONFIG", None)
         env.pop("COS_DATA_ROOT", None)
         r = subprocess.run([sys.executable, COS] + list(args), capture_output=True, text=True, env=env)
@@ -72,15 +82,15 @@ class CosTest(unittest.TestCase):
                            'A & "B" see https://example.com/x?a=1&b=2.', "--decision", "Go <now>?",
                            "--option", '"><img src=x onerror=1>', "--option", "No", "--decision", "Notes?",
                            "--no-open").stdout
-        self.assertNotIn("opened", out)
-        path = out.split("page: ", 1)[1].strip()
+        self.assertIn("not opened: opening is off", out)
+        path = out.split("page: ", 1)[1].splitlines()[0].strip()
         self.assertTrue(path.startswith(self.p(".claude", "needs-input", "pages")))
         page = open(path, encoding="utf-8").read()
         for raw in ("<script>alert", "<img", "Go <now>"):
             self.assertNotIn(raw, page)
         self.assertIn("A &amp; &quot;B&quot; see <a href=\"https://example.com/x?a=1&amp;b=2\"", page)
         self.assertEqual(page.count("<fieldset>"), 2)
-        self.assertEqual(page.count('type="checkbox"'), 2)
+        self.assertEqual(page.count('type="radio" name="q1"'), 2)
         self.assertEqual(page.count("<textarea aria-label=\"Your answer\""), 2)
         for needed in ('id="copy"', "navigator.clipboard", 'execCommand("copy")', 'join("\\n")'):
             self.assertIn(needed, page)
@@ -89,7 +99,7 @@ class CosTest(unittest.TestCase):
         again = self.run_cos("page", "--title", "T", "--fact", "x", "--no-open").stdout
         third = self.run_cos("page", "--title", "T", "--fact", "x", "--no-open").stdout
         self.assertNotEqual(again, third)
-        self.assertNotIn("<button", open(again.split("page: ", 1)[1].strip()).read())
+        self.assertNotIn("<button", open(again.split("page: ", 1)[1].splitlines()[0].strip()).read())
 
     def test_page_out_and_bad_arguments(self):
         target = self.p("answer.html")
@@ -103,7 +113,7 @@ class CosTest(unittest.TestCase):
         r = self.run_cos("page", *args, "--no-open", ok=ok)
         if not ok:
             return r
-        self.assertNotIn("opened", r.stdout)
+        self.assertIn("not opened: opening is off", r.stdout)
         return r.stdout, open(r.stdout.split("page: ", 1)[1].splitlines()[0].strip(), encoding="utf-8").read()
 
     def test_page_tables_and_charts(self):
@@ -145,16 +155,42 @@ class CosTest(unittest.TestCase):
             json.dump({"title": "From spec", "answer": "A.", "facts": ["f1"],
                        "tables": [{"caption": "T", "columns": ["a", "b"], "rows": [["1", "2"]]}],
                        "charts": [{"type": "line", "title": "L", "unit": "$", "points": [["w1", 1000], ["w2", "1,500"]]}],
-                       "decisions": [{"question": "Pick?", "options": ["x", "y"]}]}, f)
+                       "decisions": [{"question": "Pick?", "options": ["x", "y"]},
+                                     {"question": "All that apply?", "many": True, "options": ["p", "q", "r"]}]}, f)
         _, page = self.page_text("--spec", spec, "--fact", "f2")
         self.assertIn("<h1>From spec</h1>", page)
         self.assertLess(page.index("<li>f1"), page.index("<li>f2"))
         self.assertIn("$1,500", page)
-        self.assertEqual(page.count('type="checkbox"'), 2)
+        self.assertEqual(page.count('type="radio"'), 2)
         self.assertIn('id="copy"', page)
         with open(spec, "w") as f:
             json.dump({"title": "X", "charts": [{"type": "pie", "title": "P", "points": [["a", 1]]}]}, f)
         self.assertEqual(self.page_text("--spec", spec, ok=False).returncode, 2)
+
+    def test_page_pick_one_and_pick_many(self):
+        _, page = self.page_text("--title", "T", "--decision", "One?", "--option", "a", "--option", "b",
+                                 "--decision-many", "Many?", "--option", "c", "--option", "d", "--decision", "Why?")
+        self.assertEqual(page.count('type="radio" name="q1"'), 2)
+        self.assertEqual(page.count('type="checkbox" name="q2"'), 2)
+        self.assertEqual(page.count("<fieldset>"), 3)
+        self.assertIn('picked.join("; ")', page)
+
+    def test_page_opens_only_for_a_question_and_never_when_off(self):
+        out = self.run_cos("page", "--title", "Facts only", "--fact", "x", allow_open=True).stdout
+        self.assertIn("not opened: the page asks the owner nothing", out)
+        self.assertFalse(os.path.exists(self.open_log))
+        out = self.run_cos("page", "--title", "Q", "--decision", "Go?", "--no-open", allow_open=True).stdout
+        self.assertIn("not opened: opening is off", out)
+        self.assertFalse(os.path.exists(self.open_log))
+        out = self.run_cos("page", "--title", "Q", "--decision", "Go?").stdout   # COS_NO_OPEN=1 from the harness
+        self.assertIn("not opened: opening is off", out)
+        self.assertFalse(os.path.exists(self.open_log))
+        out = self.run_cos("page", "--title", "Pick a plan: the numbers need a page", "--decision", "Go?",
+                           allow_open=True).stdout
+        self.assertIn("opened in the default browser", out)
+        path = out.split("page: ", 1)[1].splitlines()[0].strip()
+        self.assertEqual(open(self.open_log).read().strip(), path)   # the stub, never a real browser
+        os.remove(self.open_log)
 
     def write_theme(self, css=None, logo=None, meta=None):
         d = self.p("overlay", "page-theme")

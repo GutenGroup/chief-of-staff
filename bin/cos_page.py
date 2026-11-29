@@ -349,7 +349,8 @@ def render_line(chart):
 
 
 def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=("", "")):
-    """One page. tables: [{"caption", "columns", "rows"}]; charts: [{"type": bar|line, "title", "unit", "points"}]."""
+    """One page. tables: [{"caption", "columns", "rows"}]; charts: [{"type": bar|line, "title", "unit", "points"}];
+    decisions: [{"question", "options", "many"}] (many: checkboxes, else radio buttons)."""
     css, logo = theme
     body = ""
     if facts:
@@ -360,11 +361,12 @@ def render_page(title, facts, decisions, answer="", tables=(), charts=(), theme=
         body += (render_line(c) if c["type"] == "line" else render_bar(c)) + "\n"
     if decisions:
         body += "<form onsubmit=\"return false\">\n"
-        for question, options in decisions:
-            boxes = "".join('<label class="opt"><input type="checkbox" value="%s"><span>%s</span></label>\n'
-                            % (html.escape(o), html.escape(o)) for o in options)
+        for n, d in enumerate(decisions, 1):
+            kind = "checkbox" if d.get("many") else "radio"
+            boxes = "".join('<label class="opt"><input type="%s" name="q%d" value="%s"><span>%s</span></label>\n'
+                            % (kind, n, html.escape(o), html.escape(o)) for o in d["options"])
             body += ('<fieldset><legend>%s</legend>\n%s<textarea aria-label="Your answer" placeholder="Your answer">'
-                     "</textarea></fieldset>\n" % (_html(question), boxes))
+                     "</textarea></fieldset>\n" % (_html(d["question"]), boxes))
         body += "</form>\n" + PAGE_COPY
     return PAGE % {"title": html.escape(title), "css": DEFAULT_CSS,
                    "theme": "\n<style>\n%s\n</style>" % css if css else "", "logo": logo,
@@ -433,5 +435,6 @@ def load_spec(path):
         q = str(d.get("question", "")).strip()
         if not q:
             raise ValueError("a decision needs a question")
-        out["decisions"].append((q, [str(o).strip() for o in d.get("options") or [] if str(o).strip()]))
+        out["decisions"].append({"question": q, "many": bool(d.get("many")),
+                                 "options": [str(o).strip() for o in d.get("options") or [] if str(o).strip()]})
     return out

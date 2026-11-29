@@ -1,8 +1,16 @@
 # The answer page
 
-`cos page` writes one HTML page for the owner and opens it in the default browser (`open` on macOS). Roles use it
-only when a dialog cannot carry the answer: numbers and trends, more than 4 questions, free text, or an item-by-item
-review. The page holds exactly what the command gives it, nothing else.
+`cos page` writes one HTML page for the owner. Roles use it only when a dialog cannot carry the answer: numbers and
+trends, more than 4 questions, free text, or an item-by-item review. The page holds exactly what the command gives it,
+nothing else.
+
+## When it opens
+
+A page opens in the owner's default browser (`open` on macOS) only when it carries a real question for them: at least
+one `--decision`. Its title says in one line why it opened. Otherwise the file is written and the command prints
+`not opened: the page asks the owner nothing`. It never opens with `--no-open` or when the environment has
+`COS_NO_OPEN=1`; tests, proofs and previews use either, and are never shown in the owner's browser.
+`COS_OPEN_CMD=<program>` calls that program with the path instead of the browser (the tests use a stub that logs).
 
 The file is self-contained: inline CSS, inline SVG charts, one small script for the copy button, and a
 Content-Security-Policy that allows no network request. It works opened straight from disk.
@@ -17,14 +25,15 @@ Content-Security-Policy that allows no network request. It works opened straight
 | Table | `--table "Col \| Col"` then `--row "a \| b"` (repeat) | a table; number columns are right-aligned |
 | Bar chart | `--bar-chart "Title"` then `--point "Label = 12.5"` (repeat), optional `--unit h` | one bar per point, value at the tip |
 | Line chart | `--line-chart "Title"` then `--point "Mon = 10"` (2 or more), optional `--unit` | a trend, last value labelled |
-| Decision | `--decision "Question?"` then `--option "Choice"` (repeat, optional) | checkboxes and a text box |
+| Decision, pick one | `--decision "Question?"` then `--option "Choice"` (repeat, optional) | radio buttons and a text box |
+| Decision, pick many | `--decision-many "Question?"` then `--option "Choice"` (repeat) | checkboxes and a text box |
 | Everything | `--spec page.json` | the same parts from one JSON file (below) |
 
 `--out FILE` writes to that path (default: `~/.claude/needs-input/pages/`). `--no-open` writes without opening.
 `--unit` `$`, `€` or `£` goes in front of the number; anything else follows it (`%`, `h`, `ms`).
 
 With one or more decisions the page ends with **Copy answers**: it puts the title, each question, the boxes ticked and
-the text typed on the clipboard as plain text, for the owner to paste back. Where the browser refuses the clipboard
+the text typed on the clipboard as plain text (`Choice: A` for a pick-one question, `Choice: A; C` for pick-many), for the owner to paste back. Where the browser refuses the clipboard
 (some browsers do for a file opened from disk), the text appears selected in a box, ready for Cmd+C.
 
 Every chart has a **Show as a table** view with the same numbers, a text description for screen readers, and per-point
@@ -50,7 +59,8 @@ The same page as a spec file:
               "points": [["Oct 13", 212], ["Oct 20", 224], ["Oct 27", 231]]}],
   "tables": [{"caption": "Options", "columns": ["Option", "Monthly cost"],
               "rows": [["Hire one agent", "4,200"], ["No change", "0"]]}],
-  "decisions": [{"question": "Which option?", "options": ["Hire one agent", "No change"]}]
+  "decisions": [{"question": "Which option?", "options": ["Hire one agent", "No change"]},
+                {"question": "Which channels first?", "many": true, "options": ["Email", "Phone", "Web form"]}]
 }
 ```
 
@@ -79,7 +89,7 @@ the colour and type variables, for light on `:root`, for dark on `:root[data-the
 | `--ink`, `--ink-soft`, `--muted`, `--faint` | text, from strongest to faintest |
 | `--line`, `--line-strong` | hairlines and borders |
 | `--head`, `--head-ink`, `--head-muted` | the title band |
-| `--accent`, `--accent-strong`, `--accent-fill`, `--accent-foreground` | links, focus, ticked options, button text |
+| `--accent`, `--accent-strong`, `--accent-fill`, `--accent-foreground` | links, focus, picked options, button text |
 | `--button-bg` | the copy button (a colour or a gradient) |
 | `--chart-1` | chart bars and lines; keep 3:1 contrast with `--surface` in both modes |
 | `--font-sans`, `--font-head`, `--font-mono` | body, headings, the copied-text box |
@@ -95,4 +105,5 @@ prints which theme it used and why one was refused:
 ```
 theme: default (overlay theme ~/.claude/cos-overlay/page-theme refused: theme.css loads https://…; only data: URLs are allowed)
 page: ~/.claude/needs-input/pages/20261129-101500-support-queue.html
+not opened: opening is off (--no-open or COS_NO_OPEN=1)
 ```

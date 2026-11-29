@@ -20,11 +20,13 @@ Setup and housekeeping
                                     log one decided item (what, source, undo) to the ask ledger for the weekly review
   cos.py page --title T [--answer A] [--fact F]... [--table "H1 | H2" [--row "a | b"]...]...
               [--bar-chart T | --line-chart T [--unit U] [--point "Label = 12"]...]...
-              [--decision Q [--option O]...]... [--spec FILE.json] [--out FILE] [--no-open]
+              [--decision Q | --decision-many Q [--option O]...]... [--spec FILE.json] [--out FILE] [--no-open]
                                     write one HTML answer page for the owner (only what is given here: facts, tables,
-                                    charts, checkboxes and a text box per decision, a copy button for the answers) and
-                                    open it in the default browser. For what a dialog cannot carry (numbers and trends,
-                                    more than 4 questions, free text, item-by-item review); themed by
+                                    charts, per decision radio buttons (pick one) or checkboxes (--decision-many) and a
+                                    text box, a copy button for the answers). It opens in the default browser only when
+                                    it asks at least one question; the title says in one line why it opened. Never
+                                    opens with --no-open or COS_NO_OPEN=1. For what a dialog cannot carry (numbers and
+                                    trends, more than 4 questions, free text, item-by-item review); themed by
                                     <overlay_dir>/page-theme/ when present (docs/PAGE.md)
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
@@ -1072,14 +1074,18 @@ def cmd_decided(rest):
 PAGE_USAGE = ('usage: cos page --title "<title>" [--answer "<line>"] [--fact "<line>"]... '
               '[--table "<col> | <col>" [--row "<cell> | <cell>"]...]... '
               '[--bar-chart|--line-chart "<title>" [--unit "<unit>"] [--point "<label> = <number>"]...]... '
-              '[--decision "<question>" [--option "<choice>"]...]... [--spec <page.json>] [--out <file.html>] [--no-open]')
+              '[--decision|--decision-many "<question>" [--option "<choice>"]...]... [--spec <page.json>] [--out <file.html>] '
+              '[--no-open]')
 PAGE_FLAGS = ("--title", "--answer", "--fact", "--table", "--row", "--bar-chart", "--line-chart", "--unit", "--point",
-              "--decision", "--option", "--spec", "--out")
+              "--decision", "--decision-many", "--option", "--spec", "--out")
 
 
 def open_in_browser(path):
-    """The owner's default browser. False when nothing could be started."""
+    """The owner's default browser. False when nothing could be started.
+    COS_OPEN_CMD names another program to call with the path instead (tests point it at a logging stub)."""
     try:
+        if os.environ.get("COS_OPEN_CMD"):
+            return subprocess.run([os.environ["COS_OPEN_CMD"], path], timeout=30).returncode == 0
         if sys.platform == "darwin":
             return subprocess.run(["/usr/bin/open", path], timeout=30).returncode == 0
         if os.name == "nt":
@@ -1094,7 +1100,8 @@ def open_in_browser(path):
 
 def cmd_page(rest):
     import cos_page as P
-    show = "--no-open" not in rest   # read first, so a missing value can never swallow it and open a page
+    # Read first, so a missing value can never swallow it and open a page. COS_NO_OPEN=1 holds even if parsing breaks.
+    show = "--no-open" not in rest and os.environ.get("COS_NO_OPEN", "") not in ("1", "true", "yes")
     rest = [a for a in rest if a != "--no-open"]
     pg = {"title": "", "answer": "", "facts": [], "tables": [], "charts": [], "decisions": []}
     out, spec, last = "", "", None   # last: the table or chart a --row / --point / --unit belongs to
@@ -1133,10 +1140,10 @@ def cmd_page(rest):
                     last["unit"] = value
                 else:
                     last["points"].append(P.parse_point(value))
-            elif flag == "--decision":
-                pg["decisions"].append((value, []))
+            elif flag in ("--decision", "--decision-many"):
+                pg["decisions"].append({"question": value, "options": [], "many": flag == "--decision-many"})
             elif flag == "--option":
-                pg["decisions"][-1][1].append(value)
+                pg["decisions"][-1]["options"].append(value)
             elif flag == "--spec":
                 spec = os.path.abspath(os.path.expanduser(value))
             else:
@@ -1175,7 +1182,11 @@ def cmd_page(rest):
             out = os.path.join(FLAGS, "pages", "%s-%d.html" % (stem, n))
     print("theme: %s" % note)
     print("page: %s" % out)
-    if show:
+    if not show:
+        print("not opened: opening is off (--no-open or COS_NO_OPEN=1)")
+    elif not pg["decisions"]:
+        print("not opened: the page asks the owner nothing (no --decision); a page opens only for a real question")
+    else:
         print("opened in the default browser" if open_in_browser(out) else "not opened: give the owner the path above")
     return 0
 
