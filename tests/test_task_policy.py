@@ -1,0 +1,218 @@
+"""Tests for bin/cos_task_policy.py. Run: python3 -m unittest discover -s tests"""
+import copy
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import cos_task_policy as tp  # noqa: E402
+
+NOW = "2026-11-29T12:00:00Z"
+POLICY = tp.load_policy()
+ALL = ["low", "medium", "high", "xhigh", "max", "ultra"]
+
+
+def cx(mid, efforts=ALL, **kw):
+    r = {"id": mid, "model": mid, "hidden": False, "isDefault": False, "defaultReasoningEffort": "low",
+         "supportedReasoningEfforts": [{"reasoningEffort": e} for e in efforts],
+         "serviceTiers": [{"id": "priority"}, {"id": "ultrafast"}], "upgradeInfo": None}
+    r.update(kw)
+    return r
+
+
+def codex_raw():
+    return {"data": [cx("gpt-6-luna", ALL[:5]), cx("gpt-6.1-sol"), cx("gpt-6.2-sol", isDefault=True),
+                     cx("gpt-6.2-astra"), cx("gpt-6-astra")]}
+
+
+def cat(raw=None, at=NOW, surface="codex"):
+    return tp.normalize_catalog(surface, raw or codex_raw(), at, "test")
+
+
+def sel(task, catalog=None, **kw):
+    return tp.select_task(task, "codex", catalog or cat(), POLICY, now=NOW, **kw)
+
+
+class Catalog(unittest.TestCase):
+    def test_versioned_and_refresh_idempotent(self):
+        a, b = cat(at="2026-11-29T11:00:00Z"), cat(at=NOW)
+        self.assertEqual(a["version"], b["version"])
+        self.assertNotEqual(a["version"], cat({"data": [cx("x")]})["version"])
+        first = tp.reconcile_catalog(None, a, [], POLICY)
+        again = tp.reconcile_catalog(first, b, [], POLICY)
+        self.assertEqual(again["changes"], [])
+        for k in ("active", "candidates", "retired"):
+            self.assertEqual(first[k], again[k])
+
+    def test_claude_and_codex_shapes(self):
+        c = tp.normalize_catalog("claude", [{"id": "opus", "alias": "opus", "efforts": ["low", "medium", "high", "max"]},
+                                            {"id": "haiku", "efforts": None}], NOW, "cli help")
+        self.assertIsNone(_m(c, "opus")["canonical_id"])  # never invent canonical resolution
+        self.assertIsNone(_m(c, "haiku")["supported_efforts"])
+        r = tp.select_task("chief", "claude", c, POLICY, now=NOW)
+        self.assertEqual((r["model"], r["effort"], r["service_tier"]), ("opus", "medium", None))
+        r = tp.select_task("simple_search", "claude", c, POLICY, now=NOW)  # haiku effort unknown -> sonnet absent -> gap
+        self.assertEqual(r["status"], "gap")
+        self.assertEqual(sel("chief")["model"], "gpt-6.2-astra")
+
+    def test_retirement_date_from_upgrade_info(self):
+        raw = {"data": [cx("gpt-5.6-sol", upgradeInfo={"model": "gpt-6.2-sol", "retirementAt": 1798056000})]}
+        self.assertEqual(_m(cat(raw), "gpt-5.6-sol")["retirement_at"], "2026-12-23T20:00:00Z")
+
+
+def _m(c, mid):
+    return next(m for m in c["models"] if m["id"] == mid)
+
+
+class Reconcile(unittest.TestCase):
+    def setUp(self):
+        self.prev = tp.reconcile_catalog(None, cat(), [], POLICY)
+
+    def test_baseline_active_new_model_and_effort_are_candidates(self):
+        self.assertIn("gpt-6.2-astra", [a["model"] for a in self.prev["active"]])
+        raw = codex_raw()
+        raw["data"].append(cx("gpt-7-sol"))
+        raw["data"][1] = cx("gpt-6.1-sol", ALL + ["turbo"])
+        r = tp.reconcile_catalog(self.prev, cat(raw), [], POLICY)
+        cands = {c["model"]: c["efforts"] for c in r["candidates"]}
+        self.assertIn("turbo", cands["gpt-6.1-sol"])
+        self.assertNotIn(("gpt-6.1-sol", "turbo"), tp._pairs(r["active"]))
+        self.assertIn(("gpt-6.1-sol", "low"), tp._pairs(r["active"]))
+        self.assertIn("gpt-7-sol", cands)
+        self.assertNotIn("gpt-7-sol", [a["model"] for a in r["active"]])
+        self.assertEqual(sel("coding", cat(raw))["model"], "gpt-6.1-sol")  # no blind newest-upgrade
+
+    def test_receipt_promotes_only_when_it_matches(self):
+        raw = codex_raw()
+        raw["data"].append(cx("gpt-7-sol"))
+        c = cat(raw)
+        rec = {"provider": "codex", "model": "gpt-7-sol", "catalog_version": c["version"], "effort": "low",
+               "task": "coding", "test_passed": True, "source": "mac-probe"}
+        for bad in ({"test_passed": False}, {"catalog_version": "cat-old"}, {"effort": "high"}, {"provider": "claude"}):
+            r = tp.reconcile_catalog(self.prev, c, [{**rec, **bad}], POLICY)
+            self.assertNotIn(("gpt-7-sol", "low"), tp._pairs(r["active"]), bad)
+        r = tp.reconcile_catalog(self.prev, c, [rec], POLICY)
+        self.assertIn(("gpt-7-sol", "low"), tp._pairs(r["active"]))
+        self.assertEqual(tp.reconcile_catalog(r, c, [rec], POLICY)["changes"], [])
+
+    def test_disappearance_and_retirement(self):
+        raw = codex_raw()
+        raw["data"] = [m for m in raw["data"] if m["id"] != "gpt-6.1-sol"]
+        r = tp.reconcile_catalog(self.prev, cat(raw), [], POLICY)
+        self.assertEqual({x["reason"] for x in r["retired"] if x["model"] == "gpt-6.1-sol"}, {"disappeared"})
+        raw = codex_raw()
+        raw["data"][4] = cx("gpt-6-astra", upgradeInfo={"retirementAt": 1}) 
+        r = tp.reconcile_catalog(self.prev, cat(raw), [], POLICY, now=NOW)
+        self.assertIn("retired", {x["reason"] for x in r["retired"] if x["model"] == "gpt-6-astra"})
+
+
+class Select(unittest.TestCase):
+    def test_cheap_vs_judgment_classes(self):
+        self.assertEqual((sel("simple_search")["model"], sel("simple_search")["effort"]), ("gpt-6-luna", "low"))
+        self.assertEqual((sel("chief")["model"], sel("chief")["effort"]), ("gpt-6.2-astra", "medium"))
+        self.assertEqual((sel("verification")["model"], sel("verification")["effort"]), ("gpt-6.2-sol", "high"))
+        self.assertEqual((sel("coding")["model"], sel("coding")["effort"]), ("gpt-6.1-sol", "low"))
+
+    def test_no_default_priority_and_unknown_prices(self):
+        for t in POLICY["classes"]:
+            r = sel(t)
+            self.assertIsNone(r["service_tier"])
+            self.assertEqual(r["pricing"], "unknown")
+
+    def test_max_only_for_explicit_classes(self):
+        self.assertEqual(sel("security_review")["effort"], "max")
+        self.assertEqual(sel("risk_high")["effort"], "max")
+        p = copy.deepcopy(POLICY)
+        p["classes"]["coding"]["preferences"]["codex"] = [{"model": "gpt-6.1-sol", "effort": "max"}]
+        r = tp.select_task("coding", "codex", cat(), p, now=NOW)
+        self.assertEqual(r["status"], "gap")
+        self.assertEqual(r["gap"]["tried"][0]["reason"], "max_effort_not_allowed_for_class")
+
+    def test_unsupported_effort_falls_back_then_gaps(self):
+        raw = {"data": [cx("gpt-6.1-sol", ["medium"]), cx("gpt-6.2-sol", ["low"])]}
+        r = sel("coding", cat(raw))  # 6.1-sol has no low -> approved fallback 6.2-sol low
+        self.assertEqual((r["model"], r["effort"], r["fallback"]), ("gpt-6.2-sol", "low", True))
+        raw = {"data": [cx("gpt-6.1-sol", ["medium"]), cx("gpt-6.2-sol", ["medium"])]}
+        r = sel("coding", cat(raw))
+        self.assertEqual((r["status"], r["model"]), ("gap", None))
+
+    def test_retired_uses_fallback_else_gap(self):
+        raw = codex_raw()
+        raw["data"][1] = cx("gpt-6.1-sol", upgradeInfo={"retirementAt": 1})
+        self.assertEqual(sel("coding", cat(raw))["model"], "gpt-6.2-sol")
+        raw["data"][2] = cx("gpt-6.2-sol", hidden=True)
+        self.assertEqual(sel("coding", cat(raw))["gap"]["reason"], "no_valid_choice")
+
+    def test_stale_catalog_claims_no_fresh_choice(self):
+        r = sel("coding", cat(at="2026-11-27T12:00:00Z"))
+        self.assertEqual((r["status"], r["model"]), ("stale", None))
+        self.assertEqual(r["intent"]["model"], "gpt-6.1-sol")
+        self.assertEqual(r["gap"]["reason"], "stale_catalog")
+
+    def test_owner_pick_kept_or_gap_never_switched(self):
+        r = sel("chief", owner_pick={"model": "gpt-6.1-sol", "effort": "xhigh"})
+        self.assertEqual((r["model"], r["effort"], r["source"], r["owner_pick"]), ("gpt-6.1-sol", "xhigh", "owner_pick", True))
+        r = sel("chief", owner_pick={"model": "gpt-9", "effort": "low"})
+        self.assertEqual((r["status"], r["model"], r["gap"]["reason"]), ("gap", None, "owner_pick_invalid"))
+        r = sel("chief", owner_pick={"model": "gpt-6-luna", "effort": "ultra"})
+        self.assertEqual(r["gap"]["detail"], "unsupported_effort")
+        r = sel("chief", owner_pick={"model": "gpt-6.1-sol", "effort": "low", "origin": "host_default"})
+        self.assertEqual(r["model"], "gpt-6.2-astra")  # inherited host default is not an owner pick
+        r = sel("coding", cat(at="2026-11-20T12:00:00Z"), owner_pick={"model": "gpt-6.1-sol"})
+        self.assertEqual((r["status"], r["model"]), ("owner_pick_unverified_stale", "gpt-6.1-sol"))
+
+    def test_escalation_is_bounded_and_quality_only(self):
+        self.assertFalse(sel("coding", verification_failures=1)["escalated"])
+        r = sel("coding", verification_failures=2)
+        self.assertEqual((r["effective_class"], r["model"], r["effort"], r["escalated"]), ("complex_coding", "gpt-6.2-sol", "medium", True))
+        r = sel("coding", verification_failures=9)  # one step only, no loop to the top
+        self.assertEqual(r["effective_class"], "complex_coding")
+        self.assertEqual(sel("verification", verification_failures=5)["effective_class"], "verification")
+        self.assertEqual(sel("coding", owner_pick={"model": "gpt-6.1-sol", "effort": "low"}, verification_failures=5)["model"], "gpt-6.1-sol")
+
+    def test_unknown_class_and_surface_mismatch(self):
+        self.assertEqual(sel("nonsense")["gap"]["reason"], "unknown_task_class")
+        r = tp.select_task("coding", "claude", cat(), POLICY, now=NOW)
+        self.assertEqual(r["gap"]["reason"], "catalog_surface_mismatch")
+
+
+class Audit(unittest.TestCase):
+    CAP = {"select": {"model": True, "effort": True, "service_tier": True},
+           "observe": {"model": True, "effort": True, "service_tier": True}}
+
+    def exp(self):
+        return sel("coding")
+
+    def eff(self, **kw):
+        return {"model": "gpt-6.1-sol", "effort": "low", "service_tier": None, "source": "session log", "observed_at": NOW, **kw}
+
+    def test_match_verified(self):
+        a = tp.audit_effective(self.exp(), self.eff(), self.CAP)
+        self.assertEqual(a["status"], "verified")
+        self.assertEqual(a["effectiveObserved"]["model"]["source"], "session log")
+
+    def test_drift_on_model_effort_and_priority_tier(self):
+        a = tp.audit_effective(self.exp(), self.eff(model="gpt-6.2-sol", effort="high", service_tier="priority"), self.CAP)
+        self.assertEqual(a["status"], "drift")
+        self.assertEqual({c["field"] for c in a["corrections"]}, {"model", "effort", "service_tier"})
+        self.assertTrue(all(c["action"] == "set" for c in a["corrections"]))
+
+    def test_missing_capability_or_observation_is_unverified_not_pass(self):
+        cap = {"select": {}, "observe": {}}
+        a = tp.audit_effective(self.exp(), self.eff(), cap)
+        self.assertEqual(a["status"], "unverified")
+        self.assertTrue(all(c["action"] == "route_intent_only" for c in a["corrections"]))
+        self.assertEqual(tp.audit_effective(self.exp(), None, self.CAP)["status"], "unverified")
+        self.assertEqual(tp.audit_effective(self.exp(), self.eff(source=None), self.CAP)["status"], "unverified")
+
+    def test_owner_pick_protected(self):
+        pick = {"model": "gpt-6.2-astra", "effort": "xhigh"}
+        a = tp.audit_effective(self.exp(), self.eff(), self.CAP, owner_pick=pick)
+        self.assertTrue(a["owner_pick_protected"])
+        self.assertEqual(a["status"], "drift")
+        self.assertEqual([c["to"] for c in a["corrections"] if c["field"] == "model"], ["gpt-6.2-astra"])
+
+
+if __name__ == "__main__":
+    unittest.main()
