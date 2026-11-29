@@ -327,7 +327,18 @@ def catalog_paths(ctx, surface):
             ctx.catalog_dir / (surface + ".validations.json"))
 
 
-def validation_receipts(ctx, surface):
+STARTUP_CONTRACT = 'startup-closed-json-v2'
+
+
+def obsolete_startup_receipt(receipt):
+    task_class=receipt.get('task_class')
+    prefix='chief-of-staff:initial-validation:%s:' % task_class
+    return (task_class in CLASSES and isinstance(receipt.get('task_id'),str)
+            and receipt['task_id'].startswith(prefix) and isinstance(receipt.get('verifier'),dict)
+            and bool(receipt.get('goals_source')) and receipt.get('startup_contract')!=STARTUP_CONTRACT)
+
+
+def validation_receipts(ctx, surface, include_obsolete=False):
     """Shared immutable facts, configured earlier evidence, and a local derived cache."""
     paths=[catalog_paths(ctx,surface)[2]]
     if ctx.cfg.get(surface+'_validation_receipts'):
@@ -339,7 +350,7 @@ def validation_receipts(ctx, surface):
         for receipt in value if isinstance(value,list) else [value]:
             if isinstance(receipt,dict) and receipt.get('validation_id'):
                 receipts[receipt['validation_id']]=receipt
-    return list(receipts.values())
+    return [r for r in receipts.values() if include_obsolete or not obsolete_startup_receipt(r)]
 
 
 def catalog_fresh(ctx, surface, policy):
@@ -414,7 +425,19 @@ def claude_alias_catalog(ctx, policy):
 def reconcile_and_write(ctx, surface, catalog, policy):
     catalog_path, active_path, validations = catalog_paths(ctx, surface)
     receipts = validation_receipts(ctx,surface)
-    active = policy_core.reconcile_catalog(read_json(active_path), catalog, receipts, policy, now=ctx.now())
+    previous=read_json(active_path)
+    obsolete={(r.get('model'),r.get('effort'),r.get('task_class'))
+              for r in validation_receipts(ctx,surface,include_obsolete=True)
+              if r.get('provider')==surface and r.get('test_passed') is True and obsolete_startup_receipt(r)}
+    if previous and obsolete:
+        # Ask the core to validate independent surviving evidence; the host never invents approvals.
+        fresh=policy_core.reconcile_catalog(None,catalog,receipts,policy,now=ctx.now())
+        supported={(r['model'],effort,r['task_class']) for r in fresh['active'] for effort in r['efforts']}
+        previous=dict(previous,active=[dict(row,efforts=[effort for effort in row['efforts']
+                     if (row['model'],effort,row.get('task_class')) not in obsolete-supported])
+                     for row in previous.get('active',[])])
+        previous['active']=[row for row in previous['active'] if row['efforts']]
+    active = policy_core.reconcile_catalog(previous, catalog, receipts, policy, now=ctx.now())
     write_json(catalog_path, catalog)
     write_json(active_path, active)
     write_json(validations,receipts)
@@ -885,6 +908,8 @@ def validate_class(ctx, surface, task_class, catalog, active, goals):
         return None, gap("no_untried_supported_candidate", task_class=task_class, catalog_version=catalog["version"])
     model, effort = pairs[0]
     task_id = "chief-of-staff:initial-validation:%s:%s:%s:%s:%s" % (task_class, catalog["version"], surface, model, effort)
+    if task_class in CLASSES:
+        task_id += ':' + STARTUP_CONTRACT
     decision = {"status": "selected", "model": model, "effort": effort, "service_tier": None, "source": "candidate_probe",
                 "task_class": task_class, "catalog_version": catalog["version"], "normalDispatchAllowed": False}
     # Every attempt gets fresh artifacts; another model's old files cannot pass grading.
@@ -934,6 +959,13 @@ def validate_class(ctx, surface, task_class, catalog, active, goals):
                "observed_at": stamp(ctx.clock), "process_ok": process_ok, "model_observed": observed.get("model"),
                "canonical_model_match": model_ok, "effort_echo_observed": "effort" in observed,
                "verifier": graded, "goals_source": case["goals_source"]}
+    if task_class in CLASSES:
+        receipt['startup_contract']=STARTUP_CONTRACT
+    elif isinstance(case.get('metadata'),dict):
+        metadata=case['metadata']
+        receipt['probe_metadata_digest']=hashlib.sha256(json.dumps(metadata,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        if metadata.get('contract') is not None:
+            receipt['probe_contract']=metadata['contract']
     write_json(artifact, dict(receipt, answer=run.get("answer"), run_status=run.get("status")))
     write_json(shared_artifact,dict(receipt,answer=run.get('answer'),execution=run.get('execution'),observed=observed))
     write_json(validations, receipts + [receipt])

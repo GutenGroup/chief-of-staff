@@ -11,6 +11,42 @@ HAS_PROBES=bool(importlib.util.find_spec('cos_class_probes') and importlib.util.
 
 
 class OnDemandValidationTests(HostCase):
+    def downgrade_startup_receipts(self,ctx,surface):
+        paths=[host.catalog_paths(ctx,surface)[2]]
+        paths.extend((ctx.fleet/'model-validations'/surface).glob('*.json'))
+        for path in paths:
+            data=host.read_json(path)
+            rows=data if isinstance(data,list) else [data]
+            for row in rows:row.pop('startup_contract',None)
+            host.write_json(path,rows if isinstance(data,list) else rows[0])
+
+    def test_obsolete_generated_startup_approval_really_reruns(self):
+        ctx=self.make(surfaces=('codex',))
+        with mock.patch.object(host,'STARTUP_CONTRACT','startup-legacy'):
+            first=host.ensure_validated_class(ctx,'codex','verification','first')
+        self.assertEqual(first['status'],'selected')
+        self.downgrade_startup_receipts(ctx,'codex')
+        before=len(self.adapters.calls)
+        again=host.ensure_validated_class(ctx,'codex','verification','after-upgrade')
+        self.assertEqual(again['status'],'selected',again)
+        self.assertEqual(len(self.adapters.calls),before+1)
+        self.assertEqual(again['validation']['startup_contract'],host.STARTUP_CONTRACT)
+        self.assertNotEqual(first['validation']['task_id'],again['validation']['task_id'])
+
+    def test_current_external_quality_evidence_survives_startup_migration(self):
+        ctx=self.make(surfaces=('codex',))
+        first=host.ensure_validated_class(ctx,'codex','chief','first')
+        external=dict(first['validation'],validation_id='independent-external',task_id='quality:external',
+                      source='external:independent-quality-record')
+        external.pop('startup_contract',None)
+        ctx.cfg['codex_validation_receipts']=str(self.t/'external.json')
+        host.write_json(self.t/'external.json',[external])
+        self.downgrade_startup_receipts(ctx,'codex')
+        before=len(self.adapters.calls)
+        again=host.ensure_validated_class(ctx,'codex','chief','after-upgrade')
+        self.assertEqual(again['status'],'selected',again)
+        self.assertEqual(len(self.adapters.calls),before)
+
     def test_all_thirteen_requested_classes_use_real_graders_then_normal_dispatch(self):
         # Scripted provider output is not live model evidence. The actual pure
         # graders independently inspect artifacts/citations before selection.
@@ -43,6 +79,11 @@ class OnDemandValidationTests(HostCase):
                 result=host.ensure_validated_class(ctx,'codex',task_class,'request:'+task_class)
                 self.assertEqual(result['status'],'selected',result)
                 self.assertTrue(result['validation']['test_passed'])
+                if task_class in host.CLASSES:
+                    self.assertEqual(result['validation']['startup_contract'],host.STARTUP_CONTRACT)
+                else:
+                    self.assertEqual(len(result['validation']['probe_metadata_digest']),64)
+                    self.assertEqual(result['validation'].get('probe_contract'),prepared[-1][1].get('contract'))
                 work=host.run_provider(ctx,'codex',result['selection']['decision'],'request:'+task_class,
                                        'Normal requested work',self.t,str(self.t/(task_class+'.answer')),role='Acme')
                 self.assertIn(work['status'],('complete','executed-unverified'))
