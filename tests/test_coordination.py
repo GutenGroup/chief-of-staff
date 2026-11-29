@@ -379,5 +379,90 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(c.acquire("t", "claude", "o")["accepted"])
 
 
+class FixedScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.clock = Clock()
+        self.c = cc.Coordinator(cfg(self.tmp.name), clock=self.clock)
+    def take(self, due=1000.0, owner='one', **kw):
+        values = dict(recurring_seconds=1800, scheduled_for=due)
+        values.update(kw)
+        return self.c.acquire('fixed', 'codex', owner, **values)
+    def test_sixty_second_completion_does_not_skip_next_fixed_tick(self):
+        first=self.take(); self.assertTrue(first['execute'])
+        self.clock.t+=60
+        done=self.c.release('fixed','codex','one',first['receipt_id'])
+        self.assertEqual(done['next_due_at'],2800)
+        self.clock.t=2800
+        second=self.take(2800,owner='two')
+        self.assertTrue(second['execute']); self.assertEqual(second['scheduled_for'],2800)
+        self.assertEqual(second['fencing_token'],2)
+    def test_duplicate_and_out_of_order_slots_denied_after_any_outcome(self):
+        for outcome in ('complete','failed','unknown'):
+            with self.subTest(outcome=outcome):
+                state={}
+                req=dict(op='acquire',task_id='slot-'+outcome,surface='codex',owner_id='one',recurring_seconds=1800,scheduled_for=1000)
+                first,changed=self.c.transition('acquire',state,req)
+                release=dict(req,op='release',receipt_id=first['receipt_id'],outcome=outcome)
+                self.c.transition('release',state,release)
+                repeat,changed=self.c.transition('acquire',state,dict(req,owner_id='two'))
+                self.assertFalse(repeat['execute'] or changed)
+                self.clock.t=4600
+                newer,changed=self.c.transition('acquire',state,dict(req,owner_id='two',scheduled_for=4600))
+                self.assertTrue(newer['execute'] and changed)
+                self.c.transition('release',state,dict(release,owner_id='two',receipt_id=newer['receipt_id']))
+                older,changed=self.c.transition('acquire',state,dict(req,scheduled_for=2800))
+                self.assertFalse(older['execute'] or changed)
+    def test_fixed_task_rejects_legacy_or_changed_mode_and_period(self):
+        first=self.take();self.c.release('fixed','codex','one',first['receipt_id'])
+        self.clock.t=2800
+        self.assertEqual(self.c.acquire('fixed','claude','legacy',recurring_seconds=1800)['status'],'schedule_mode_required')
+        self.assertEqual(self.take(2800,recurring_seconds=900)['status'],'schedule_mismatch')
+        self.assertEqual(self.take(2799)['status'],'schedule_mismatch')
+    def test_invalid_future_nonfinite_and_unrepresentable_occurrences(self):
+        for due in (True,float('nan'),float('inf'),1001,0,-1):
+            self.assertFalse(self.take(due)['accepted'])
+        self.assertFalse(self.take(recurring_seconds=None)['accepted'])
+        self.assertFalse(self.take(recurring_seconds=1e-300)['accepted'])
+    def test_next_occurrence_never_steals_live_or_expired_unreconciled_lease(self):
+        first=self.take(lease_seconds=3600)
+        self.clock.t=2800
+        self.assertFalse(self.take(2800,owner='two')['accepted'])
+        self.assertFalse(self.take(2800,owner='one')['accepted'])
+        self.clock.t=5000
+        self.assertFalse(self.take(4600,owner='two')['accepted'])
+        self.assertTrue(self.c.release('fixed','codex','one',first['receipt_id'],outcome='unknown')['accepted'])
+        self.assertTrue(self.take(4600,owner='two')['execute'])
+    def test_default_interval_still_starts_from_completion(self):
+        first=self.c.acquire('relative','codex','one',recurring_seconds=1800)
+        self.clock.t+=60
+        self.assertEqual(self.c.release('relative','codex','one',first['receipt_id'])['next_due_at'],2860)
+    def test_transition_rejects_corrupt_fixed_state_without_mutation(self):
+        state={};req=dict(op='acquire',task_id='t',surface='codex',owner_id='one',recurring_seconds=1800,scheduled_for=1000)
+        self.c.transition('acquire',state,req)
+        import copy
+        for broken in ({'mode':'wrong'},{'last_started_slot':True},{'last_completed_slot':99},{'anchor':float('inf')}):
+            bad=copy.deepcopy(state);bad['schedule'].update(broken);before=copy.deepcopy(bad)
+            result,changed=self.c.transition('acquire',bad,req)
+            self.assertFalse(result['accepted'] or changed);self.assertEqual(bad,before)
+    def test_migration_does_not_bypass_existing_completion_relative_due(self):
+        first=self.c.acquire('fixed','codex','one',recurring_seconds=1800)
+        self.clock.t+=60
+        self.c.release('fixed','codex','one',first['receipt_id'])
+        self.clock.t=2800
+        self.assertEqual(self.take(2800)['status'],'not_due')
+        self.clock.t=4600
+        self.assertTrue(self.take(4600)['execute'])
+
+    def test_command_protocol_requires_backend_to_honor_exact_occurrence(self):
+        body = """json.dump(dict(atomic=True,task_id=req['task_id'],surface=req['surface'],owner_id=req['owner_id'],accepted=True,execute=True,receipt_id='r',fencing_token=1,expires_at=time.time()+900,scheduled_for=req['scheduled_for'],recurring_mode='fixed'),sys.stdout)"""
+        command=driver(self.tmp.name,body)
+        c=cc.Coordinator(cfg(self.tmp.name,coordination_backend='command',coordination_command=command),clock=self.clock)
+        self.assertTrue(c.acquire('t','codex','one',recurring_seconds=1800,scheduled_for=1000)['execute'])
+        command=driver(self.tmp.name,body.replace("recurring_mode='fixed'","recurring_mode='relative'"))
+        self.assertEqual(c.acquire('t','codex','one',recurring_seconds=1800,scheduled_for=1000)['status'],'backend_invalid')
+
+
 if __name__ == "__main__":
     unittest.main()

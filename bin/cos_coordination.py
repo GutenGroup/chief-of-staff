@@ -146,19 +146,31 @@ class Coordinator:
             raise ValueError("%s must be a positive number" % name)
         return v
 
+    @staticmethod
+    def _scheduled(scheduled_for, recurring_seconds, now):
+        if scheduled_for is None:
+            return None
+        if not _finite(now) or not _finite(scheduled_for) or scheduled_for <= 0 or scheduled_for > now:
+            raise ValueError("scheduled_for must be a finite positive due timestamp, not in the future")
+        if recurring_seconds is None or not _finite(scheduled_for + recurring_seconds) or scheduled_for + recurring_seconds <= scheduled_for:
+            raise ValueError("scheduled_for requires a representable finite recurring interval")
+        return scheduled_for
+
     # -- public API ---------------------------------------------------------
-    def acquire(self, task_id, surface, owner_id, lease_seconds=900, recurring_seconds=None):
+    def acquire(self, task_id, surface, owner_id, lease_seconds=900, recurring_seconds=None, scheduled_for=None):
         bad = self._precheck(task_id, surface, owner_id)
         if bad:
             return bad
         try:
             lease = self._positive(lease_seconds, "lease_seconds")
             rec = self._positive(recurring_seconds, "recurring_seconds", optional=True)
+            scheduled = self._scheduled(scheduled_for, rec, self.clock())
         except ValueError as e:
             return self._deny(task_id, surface, owner_id, "invalid_argument", str(e))
         if self.backend == "command":
-            return self._cmd("acquire", task_id, surface, owner_id, lease_seconds=lease, recurring_seconds=rec)
-        return self._local(task_id, surface, owner_id, lambda st, now: self._acquire(st, now, task_id, surface, owner_id, lease, rec))
+            return self._cmd("acquire", task_id, surface, owner_id, lease_seconds=lease, recurring_seconds=rec,
+                             **({"scheduled_for": scheduled} if scheduled is not None else {}))
+        return self._local(task_id, surface, owner_id, lambda st, now: self._acquire(st, now, task_id, surface, owner_id, lease, rec, scheduled))
 
     def renew(self, task_id, surface, owner_id, receipt_id, lease_seconds=900):
         bad = self._precheck(task_id, surface, owner_id)
@@ -225,7 +237,8 @@ class Coordinator:
             if op == "acquire":
                 lease = self._positive(request.get("lease_seconds", 900), "lease_seconds")
                 rec = self._positive(request.get("recurring_seconds"), "recurring_seconds", optional=True)
-                result, changed = self._acquire(work, now, task_id, surface, owner_id, lease, rec)
+                scheduled = self._scheduled(request.get("scheduled_for"), rec, now)
+                result, changed = self._acquire(work, now, task_id, surface, owner_id, lease, rec, scheduled)
             elif op in ("renew", "release"):
                 rid = request.get("receipt_id")
                 if not isinstance(rid, str) or not rid:
@@ -308,6 +321,27 @@ class Coordinator:
             rs = claim.get("recurring_seconds")
             if rs is not None and not (_finite(rs) and rs > 0):
                 raise ValueError("claim.recurring_seconds is invalid")
+        schedule = st.get("schedule")
+        if schedule is not None:
+            if not isinstance(schedule, dict) or schedule.get("mode") != "fixed":
+                raise ValueError("invalid fixed schedule")
+            anchor, period, started = (schedule.get(k) for k in ("anchor", "recurring_seconds", "last_started_slot"))
+            if not _finite(anchor) or anchor <= 0 or not _finite(period) or period <= 0 or not isinstance(started, int) or isinstance(started, bool) or started < 0:
+                raise ValueError("invalid fixed schedule fields")
+            completed = schedule.get("last_completed_slot")
+            if completed is not None and (not isinstance(completed, int) or isinstance(completed, bool) or not 0 <= completed <= started):
+                raise ValueError("invalid completed occurrence")
+            try:
+                previous_due = anchor + started * period
+                expected_due = anchor + (started + 1) * period
+            except OverflowError:
+                raise ValueError("fixed schedule overflow")
+            if expected_due <= previous_due or not _finite(expected_due) or not _finite(st.get("next_due_at")) or not math.isclose(st["next_due_at"], expected_due, rel_tol=0, abs_tol=1e-6):
+                raise ValueError("invalid fixed next due")
+            if claim is not None and (claim.get("recurring_seconds") != period or not _finite(claim.get("scheduled_for")) or not math.isclose(claim["scheduled_for"], anchor + started * period, rel_tol=0, abs_tol=1e-6)):
+                raise ValueError("claim does not match fixed occurrence")
+        elif claim is not None and "scheduled_for" in claim:
+            raise ValueError("scheduled claim lacks fixed schedule")
         asg = st.get("assignment")
         if asg is not None:
             if not isinstance(asg, dict):
@@ -326,16 +360,31 @@ class Coordinator:
                 "receipt_id": claim["receipt_id"], "fencing_token": claim["fencing_token"],
                 "expires_at": claim["expires_at"], "accepted": True, "execute": execute,
                 "owner": claim["owner_id"], "status": status, "reason": None,
-                "next_due_at": st.get("next_due_at")}
+                "next_due_at": st.get("next_due_at"),
+                **({"scheduled_for": claim["scheduled_for"], "recurring_mode": "fixed"} if "scheduled_for" in claim else {})}
 
-    def _acquire(self, st, now, task_id, surface, owner_id, lease, rec):
+    def _acquire(self, st, now, task_id, surface, owner_id, lease, rec, scheduled=None):
+        schedule = st.get("schedule")
+        slot = None
+        if schedule is not None and scheduled is None:
+            return self._deny(task_id, surface, owner_id, "schedule_mode_required", "fixed schedule requires scheduled_for and its recurring_seconds"), False
+        if scheduled is not None:
+            if schedule is not None:
+                quotient = (scheduled - schedule["anchor"]) / schedule["recurring_seconds"]
+                if rec != schedule["recurring_seconds"] or not _finite(quotient) or quotient < 0 or not math.isclose(quotient, round(quotient), rel_tol=0, abs_tol=1e-7):
+                    return self._deny(task_id, surface, owner_id, "schedule_mismatch", "occurrence must match the established fixed anchor and period"), False
+                slot = round(quotient)
+            else:
+                slot = 0
+        if not _finite(now + lease):
+            return self._deny(task_id, surface, owner_id, "invalid_argument", "lease expiry must remain finite"), False
         asg = st.get("assignment")
         if asg and (asg["surface"], asg["owner_id"]) != (surface, owner_id):
             return self._deny(task_id, surface, owner_id, "assigned_elsewhere",
                               "task is assigned to %s/%s" % (asg["surface"], asg["owner_id"]), owner=asg["owner_id"]), False
         claim = st.get("claim")
         if claim:
-            if (claim["surface"], claim["owner_id"]) == (surface, owner_id):
+            if (claim["surface"], claim["owner_id"]) == (surface, owner_id) and claim.get("scheduled_for") == scheduled:
                 status = "expired_unreconciled" if claim["expires_at"] <= now else "idempotent"
                 if status == "idempotent":
                     return self._receipt(st, claim, False, status, now), False
@@ -345,13 +394,21 @@ class Coordinator:
             return self._deny(task_id, surface, owner_id, status, "task is held by another owner", owner=claim["owner_id"]), False
         if st.get("completed"):
             return self._deny(task_id, surface, owner_id, "completed", "one-shot task already completed"), False
-        due = st.get("next_due_at")
+        if schedule is not None and slot <= schedule["last_started_slot"]:
+            return self._deny(task_id, surface, owner_id, "occurrence_consumed", "this or a newer fixed occurrence already started"), False
+        due = st.get("next_due_at") if scheduled is None or schedule is None else None
         if due is not None and due > now:
             return self._deny(task_id, surface, owner_id, "not_due", "recurring task not due until %s" % due,
                               next_due_at=due), False
         st["counter"] += 1
         claim = {"surface": surface, "owner_id": owner_id, "receipt_id": uuid.uuid4().hex,
                  "fencing_token": st["counter"], "acquired_at": now, "expires_at": now + lease, "recurring_seconds": rec}
+        if scheduled is not None:
+            schedule = dict(schedule or {"mode": "fixed", "anchor": scheduled, "recurring_seconds": rec})
+            schedule["last_started_slot"] = slot
+            st["schedule"] = schedule
+            st["next_due_at"] = scheduled + rec
+            claim["scheduled_for"] = scheduled
         st["claim"] = claim
         return self._receipt(st, claim, True, "acquired", now), True
 
@@ -378,7 +435,12 @@ class Coordinator:
         claim, err = self._holder(st, now, task_id, surface, owner_id, receipt_id, True)
         if err:
             return err, False
-        if outcome == "complete":
+        if st.get("schedule") is not None:
+            # Starting consumes the slot even on failure/unknown: effects may
+            # already have happened. Only a separately authorized task retries.
+            if outcome == "complete":
+                st["schedule"]["last_completed_slot"] = st["schedule"]["last_started_slot"]
+        elif outcome == "complete":
             if claim.get("recurring_seconds"):
                 st["next_due_at"] = now + claim["recurring_seconds"]
             else:
@@ -427,8 +489,9 @@ class Coordinator:
                "execute": bool(accepted and op == "acquire" and resp.get("execute") is True),
                "owner": resp.get("owner"), "status": str(resp.get("status") or ("accepted" if accepted else "denied")),
                "reason": resp.get("reason") if isinstance(resp.get("reason"), str) else None}
-        if "next_due_at" in resp:
-            out["next_due_at"] = resp["next_due_at"]
+        for field in ("next_due_at", "scheduled_for", "recurring_mode"):
+            if field in resp:
+                out[field] = resp[field]
         return out
 
     @staticmethod
@@ -441,6 +504,9 @@ class Coordinator:
             if resp.get(k) != req[k]:
                 return "response %s does not match the request" % k
         if resp.get("accepted") is True:
+            if op == "acquire" and req.get("scheduled_for") is not None:
+                if resp.get("recurring_mode") != "fixed" or not _finite(resp.get("scheduled_for")) or resp["scheduled_for"] != req["scheduled_for"]:
+                    return "backend did not honor the exact fixed occurrence"
             if op in ("acquire", "renew", "release"):
                 rid = resp.get("receipt_id")
                 if not isinstance(rid, str) or not rid:
