@@ -11,12 +11,11 @@ HAS_PROBES=bool(importlib.util.find_spec('cos_class_probes') and importlib.util.
 
 
 class OnDemandValidationTests(HostCase):
-    @unittest.skipUnless(HAS_PROBES,'Companion pure probe helper is pending integration')
-    def test_three_requested_classes_use_real_graders_then_normal_dispatch(self):
+    def test_all_thirteen_requested_classes_use_real_graders_then_normal_dispatch(self):
         # Scripted provider output is not live model evidence. The actual pure
         # graders independently inspect artifacts/citations before selection.
         import cos_class_probes as probes
-        from test_class_probes import REF,good_search,good_research
+        from test_class_probes import REF,REF_PLAN,POSITIVE
         ctx=self.make(surfaces=('codex',))
         original_prepare=probes.prepare
         original_answer=self.adapters.answer
@@ -28,22 +27,29 @@ class OnDemandValidationTests(HostCase):
         def answer(prompt):
             if probes.FIXTURE_LABEL not in prompt:return original_answer(prompt)
             task_class,meta=prepared[-1]
-            if task_class=='coding':
+            if task_class in ('coding','complex_coding'):
                 directory=Path(meta['workspace']['realpath'])/meta['probe_rel']
-                (directory/probes.ARTIFACT_NAME).write_text(REF)
-                return {'artifact':probes.ARTIFACT_NAME}
-            return good_search(meta) if task_class=='simple_search' else good_research(meta)
+                name=probes.ARTIFACT_NAME if task_class=='coding' else 'batch_plan.py'
+                (directory/name).write_text(REF if task_class=='coding' else REF_PLAN)
+                return {'artifact':name}
+            return POSITIVE[task_class](meta)
         with mock.patch.object(probes,'prepare',side_effect=prepare),mock.patch.object(self.adapters,'answer',side_effect=answer):
-            for task_class in ('coding','simple_search','advanced_research'):
+            classes=set(host.CLASSES)|set(probes.TASK_CLASSES)
+            self.assertEqual(len(classes),13)
+            self.assertEqual(classes,set(ctx.policy()['classes']))
+            for task_class in sorted(classes):
+                catalog,active,_=host.ensure_catalog(ctx,'codex')
+                self.assertNotEqual(host.select(ctx,'codex',task_class,'request:'+task_class,catalog,active)['decision']['status'],'selected')
                 result=host.ensure_validated_class(ctx,'codex',task_class,'request:'+task_class)
                 self.assertEqual(result['status'],'selected',result)
                 self.assertTrue(result['validation']['test_passed'])
                 work=host.run_provider(ctx,'codex',result['selection']['decision'],'request:'+task_class,
                                        'Normal requested work',self.t,str(self.t/(task_class+'.answer')),role='Acme')
                 self.assertIn(work['status'],('complete','executed-unverified'))
-        self.assertEqual(len(prepared),3)
-        self.assertEqual(len({meta['workspace']['realpath'] for _,meta in prepared}),3)
-        self.assertEqual(sum(not call['normal'] for call in self.adapters.calls),3)
+        self.assertEqual(len(prepared),9)
+        self.assertEqual(len({meta['workspace']['realpath'] for _,meta in prepared}),9)
+        self.assertEqual(sum(not call['normal'] for call in self.adapters.calls),13)
+        self.assertEqual(sum(call['normal'] for call in self.adapters.calls),13)
 
     def test_zero_approval_requested_class_reaches_normal_task_bound_dispatch(self):
         ctx=self.make(surfaces=('codex',))
