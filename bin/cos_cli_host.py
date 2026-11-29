@@ -652,6 +652,7 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
     if surface == "claude" and ctx.environ.get("CLAUDECODE"):
         return dict(result, pending=gap("claude_nesting_guard", action="run_from_os_scheduler"))
     probe=decision.get('normalDispatchAllowed') is False and decision.get('source')=='candidate_probe'
+    result['execution_kind']='role' if role else 'probe' if probe else 'worker'
     if not probe:
         task_class=decision.get('task_class')
         catalog_path,active_path,_=catalog_paths(ctx,surface)
@@ -733,7 +734,8 @@ def run_provider(ctx, surface, decision, task_id, prompt, cwd, output, session_i
         result.update(status='outcome-unknown',effect_outcome='unknown',claim_retained=True,
                       execution=error.execution,error=str(error),
                       observed_at=stamp(ctx.clock),
-                      pending=gap('execution_effects_readback_required'),
+                      pending=gap('execution_effects_readback_required',receipt=str(output)+'.uncertainty.json',
+                                  task_id=task_id,execution_kind=result['execution_kind']),
                       identity=observed_id or session_id,identity_observed=bool(observed_id),known_resume_id=session_id,
                       audit={'status':'unverified','reason':'Interrupted execution is not accepted as completion'})
         if role:

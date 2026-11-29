@@ -77,7 +77,7 @@ class AdapterUncertaintyTests(unittest.TestCase):
 
 
 class RuntimeUncertaintyTests(unittest.TestCase):
-    def test_pre_spawn_refusal_releases_task_and_stable_role_gate(self):
+    def test_pre_spawn_worker_refusal_releases_task_without_touching_standing_role(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             config={'enabled_surfaces':['codex'],'primary_surface':'codex','coordination_dir':str(root/'coord')}
@@ -87,6 +87,7 @@ class RuntimeUncertaintyTests(unittest.TestCase):
                 'decision':{'status':'selected','model':'fixture','effort':'low','catalog_version':'actual'}})
             (root/'prompt').write_text('fixture')
             cfg=SimpleNamespace(surface_state_dir=lambda _:str(root/'state'))
+            standing=Coordinator(config).acquire(runtime.role_execution_task('Acme'),'codex','standing-coo')
             with mock.patch.dict(sys.modules,{'cosconfig':cfg}),mock.patch.object(adapters,'execute',side_effect=ValueError('pre-spawn unsupported profile')),contextlib.redirect_stdout(io.StringIO()):
                 runtime.main(['run','--selection',str(root/'selection.json'),'--coordination-config',str(root/'config.json'),
                     '--task-id','task','--owner-id','owner','--owner-role','Acme','--executable','fixture',
@@ -94,9 +95,9 @@ class RuntimeUncertaintyTests(unittest.TestCase):
             result=runtime.read(root/'result.json')
             self.assertFalse(result.get('claim_retained',False))
             self.assertTrue(result['release']['accepted'])
-            self.assertTrue(result['role_release']['accepted'])
+            self.assertNotIn('role_claim',result)
             self.assertTrue(Coordinator(config).acquire('task','codex','new')['execute'])
-            self.assertTrue(Coordinator(config).acquire(runtime.role_execution_task('Acme'),'codex','new')['execute'])
+            self.assertTrue(Coordinator(config).renew(standing['task_id'],'codex','standing-coo',standing['receipt_id'])['accepted'])
 
     def test_runtime_retains_claim_and_returns_unknown_not_failed(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -108,7 +109,8 @@ class RuntimeUncertaintyTests(unittest.TestCase):
                 'selected_at': datetime.now(timezone.utc).isoformat(),
                 'decision': {'status': 'selected', 'model': 'fixture', 'effort': 'low', 'catalog_version': 'actual'}})
             (root / 'prompt').write_text('fixture')
-            with mock.patch.object(adapters, 'execute', side_effect=interrupted()), contextlib.redirect_stdout(io.StringIO()):
+            cfg=SimpleNamespace(surface_state_dir=lambda _:str(root/'state'))
+            with mock.patch.dict(sys.modules,{'cosconfig':cfg}),mock.patch.object(adapters, 'execute', side_effect=interrupted()), contextlib.redirect_stdout(io.StringIO()):
                 code = runtime.main(['run', '--selection', str(root / 'selection.json'),
                     '--coordination-config', str(root / 'config.json'), '--task-id', 'task', '--owner-id', 'owner',
                     '--executable', 'fixture', '--prompt-file', str(root / 'prompt'), '--cwd', folder,
@@ -121,6 +123,41 @@ class RuntimeUncertaintyTests(unittest.TestCase):
             self.assertEqual(result['runtime_identity']['threadId'], 'actual-session')
             self.assertNotIn('release', result)
             self.assertFalse(Coordinator(config).acquire('task', 'codex', 'another')['execute'])
+
+    def test_unknown_worker_blocks_only_same_task_not_other_workers_or_standing_coo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            config={'enabled_surfaces':['codex','claude'],'primary_surface':'codex','coordination_dir':str(root/'coord')}
+            coordinator=Coordinator(config)
+            standing=coordinator.acquire(runtime.role_execution_task('Acme'),'codex','standing-coo')
+            runtime.write(root/'config.json',config);(root/'prompt').write_text('fixture')
+            def run(task,error=None):
+                runtime.write(root/'selection.json',{'surface':'codex','task_class':'coding','task_id':task,
+                    'selected_at':datetime.now(timezone.utc).isoformat(),
+                    'decision':{'status':'selected','model':'fixture','effort':'low','catalog_version':'actual'}})
+                execution={'returncode':0,'stdout':'{"type":"thread.started","thread_id":"actual-B"}\n',
+                           'stderr':'','event_source':'actual.events','cli_accepted':True}
+                cfg=SimpleNamespace(surface_state_dir=lambda _:str(root/'state'))
+                with mock.patch.dict(sys.modules,{'cosconfig':cfg}),mock.patch.object(adapters,'execute',side_effect=error,return_value=execution) as spawn,mock.patch.object(adapters,'observe',return_value=None),contextlib.redirect_stdout(io.StringIO()):
+                    runtime.main(['run','--selection',str(root/'selection.json'),'--coordination-config',str(root/'config.json'),
+                        '--task-id',task,'--owner-id','worker:'+task,'--owner-role','Acme','--executable','fixture',
+                        '--prompt-file',str(root/'prompt'),'--cwd',folder,'--output',str(root/(task+'.json'))])
+                return runtime.read(root/(task+'.json')),spawn.call_count
+            unknown,calls=run('A',interrupted());self.assertEqual(calls,1)
+            healthy,calls=run('B');self.assertEqual(calls,1);self.assertTrue(healthy['dispatched'])
+            blocked,calls=run('A');self.assertEqual(calls,0);self.assertEqual(blocked['status'],'not_executed')
+            self.assertFalse(coordinator.acquire('A','claude','other-host')['execute'])
+            self.assertFalse(runtime.pending_role_uncertainty(root/'state','codex','Acme'))
+            self.assertTrue(runtime.pending_worker_uncertainty(root/'state','codex','A'))
+            self.assertTrue(coordinator.renew(standing['task_id'],'codex','standing-coo',standing['receipt_id'])['accepted'])
+            proof={'task_id':'A','surface':'codex','role':'Acme','receipt_id':unknown['claim']['receipt_id'],
+                   'evidence_kind':'execution_effects_readback','verified':True,'execution_stopped':True,
+                   'source':'fixture:independent-readback','check_id':'actual-check',
+                   'observed_at':datetime.now(timezone.utc).isoformat(),'resolution':'no_effects'}
+            reconciled=runtime.reconcile_execution(config,root/'state','codex','Acme',proof,execution_kind='worker')
+            self.assertEqual(reconciled['status'],'reconciled')
+            self.assertFalse(runtime.pending_worker_uncertainty(root/'state','codex','A'))
+            self.assertTrue(coordinator.renew(standing['task_id'],'codex','standing-coo',standing['receipt_id'])['accepted'])
 
 
 class HostUncertaintyTests(HostCase):
