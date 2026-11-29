@@ -46,6 +46,50 @@ class NeutralInstallTest(unittest.TestCase):
                 "'surface':C.SURFACE,'state':C.STATE,'root':C.ROOT,'runtime':C.RUNTIME,'coordination':C.COORDINATION}))")
         return json.loads(self.run_cmd(sys.executable, "-S", "-c", code, REPO / "bin", env=env))
 
+    def test_known_legacy_launcher_moves_to_new_runtime_but_custom_launcher_is_preserved(self):
+        cache=self.home/'.claude/plugins/cache/chief-of-staff/chief-of-staff/1.7.0'
+        (cache/'.claude-plugin').mkdir(parents=True);(cache/'bin').mkdir()
+        (cache/'.claude-plugin/plugin.json').write_text('{"name":"chief-of-staff","version":"1.7.0"}')
+        (cache/'bin/cos.py').write_text('# old installed entrypoint\n')
+        legacy=self.home/'.claude/chief-of-staff';legacy.symlink_to(cache)
+        command=self.home/'.local/bin/cos';command.parent.mkdir(parents=True);command.symlink_to(legacy/'bin/cos.py')
+        self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','claude','--yes')
+        runtime=self.home/'.config/chief-of-staff/runtime'
+        self.assertEqual(command.resolve(),(runtime/'bin/cos.py').resolve())
+        self.assertEqual(legacy.resolve(),runtime.resolve())
+        self.assertTrue((cache/'bin/cos.py').is_file())
+        command.unlink();command.write_text('# owner custom launcher\n')
+        self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','claude','--yes')
+        self.assertFalse(command.is_symlink())
+        self.assertEqual(command.read_text(),'# owner custom launcher\n')
+
+    def test_custom_symlinks_and_directories_are_preserved_and_effective_path_reported(self):
+        custom = self.home/'custom/cos.py'
+        custom.parent.mkdir();custom.write_text('# owner command\n')
+        command = self.home/'.local/bin/cos';command.parent.mkdir(parents=True);command.symlink_to(custom)
+        legacy = self.home/'.claude/chief-of-staff';legacy.mkdir(parents=True)
+        (legacy/'owner.txt').write_text('keep')
+        output = self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','claude','--yes')
+        self.assertEqual(command.resolve(),custom.resolve())
+        self.assertEqual((legacy/'owner.txt').read_text(),'keep')
+        self.assertIn('"status": "preserved_custom"', output)
+        self.assertIn(str(custom.resolve()),output)
+
+    def test_direct_cache_launcher_migrates_and_unmanaged_checkout_does_not(self):
+        cache = self.home/'.claude/plugins/cache/market/chief-of-staff/1.7.0'
+        (cache/'.claude-plugin').mkdir(parents=True);(cache/'bin').mkdir()
+        (cache/'.claude-plugin/plugin.json').write_text('{"name":"chief-of-staff","version":"1.7.0"}')
+        old = cache/'bin/cos.py';old.write_text('# old bytes\n')
+        command = self.home/'.local/bin/cos';command.parent.mkdir(parents=True);command.symlink_to(old)
+        output=self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','codex','--yes')
+        self.assertEqual(command.resolve(),(self.home/'.config/chief-of-staff/runtime/bin/cos.py').resolve())
+        self.assertEqual(old.read_text(),'# old bytes\n')
+        self.assertIn('migrated_managed_legacy',output)
+        command.unlink()
+        outside=self.home/'checkout';shutil.copytree(cache,outside);command.symlink_to(outside/'bin/cos.py')
+        self.run_cmd(sys.executable,REPO/'bin/cos_install.py','--surface','codex','--yes')
+        self.assertEqual(command.resolve(),(outside/'bin/cos.py').resolve())
+
     def test_config_precedence_explicit_neutral_legacy(self):
         legacy = self.home / ".claude/cos-config.yaml"
         legacy.parent.mkdir()
