@@ -107,6 +107,20 @@ class DefectTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual(self.state['phase'],'open')
 
+    def test_replay_cannot_close_a_superseded_build_of_the_same_source(self):
+        self.open();self.repair()
+        latest=dict(self.deployment(rid='second-build'),revision='new-build')
+        self.assertTrue(self.apply('deployment',latest)['ok'])
+        self.assertFalse(self.replay()['ok'])
+        self.assertEqual(self.state['phase'],'awaiting_replay')
+        renewed=dict(latest,receipt_id='renewed-same-build')
+        replay=proof('replay','latest-replay',deployment_receipt_id=renewed['receipt_id'],
+                     deployment_revision='new-build',source_revision='revision-a',checker_id='qa-independent',
+                     environment='test',target_id='local-reports',
+                     results=[dict(c,passed=True,evidence_refs=['live:'+c['case_id']]) for c in CASES])
+        self.assertTrue(self.apply('replay',replay,renewed)['ok'])
+        self.assertEqual(self.state['phase'],'closed')
+
     def test_two_distinct_failed_revisions_escalate_without_counting_assertions(self):
         self.open(); self.repair('revision-a','claim-a'); self.replay(False,'revision-a')
         self.repair('revision-a','claim-a-repeat'); self.replay(False,'revision-a')

@@ -205,6 +205,8 @@ def transition_defect(state, event, *, roster, trusted_receipts, now, policy=Non
             if not deployed or deployed not in selected or deployed.get('kind') != 'deployment':
                 raise ValueError('fresh_actual_deployment_readback_required')
             _deployment(work, deployed)
+            if deployed['revision'] != work['deployment']['revision']:
+                raise ValueError('superseded_deployment_readback')
             if any(proof.get(k) != work[k] for k in ('environment', 'target_id')) \
                     or proof.get('deployment_revision') != deployed['revision'] \
                     or proof.get('source_revision') != deployed['source_revision']:
