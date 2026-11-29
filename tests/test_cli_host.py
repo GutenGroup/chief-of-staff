@@ -325,6 +325,30 @@ class LaunchdTest(HostCase):
 
 
 class IntegrationRegressionTest(HostCase):
+    def test_fresh_install_creates_log_parent_before_os_bootstrap(self):
+        ctx=self.make()
+        directory=ctx.state('claude')
+        self.assertFalse(directory.exists())
+        original=self.launch.__call__
+        def invoke(argv,**kwargs):
+            if argv[1:2]==['bootstrap']:
+                data=plistlib.loads(Path(argv[3]).read_bytes())
+                self.assertTrue(Path(data['StandardOutPath']).parent.is_dir())
+                self.assertTrue(Path(data['StandardErrorPath']).parent.is_dir())
+            return original(argv,**kwargs)
+        ctx.runner=invoke
+        self.assertEqual(host.install(ctx,'claude')['status'],'installed')
+
+    def test_persisted_string_or_boolean_parent_metadata_is_not_os_proof(self):
+        ctx=self.make(ppid=1);host.install(ctx,'claude');host.tick(ctx,'auto')
+        proof=next((ctx.state('claude')/'scheduled-runs').glob('*.json'))
+        original=json.loads(proof.read_text())
+        for changes in ({'launchd_owned':'false'},{'ppid':'1'},{'ppid':True},{'ppid':42}):
+            host.write_json(proof,dict(original,**changes))
+            self.assertFalse(host.status(ctx)['operational'])
+        host.write_json(proof,original)
+        self.assertTrue(host.status(ctx)['operational'])
+
     def test_foreign_config_controller_is_preserved_and_nonmac_has_no_writes(self):
         ctx=self.make();host.install(ctx,'claude')
         path=ctx.agents_dir/(host.LABEL+'.plist')

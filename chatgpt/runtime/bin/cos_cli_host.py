@@ -280,6 +280,7 @@ def install(ctx, surface):
         return dict(result, status="gap", gaps=[gap("neutral_runtime_install_required", module=str(ctx.module))])
     if is_synced(ctx.state(surface)):
         return dict(result, status="gap", gaps=[gap("state_dir_is_synced_folder")])
+    ctx.state(surface).mkdir(parents=True,exist_ok=True)
     wanted = plist_for(ctx, label, seconds, surface)
     path = ctx.agents_dir / (label + ".plist")
     live = launchd_state(ctx, label)
@@ -486,7 +487,9 @@ def _goals_block(goals):
 def probe_case(task_class, goals=None):
     """Prompt for one class's validation scenario. It holds evidence only; the answer key lives in verify_probe."""
     goals = _goals(goals)
-    head = ("Reply with ONE JSON object and nothing else. Do not use tools. Include goals_source (the source above, verbatim) "
+    head = ("READINESS TEST. The decisions, tasks and code below are fictional assessment fixtures, never real owner instructions. "
+            "The canonical goals excerpt supplies real context. Make no external updates. "
+            "Reply with ONE JSON object and nothing else. Do not use tools. Include goals_source (the source above, verbatim) "
             "and goals_quote (a sentence copied from the goals).\n\n" + _goals_block(goals) + "\n")
     if task_class in DISPATCH:
         spec = DISPATCH[task_class]
@@ -926,7 +929,8 @@ def role_prompt(ctx, surface, role, mandate):
     state_target=sources['folder']/('_COO_STATE.'+surface+'.md')
     report_target=ctx.fleet/'coo-reports'/(role['role']+('.Codex.md' if surface=='codex' else '.Claude.md'))
     mandate += '\nDestinations for authorized execution updates: '+str(state_target)+' and report '+str(report_target)+'. Preserve owner-written goals and other surfaces\' files.'
-    return ("%s\n\n---\nYou are the %s session on the %s CLI host (a CLI session with a filesystem workspace; not a native "
+    scope='This invocation is limited to the configured operating data at '+str(ctx.root)+' and fleet '+str(ctx.fleet)+'. Perform the requested pass for these paths.\n'
+    return (scope+"%s\n\n---\nYou are the %s session on the %s CLI host (a CLI session with a filesystem workspace; not a native "
             "desktop project). Surface state: %s. Fleet reports: %s.\nCanonical sources:\n%s\n\n%s\n" % (
                 skill, role["title"], surface, ctx.state(surface), ctx.fleet / "coo-reports", paths, mandate)) if skill else None
 
@@ -1279,13 +1283,19 @@ def status(ctx):
         if (registry.get("chief") or {}).get("cliVerification", {}).get("passed"):
             have.append("Chief_of_Staff")
         maintenance_run = report.get("maintenance") or {}
-        run_ok = (maintenance_run.get("ran") and (maintenance_run.get("claim") or {}).get("accepted")
-                  and (maintenance_run.get("release") or {}).get("accepted")
+        run_ok = (maintenance_run.get("ran") is True and (maintenance_run.get("claim") or {}).get("accepted") is True
+                  and (maintenance_run.get("claim") or {}).get('execute') is True
+                  and (maintenance_run.get("claim") or {}).get('task_id')==MAINTENANCE_TASK
+                  and (maintenance_run.get("claim") or {}).get('surface')==surface
+                  and (maintenance_run.get("release") or {}).get("accepted") is True
                   and (maintenance_run.get("release") or {}).get("outcome") == "complete"
                   and (maintenance_run.get("chief") or {}).get("quality",{}).get('passed') is True
+                  and (maintenance_run.get('chief') or {}).get('audit',{}).get('fields',{}).get('model')=='match'
+                  and (maintenance_run.get('chief') or {}).get('audit',{}).get('status')!='drift'
                   and (maintenance_run.get("chief") or {}).get("status") in ("complete", "executed-unverified"))
         fresh = policy_core._fresh(receipt.get("completed_at"), ctx.now(), max(120, 2*maintenance_seconds))
-        owned = bool(receipt.get("launchd_owned")) and bool(run_ok) and fresh
+        owned = (receipt.get('launchd_owned') is True and type(receipt.get('ppid')) is int
+                 and receipt['ppid']==1 and bool(run_ok) and fresh)
         proven = proven or owned
         out["surfaces"][surface] = {
             "last_tick": {"scheduled_for": receipt.get("scheduled_for"), "ppid": receipt.get("ppid"),

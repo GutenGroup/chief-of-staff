@@ -535,12 +535,12 @@ class CosTest(unittest.TestCase):
         self.run_cos('submit',self.write_job('type: job\nproject: Acme\nclass: code\n\nLegacy work.\n'))
         inbox=self.p('data','fleet','inbox','box1')
         legacy=glob.glob(os.path.join(inbox,'*.md'))[0]
-        os.rename(legacy,os.path.join(inbox,'a-legacy.md'))
+        os.rename(legacy,os.path.join(inbox,'000-legacy.md'))
         self.run_cos('submit',self.write_job('type: job\nproject: Acme\nclass: search\nexecution_profile: native-user-config\ntask_id: new-search\n\nFind primary source.\n'))
         result=self.run_cos('run-jobs')
         self.assertIn('worker-policy-unavailable',result.stdout)
         self.assertIn('executed-unverified',result.stdout)
-        self.assertTrue(os.path.isfile(os.path.join(inbox,'a-legacy.md')))
+        self.assertTrue(os.path.isfile(os.path.join(inbox,'000-legacy.md')))
         self.assertEqual(len(glob.glob(os.path.join(inbox,'*.md'))),1)
 
     def test_worker_surface_filter_preserves_other_surface_queue(self):
