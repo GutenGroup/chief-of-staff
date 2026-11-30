@@ -25,7 +25,8 @@ No test may touch the clipboard of the computer it runs on or open a browser in 
 run headless only. The test harness enforces this: every run sets `COS_NO_OPEN=1`, points `COS_OPEN_CMD` at a stub,
 and puts logging stubs for `pbcopy`, `pbpaste`, `open`, `xdg-open` and the other clipboard tools first on `PATH`; a
 test that calls any of them fails. Check a page's copy button in a headless browser and read back that browser's own
-clipboard, never the system one.
+clipboard, never the system one. The panel's own buttons are tested with `claude plugin test mods/workspace-sidebar`,
+where the clipboard is a list in memory (not run in CI).
 
 ## Releases
 
