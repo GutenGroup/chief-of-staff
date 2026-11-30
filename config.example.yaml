@@ -1,20 +1,8 @@
-# Chief of Staff shared config. New explicit surface installs use
-# ~/.config/chief-of-staff/config.yaml; legacy ~/.claude/cos-config.yaml remains supported.
-# COS_CONFIG overrides both. Edit the selected file, then run: cos init
+# Chief of Staff config. install.sh copies this to ~/.claude/cos-config.yaml (never overwrites it).
+# Edit that copy, then run: python3 ~/.claude/chief-of-staff/bin/cos.py init
 
 owner_name: ""            # your first name; the agents call you this ("you" when empty)
 data_root: ~/ChiefOfStaff  # Context/<Project>/ files, DECISIONS.md and (single mode) fleet/ live here
-
-# One operation, either AI alone or both together. Both surfaces share the records;
-# primary is the preferred front desk; every enabled surface is a full delegate. Atomic task leases prevent duplicate execution.
-primary_surface: claude
-enabled_surfaces: [claude]
-# runtime_dir defaults to ~/.config/chief-of-staff/runtime.
-# state_dir defaults to ~/.config/chief-of-staff/state/<surface> for neutral configs;
-# legacy configs keep ~/.claude/needs-input. COS_SURFACE identifies the running adapter.
-# coordination_dir defaults to ~/.config/chief-of-staff/coordination (local, not cloud-synced).
-# task_policy_file defaults to ~/.config/chief-of-staff/task-policy.json (portable task-class rules).
-# catalog_dir defaults to ~/.config/chief-of-staff/catalogs (observed native capability catalogs).
 
 # Your COOs (one per product or business line, plus optional IT, admin, growth, personal).
 # Leave this empty: the Chief of Staff interviews you on its first run and fills it in.
@@ -67,26 +55,3 @@ clear_at_coo: 150000
 # codex_model: ""              # a small model keeps scheduled runs cheap
 # codex_max_used_percent: 90   # skip a scheduled run at or over this share of your Codex limit
 # codex_projects_dir: ~/ChiefOfStaff-Codex
-
-# The plugin's own COO evaluates catalog changes and maintains generic improvements.
-# Existing configurations without this field are preserved; an existing matching role is reused.
-plugin_maintenance_role: Chief_of_Staff_Plugin
-# Optional supported host bridge (argv list). Without one, the invoked Chief executes native activation intents.
-# activation_host_command: ["/absolute/path/to/verified-native-host"]
-# workspace_layout: /absolute/path/to/approved-workspaces.json
-# role_registry: /absolute/path/to/existing-canonical-role-registry.json
-# worker_registry_command: ["/absolute/path/to/atomic-worker-registry-driver"]
-# codex_validation_receipts: /absolute/path/to/genuine-codex-quality-receipts.json
-# claude_validation_receipts: /absolute/path/to/genuine-claude-quality-receipts.json
-# claude_catalog_command: ["/absolute/path/to/canonical-model-catalog-adapter"]
-
-# macOS CLI/session fallback when native role persistence or scheduling is unavailable.
-# One per-user controller; existing native role identities must not be cloned.
-cli_controller_label: com.chiefofstaff.controller
-cli_controller_seconds: 1800   # shared maintenance period: finite whole seconds >= 60
-cli_controller_poll_seconds: 60  # cheap OS preflight; model work still requires a due shared lease
-# owner_model_picks_file: /absolute/path/to/explicit-owner-model-records.json
-
-# Optional shared fixed-schedule epoch, identical on every enabled surface/host.
-# Bind to the established scheduler record when one exists; never derive from local wake time.
-# maintenance_schedule_anchor: 0

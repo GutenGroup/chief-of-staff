@@ -10,25 +10,6 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
-# Explicit provider installs use the self-contained, provider-neutral bootstrap. The
-# original no-provider invocation remains compatible with existing Claude installs.
-for arg in "$@"; do
-  if [ "$arg" = "--surface" ]; then
-    exec python3 "$REPO/bin/cos_install.py" "$@"
-  fi
-done
-neutral_config="${XDG_CONFIG_HOME:-$HOME/.config}/chief-of-staff/config.yaml"
-if [ -n "${COS_CONFIG:-}" ] || [ -f "$neutral_config" ]; then
-  surface="$(python3 - "$REPO/bin" <<'PY'
-import sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv[1])
-import cosconfig
-print(cosconfig.PRIMARY_SURFACE)
-PY
-)"
-  exec python3 "$REPO/bin/cos_install.py" --surface "$surface" "$@"
-fi
 CLAUDE_DIR="$HOME/.claude"
 CONFIG="$CLAUDE_DIR/cos-config.yaml"
 FLAGS="$CLAUDE_DIR/needs-input"
