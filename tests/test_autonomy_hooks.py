@@ -30,11 +30,11 @@ class HookTest(unittest.TestCase):
         with open(os.path.join(self.ni, name), "w") as f:
             f.write(json.dumps(obj) if not isinstance(obj, str) else obj)
 
-    def precheck(self, age=0, name="sess1"):
+    def precheck(self, age=0, name="sess1", complete=True):
         d = os.path.join(self.ni, "precheck")
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, name + ".json")
-        open(p, "w").write("{}")
+        open(p, "w").write(json.dumps({"complete": complete}))
         t = time.time() - age
         os.utime(p, (t, t))
 
@@ -135,6 +135,10 @@ class HookTest(unittest.TestCase):
 
     def test_stale_precheck_denied(self):
         self.precheck(age=16 * 60)
+        self.assertEqual(self.decision(self.ask([{"question": FULL, "options": []}])), "deny")
+
+    def test_incomplete_precheck_denied(self):
+        self.precheck(complete=False)
         self.assertEqual(self.decision(self.ask([{"question": FULL, "options": []}])), "deny")
 
     def test_precheck_file_with_local_prefix_counts(self):

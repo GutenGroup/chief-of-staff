@@ -845,7 +845,7 @@ STOP_WORDS = frozenset("the and for with from that this what when where which sh
                        "have has had are was were not you your our any can will".split())
 TEXT_EXT = (".md", ".txt", ".yaml", ".yml")
 DATE_RX = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
-MAX_FILES, MAX_BYTES, BUDGET_S = 400, 400000, 8.0
+MAX_BYTES, BUDGET_S, PER_SOURCE = 400000, 20.0, 60
 
 
 def _walk(path):
@@ -860,68 +860,115 @@ def _walk(path):
 
 
 def precheck_sources(days):
-    """[(path, recent_only)] in search order."""
-    src = []
-    src.append((os.path.join(C.ROOT, "DECISIONS.md"), False))
+    """[(name, [path or folder], recent_only)] in search order: decisions, journal, overlay, reports, knowledge_sources last."""
     ctx = os.path.join(C.ROOT, "Context")
+    dec = [os.path.join(C.ROOT, "DECISIONS.md")]
     for pat in ("*/COO_CHARTER.md", "*/COO_LESSONS.md", "*/DECISIONS*.md", "*/coo/LESSONS*.md", "*/coo/PERSONA*.md"):
-        src += [(f, False) for f in sorted(glob.glob(os.path.join(ctx, pat)))]
-    if os.path.isdir(C.OVERLAY):
-        src += [(f, False) for f in _walk(C.OVERLAY)]
-    ks = C.CONFIG.get("knowledge_sources") or []
-    for k in ([ks] if isinstance(ks, str) else ks):
-        k = os.path.expanduser(str(k))
-        if os.path.exists(k):
-            src += [(f, False) for f in _walk(k)]
+        dec += sorted(glob.glob(os.path.join(ctx, pat)))
+    journal = [os.path.join(C.ROOT, "_Decision_Journal.md")] + sorted(glob.glob(os.path.join(ctx, "*", "*Decision_Journal*.md")))
     rep = os.path.join(C.FLEET, "coo-reports")
     cut = time.time() - days * 86400
+    reports = []
     for f in sorted(glob.glob(os.path.join(rep, "*.md")) + glob.glob(os.path.join(rep, "jobs", "*.md"))):
         try:
             if os.path.getmtime(f) >= cut:
-                src.append((f, True))
+                reports.append(f)
         except OSError:
             pass
-    src.append((os.path.join(C.FLEET, "comms", "LOG.md"), True))
-    seen, out = set(), []
-    for f, r in src:
-        rp = os.path.realpath(f)
-        if rp not in seen and os.path.isfile(f):
-            seen.add(rp)
-            out.append((f, r))
-    return out
+    reports.append(os.path.join(C.FLEET, "comms", "LOG.md"))
+    ks = C.CONFIG.get("knowledge_sources") or []
+    ks = [os.path.expanduser(str(k)) for k in ([ks] if isinstance(ks, str) else ks)]
+    return [("decisions", dec, False), ("journal", journal, False),
+            ("overlay", [C.OVERLAY] if os.path.isdir(C.OVERLAY) else [], False),
+            ("reports", reports, True), ("knowledge_sources", ks, False)]
 
 
-def precheck_search(topic, days=14, deadline=BUDGET_S):
+def _matching_files(paths, words, deadline_at):
+    """(files holding any word, complete). Match first, no file cap: rg when present, a stdlib walk otherwise."""
+    files, complete = [], True
+    for p in paths:
+        if not os.path.exists(p):
+            continue
+        if os.path.isfile(p):
+            files.append(p)
+            continue
+        left = deadline_at - time.time()
+        if shutil.which("rg") and left > 0:
+            cmd = ["rg", "-l", "-i", "-F", "--no-messages", "--max-filesize", str(MAX_BYTES * 5),
+                   "-g", "*.md", "-g", "*.txt", "-g", "*.yaml", "-g", "*.yml"]
+            for w in words:
+                cmd += ["-e", w]
+            try:
+                r = subprocess.run(cmd + ["--", p], capture_output=True, text=True, timeout=left)
+                if r.returncode in (0, 1):
+                    files += sorted(r.stdout.splitlines())
+                    continue
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        for f in _walk(p):  # stdlib fallback
+            if time.time() > deadline_at:
+                complete = False
+                break
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    low = fh.read(MAX_BYTES).lower()
+            except OSError:
+                continue
+            if any(w in low for w in words):
+                files.append(f)
+    return files, complete
+
+
+def precheck_search(topic, days=14, deadline=BUDGET_S, status=None):
+    """Hits ranked by match count then non-future date. status (a dict) gets complete and per-source counts."""
+    status = status if status is not None else {}
+    status.update(complete=True, sources={})
     words = [w for w in dict.fromkeys(re.findall(r"[a-z0-9][a-z0-9'-]{2,}", topic.lower())) if w not in STOP_WORDS]
     if not words:
         return []
     need = 1 if len(words) <= 2 else 2
-    start, hits = time.time(), []
+    deadline_at = time.time() + deadline
+    today = datetime.date.today().isoformat()
     cutoff = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
-    for n, (f, recent) in enumerate(precheck_sources(days)):
-        if n >= MAX_FILES or time.time() - start > deadline:
-            break
-        try:
-            if os.path.getsize(f) > MAX_BYTES * 5:
+    hits, seen = [], set()
+    for name, paths, recent in precheck_sources(days):
+        files, ok = _matching_files(paths, words, deadline_at)
+        status["complete"] &= ok
+        mine = []
+        for f in files:
+            rp = os.path.realpath(f)
+            if rp in seen:
                 continue
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                text = fh.read(MAX_BYTES)
-        except OSError:
-            continue
-        last = None
-        for i, line in enumerate(text.splitlines(), 1):
-            m = DATE_RX.search(line)
-            if m:
-                last = m.group(1)
-            low = line.lower()
-            score = sum(1 for w in words if w in low)
-            if score < need:
+            seen.add(rp)
+            if time.time() > deadline_at:
+                status["complete"] = False
+                break
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read(MAX_BYTES + 1)
+            except OSError:
                 continue
-            date = m.group(1) if m else last
-            if recent and date and date < cutoff:
-                continue
-            hits.append({"file": f, "line": i, "date": date or "", "score": score, "snippet": " ".join(line.split())[:160]})
-    hits.sort(key=lambda h: (h["date"], h["score"]), reverse=True)
+            if len(text) > MAX_BYTES:
+                text = text[:MAX_BYTES]
+                status["complete"] = False  # the rest of this file went unread
+            last = None
+            for i, line in enumerate(text.splitlines(), 1):
+                m = DATE_RX.search(line)
+                if m:
+                    last = m.group(1)
+                low = line.lower()
+                score = sum(1 for w in words if w in low)
+                if score < need:
+                    continue
+                date = m.group(1) if m else last
+                if recent and date and date < cutoff:
+                    continue
+                mine.append({"file": f, "line": i, "date": date if date and date <= today else "", "score": score,
+                             "source": name, "snippet": " ".join(line.split())[:160]})
+        mine.sort(key=lambda h: (h["score"], h["date"]), reverse=True)
+        status["sources"][name] = len(mine)
+        hits += mine[:PER_SOURCE]
+    hits.sort(key=lambda h: (h["score"], h["date"]), reverse=True)
     return hits
 
 
@@ -943,17 +990,21 @@ def cmd_precheck(rest):
         print('usage: cos precheck "<topic>" [--session ID] [--days 14]')
         return 2
     session = session or session_id_env() or "unknown"
-    hits = precheck_search(topic, days)
+    status = {}
+    hits = precheck_search(topic, days, status=status)
     print("precheck: %s -> %d hit(s)" % (topic, len(hits)))
+    if not status["complete"]:
+        print("INCOMPLETE: the search was cut short (time or an unread file); it is not proof and the ask gate will not pass it. Narrow the topic and rerun.")
     for h in hits[:40]:
         print("- %s:%d [%s] %s" % (h["file"], h["line"], h["date"] or "undated", h["snippet"]))
     if len(hits) > 40:
         print("... %d more not shown" % (len(hits) - 40))
-    if not hits:
+    if not hits and status["complete"]:
         print("no recorded decision or note on this topic: read the live source, then decide.")
     safe = re.sub(r"[^\w.-]+", "_", session)[:80]
     atomic_write(os.path.join(FLAGS, "precheck", safe + ".json"), json.dumps(
-        {"topic": topic, "at": now(), "session": session, "hits": len(hits), "top": hits[:15]}, indent=1))
+        {"topic": topic, "at": now(), "session": session, "hits": len(hits), "complete": status["complete"],
+         "sources": status["sources"], "top": hits[:15]}, indent=1))
     return 0
 
 
@@ -1095,9 +1146,18 @@ FINDING_KINDS = ("promise", "question", "stall", "repeat", "goal")
 SPEAKERS = ("owner", "assistant", "peer", "tool")
 BASES = ("goal", "decision", "charter", "owner")
 # A backstop, whatever the label says: steps that destroy, spend or bind are held. A false hit only costs a question.
-HOLD_RX = re.compile(r"\brm\s+-\w*r|force[- ]?push|push\s+(-f\b|--force)|reset\s+--hard|\bdrop\s+(table|database|schema)\b"
-                     r"|\b(delete|destroy|purge|wipe|erase|revoke|pay|purchase|buy)\b|\btransfer\s+(money|funds)\b"
-                     r"|\bsign\s+(the|a|an)\b|\baccept\b.{0,30}\bterms\b", re.I)
+HOLD_RX = re.compile(
+    r"\brm\s+-\w*r|\bforce[- ]?push\w*|\bpush\b.{0,40}(\s-f\b|--force|\s\+\S)|reset\s+--hard"
+    r"|\bdrop\s+(table|database|schema)\b|\btruncat\w*|\bmigrat(e|es|ed|ing|ion|ions)\b"
+    r"|\b(delet|destroy|purg|wip|eras|revok|rotat|purchas|buy|bought)\w*"
+    r"|\b(pay|pays|paid|paying|payment|payments|payout|wire|wires|wired|wiring)\b"
+    r"|\bsend\w*\s+(the\s+)?(money|funds|cash)\b|\btransfer\w*\s+(the\s+)?(money|funds)\b"
+    r"|\b(sign|signs|signed|signing)\s+(the|a|an)\b|\baccept\w*\b|\bgrant(s|ed|ing)?\b"
+    r"|\bmass[- ]?(e-?mail|mail|send|message|text)\w*|\b(e-?mail|message|notify|text)\w*\s+(all\s+|every\s+|our\s+)?customers?\b"
+    r"|\bcustomers?\b", re.I)
+REACHES = ("self", "team", "public", "prod", "money", "access")
+# Where the step lands. These four are held unless the stated basis names that exact step.
+HELD_REACHES = {"prod": "big", "public": "big", "access": "big", "money": "money"}
 
 
 def finding_error(f):
@@ -1119,18 +1179,24 @@ def finding_error(f):
         return "basis owner: needs a quote the owner typed; this one is from %s" % f["speaker"]
     if f.get("size") not in ("small", "big") or not isinstance(f.get("reversible"), bool):
         return "size must be small or big and reversible true or false"
+    if f.get("reach") not in REACHES:
+        return "reach (where the step lands) must be one of %s" % ", ".join(REACHES)
     if f.get("tag") not in (None, "", "legal", "money"):
         return "tag must be legal, money or absent"
     return ""
 
 
 def finding_key(f):
-    return hashlib.sha256(("%s\n%s\n%s" % (f["session"], f["quote"], f["action"])).encode()).hexdigest()[:10]
+    # session + quote only: rewording the action never makes a held or already-run step look new
+    return hashlib.sha256(("%s\n%s" % (f["session"], f["quote"])).encode()).hexdigest()[:10]
 
 
 def lane(f):
     if f.get("tag"):
         return f["tag"]
+    held = HELD_REACHES.get(f["reach"])
+    if held and " ".join(str(f["action"]).lower().split()) not in " ".join(str(f["basis"]).lower().split()):
+        return held
     if (f["size"] == "small" and f["reversible"] and str(f.get("undo") or "").strip()
             and not HOLD_RX.search(str(f["action"]))):
         return "run"
@@ -1162,6 +1228,15 @@ def cmd_actions(rest):
     old = old if isinstance(old, dict) else {}
     held = {k: list(old.get(k) or []) for k in ("big", "legal", "money")}
     run, rejected = [], []
+    ledger_path = os.path.join(FLAGS, "action-ledger.json")
+    done = _read_json(ledger_path, {})
+    done = done if isinstance(done, dict) else {}
+    if rest[:1] == ["done"] and len(rest) > 1:
+        for k in rest[1:]:
+            done[k] = now()
+        atomic_write(ledger_path, json.dumps(done, indent=1))
+        print("actions: recorded %d executed key(s); later runs skip them" % len(rest[1:]))
+        return 0
     if rest[:1] == ["clear"] and len(rest) > 1:
         gone = set(rest[1:])
         held = {k: [h for h in v if h.get("key") not in gone] for k, v in held.items()}
@@ -1180,12 +1255,14 @@ def cmd_actions(rest):
                 continue
             f = dict(f, key=finding_key(f))
             to = lane(f)
+            if f["key"] in done:
+                continue  # already executed: never run it twice, whatever the wording
             if f["key"] in known:
                 continue  # already waiting on the owner: never run it under a new label
             known.add(f["key"])
             (run if to == "run" else held[to]).append(f)
     else:
-        print("usage: cos actions <findings.json> | cos actions clear <key>...")
+        print("usage: cos actions <findings.json> | cos actions clear <key>... | cos actions done <key>...")
         return 2
     out = dict(held, at=now(), run=run, rejected=rejected, packet=big_packet(held["big"]))
     atomic_write(path, json.dumps(out, indent=1))

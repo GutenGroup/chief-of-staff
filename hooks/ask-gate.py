@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """PreToolUse on AskUserQuestion: only [legal], [money] and one [big] packet reach the owner (docs/AUTONOMY.md section 7)."""
+import json
 import os
 import sys
 import time
@@ -22,9 +23,12 @@ def texts(q):
 def precheck_fresh(session):
     for v in A.id_variants(session):
         try:
-            if time.time() - os.path.getmtime(A.ni("precheck", v + ".json")) <= A.PRECHECK_MAX_AGE:
-                return True
-        except OSError:
+            p = A.ni("precheck", v + ".json")
+            if time.time() - os.path.getmtime(p) <= A.PRECHECK_MAX_AGE:
+                with open(p, encoding="utf-8") as fh:
+                    if json.load(fh).get("complete") is True:  # a cut-short search proves nothing
+                        return True
+        except (OSError, ValueError, AttributeError):
             continue
     return False
 

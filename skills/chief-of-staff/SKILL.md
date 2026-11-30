@@ -181,8 +181,8 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
    session twice in 6 h (record in `cos-state.json`).
 5a. **Action queue.** Turn each finding into one action and write them to `$FLAGS/findings.json`:
    `{"findings":[{"kind":"promise","session":"local_...","quote":"...","date":"YYYY-MM-DD","speaker":"assistant",
-   "action":"...","size":"small","reversible":true,"undo":"...","basis":"goal: <file and line>","recommend":"..."}]}`.
-   `basis` starts with `goal:`, `decision:`, `charter:` or `owner:`. `size` is `big` when the action cannot be undone
+   "action":"...","size":"small","reach":"self","reversible":true,"undo":"...","basis":"goal: <file and line>","recommend":"..."}]}`.
+   `reach` is where the step lands: `self`, `team`, `public`, `prod`, `money` or `access`; the last four are held unless `basis` names that exact step. After you run a step, `cos.py actions done <key>` so it is never run twice. `basis` starts with `goal:`, `decision:`, `charter:` or `owner:`. `size` is `big` when the action cannot be undone
    with what the system holds, or reaches production data or many people, or would take over a day to reverse
    (`$COS/docs/AUTONOMY.md` section 5a). Add `"tag":"legal"` or `"money"` for those two. Then run
    `python3 $COS/bin/cos.py actions $FLAGS/findings.json` and follow its output, not your own labels:

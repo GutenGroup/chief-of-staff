@@ -81,6 +81,48 @@ class PrecheckTest(unittest.TestCase):
         self.assertIn("COO_LESSONS.md", r.stdout)
         self.assertIn("COO_CHARTER.md", r.stdout)
 
+    def test_reaches_reports_and_journal_among_many_knowledge_files(self):
+        for i in range(900):
+            self.put(os.path.join(self.notes, "d%d" % (i % 9), "f%03d.md" % i), "filler line %d\n" % i)
+        self.put(os.path.join(self.notes, "zzz", "late.md"), "- 2026-02-01 quokka policy: noted in the notes\n")
+        self.put(os.path.join(self.data, "_Decision_Journal.md"), "- 2026-04-04 quokka policy decided: keep\n")
+        self.put(os.path.join(self.data, "fleet", "coo-reports", "Acme.md"), "## %s\nquokka policy report line\n" % self.today)
+        r = self.cos("precheck", "quokka policy", "--session", "big")
+        for name in ("_Decision_Journal.md", "Acme.md", "late.md"):
+            self.assertIn(name, r.stdout)
+        lines = [l for l in r.stdout.splitlines() if l.startswith("- ")]
+        self.assertIn("late.md", lines[-1])  # knowledge_sources searched last, oldest date
+        self.assertTrue(json.load(open(os.path.join(self.ni, "precheck", "big.json")))["complete"])
+
+    def test_future_dates_rank_last_and_stdlib_fallback_matches(self):
+        self.put(os.path.join(self.data, "DECISIONS.md"), "- 2099-01-01 quokka policy typo date\n- 2026-01-01 quokka policy real\n")
+        r = self.cos("precheck", "quokka policy", env={"PATH": "/nonexistent"})  # no rg
+        lines = [l for l in r.stdout.splitlines() if l.startswith("- ")]
+        self.assertIn("2026-01-01", lines[0])
+
+    def test_truncated_search_is_incomplete(self):
+        sys.path.insert(0, os.path.join(HERE, "bin"))
+        env = dict(os.environ)
+        os.environ["HOME"] = self.home
+        try:
+            import importlib
+            import cosconfig
+            import cos
+            importlib.reload(cosconfig)
+            importlib.reload(cos)
+            st = {}
+            self.put(os.path.join(self.notes, "a.md"), "quokka policy\n")
+            cos.precheck_search("quokka policy", deadline=-1, status=st)
+            self.assertFalse(st["complete"])
+            big = os.path.join(self.notes, "big.md")
+            self.put(big, "quokka policy\n" + "x" * (cos.MAX_BYTES + 10))
+            st = {}
+            cos.precheck_search("quokka policy", status=st)
+            self.assertFalse(st["complete"])
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+
     def test_usage(self):
         self.assertEqual(self.cos("precheck", ok=False).returncode, 2)
 
