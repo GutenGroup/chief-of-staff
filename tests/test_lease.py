@@ -1,0 +1,172 @@
+"""Tests for `cos.py lease`. Scratch HOME per test; two devices = two config files over one shared fleet folder.
+Run: python3 -m unittest discover -s tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COS = os.path.join(HERE, "bin", "cos.py")
+JOB = "coo-acme"
+
+
+class LeaseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.fleet = os.path.join(self.home, "shared")
+        os.makedirs(os.path.join(self.home, ".claude", "needs-input"))
+        self.cfgs = {}
+        for dev, mode in (("alpha", "lead"), ("beta", "member"), ("gamma", "member")):
+            self.cfgs[dev] = self.cfg(dev, mode)
+        self.cfgs["solo"] = self.cfg("solo", "single")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cfg(self, dev, mode):
+        path = os.path.join(self.home, dev + ".yaml")
+        with open(path, "w") as f:
+            f.write('data_root: %s/data-%s\nfleet_mode: %s\nfleet_dir: %s\nmachine_id: %s\nlead_machine: alpha\n'
+                    % (self.home, dev, mode, self.fleet, dev))
+        return path
+
+    def env(self, dev):
+        env = dict(os.environ, HOME=self.home, COS_NO_OPEN="1", COS_CONFIG=self.cfgs[dev], COS_LEASE_SETTLE="0")
+        for k in list(env):
+            if k.startswith(("CLAUDE_", "CODEX_")):
+                del env[k]
+        return env
+
+    def run_lease(self, dev, *args):
+        return subprocess.run([sys.executable, COS, "lease"] + list(args), capture_output=True, text=True,
+                              env=self.env(dev))
+
+    def popen(self, dev, *args):
+        return subprocess.Popen([sys.executable, COS, "lease"] + list(args), stdout=subprocess.PIPE, text=True,
+                                env=self.env(dev))
+
+    def folder(self):
+        return os.path.join(self.fleet, "state", "leases", JOB)
+
+    def claim_file(self, dev):
+        return os.path.join(self.folder(), dev + ".json")
+
+    def age(self, dev, minutes):
+        d = json.load(open(self.claim_file(dev)))
+        d["heartbeat"] = time.time() - minutes * 60
+        json.dump(d, open(self.claim_file(dev), "w"))
+
+    def test_take_then_renew(self):
+        r = self.run_lease("alpha", "take", JOB)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        d = json.load(open(self.claim_file("alpha")))
+        self.assertEqual(d["device"], "alpha")
+        self.age("alpha", 10)
+        old = json.load(open(self.claim_file("alpha")))["heartbeat"]
+        r = self.run_lease("alpha", "take", JOB)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("renewed", r.stdout)
+        new = json.load(open(self.claim_file("alpha")))
+        self.assertGreater(new["heartbeat"], old + 500)
+        self.assertEqual(new["claimed"], d["claimed"])
+
+    def test_skip_on_live_holder_and_no_write(self):
+        self.run_lease("alpha", "take", JOB)
+        r = self.run_lease("beta", "take", JOB)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertFalse(os.path.exists(self.claim_file("beta")))
+
+    def test_failover_after_stale_heartbeat_in_one_tick_and_logged(self):
+        self.run_lease("alpha", "take", JOB)
+        self.age("alpha", 61)
+        r = self.run_lease("beta", "take", JOB)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("taken over", r.stdout)
+        ledger = open(os.path.join(self.home, ".claude", "needs-input", "ask-ledger.jsonl")).read()
+        self.assertIn("took the %s lease" % JOB, ledger)
+        self.age("alpha", 59)  # not stale: no takeover
+        self.run_lease("alpha", "release", JOB)
+        self.run_lease("beta", "release", JOB)
+        self.run_lease("alpha", "take", JOB)
+        self.age("alpha", 59)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 1)
+
+    def test_returning_main_does_not_take_back(self):
+        self.run_lease("alpha", "take", JOB)
+        self.age("alpha", 120)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 0)
+        r = self.run_lease("alpha", "take", JOB)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 0)
+        self.run_lease("beta", "release", JOB)
+        self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 0)
+
+    def test_two_claimants_at_once_give_one_winner(self):
+        for _ in range(3):
+            self.run_lease("beta", "release", JOB)
+            self.run_lease("gamma", "release", JOB)
+            self.run_lease("alpha", "release", JOB)
+            env = {"COS_LEASE_SETTLE": "1.5"}
+            procs = []
+            for dev in ("beta", "gamma"):
+                e = self.env(dev)
+                e.update(env)
+                procs.append(subprocess.Popen([sys.executable, COS, "lease", "take", JOB], stdout=subprocess.PIPE,
+                                              text=True, env=e))
+            codes = sorted(p.wait() for p in procs)
+            self.assertEqual(codes, [0, 1])
+            self.assertEqual(len(os.listdir(self.folder())), 1)
+
+    def test_lead_wins_a_same_moment_race(self):
+        procs = []
+        for dev in ("beta", "alpha"):
+            e = self.env(dev)
+            e["COS_LEASE_SETTLE"] = "1.5"
+            procs.append((dev, subprocess.Popen([sys.executable, COS, "lease", "take", JOB], stdout=subprocess.PIPE,
+                                                text=True, env=e)))
+        codes = {d: p.wait() for d, p in procs}
+        self.assertEqual(codes, {"alpha": 0, "beta": 1})
+
+    def test_conflicted_copy_and_malformed_skip(self):
+        self.run_lease("alpha", "take", JOB)
+        copy = os.path.join(self.folder(), "alpha (conflicted copy 2026-11-30).json")
+        with open(copy, "w") as f:
+            f.write(open(self.claim_file("alpha")).read())
+        for dev in ("alpha", "beta"):
+            self.assertEqual(self.run_lease(dev, "take", JOB).returncode, 3)
+        os.remove(copy)
+        self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 0)
+        with open(self.claim_file("gamma"), "w") as f:
+            f.write("{not json")
+        self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 3)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 3)
+
+    def test_interactive_always_runs_and_never_claims(self):
+        self.run_lease("alpha", "take", JOB)
+        r = self.run_lease("beta", "take", JOB, "--interactive")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("delegate", r.stdout)
+        self.assertFalse(os.path.exists(self.claim_file("beta")))
+        os.remove(self.claim_file("alpha"))
+        self.assertEqual(self.run_lease("beta", "take", JOB, "--interactive").returncode, 0)
+        self.assertEqual(len(os.listdir(self.folder())), 0)
+
+    def test_single_mode_unaffected(self):
+        r = self.run_lease("solo", "take", JOB)
+        self.assertEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.fleet, "state")))
+        self.assertEqual(self.run_lease("solo", "take", JOB).returncode, 0)
+
+    def test_usage_and_status(self):
+        self.assertEqual(self.run_lease("alpha", "take").returncode, 2)
+        self.assertEqual(self.run_lease("alpha", "take", "../x").returncode, 2)
+        self.run_lease("alpha", "take", JOB)
+        self.assertIn("live", self.run_lease("beta", "status").stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
