@@ -98,7 +98,7 @@ Missing `coo/` files: `python3 ~/.claude/chief-of-staff/bin/coo_onboard.py <Proj
 
 A pass with no change writes nothing and sends nothing.
 Fleet mode first (docs/LEASES.md): a recurring pass starts with
-`python3 ~/.claude/chief-of-staff/bin/cos.py lease take coo-<Project>`. Exit 1 or 3 = another device holds the project
+`python3 ~/.claude/chief-of-staff/bin/cos.py lease take coo-<Project> --every 180` (use the real loop interval in minutes if it differs). Exit 1 or 3 = another device holds the project
 or the claim is contested: end the pass, write nothing. Exit 0 or single mode = continue. A COO the owner starts by hand
 runs with `--interactive` (always continues); when the output says another device holds the lease, work as its
 delegate and append to the same project report file.

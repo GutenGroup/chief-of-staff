@@ -161,6 +161,45 @@ class LeaseTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.fleet, "state")))
         self.assertEqual(self.run_lease("solo", "take", JOB).returncode, 0)
 
+    def test_interval_claim_stale_after_twice_interval(self):
+        self.run_lease("alpha", "take", JOB, "--every", "180")
+        self.assertEqual(json.load(open(self.claim_file("alpha")))["interval"], 180)
+        for m in (90, 300):
+            self.age("alpha", m)
+            self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 1, m)
+        self.age("alpha", 361)
+        r = self.run_lease("beta", "take", JOB, "--every", "180")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("taken over", r.stdout)
+
+    def test_short_interval_and_missing_interval_use_the_60_minute_floor(self):
+        self.run_lease("alpha", "take", JOB, "--every", "30")
+        self.age("alpha", 59)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 1)
+        self.age("alpha", 61)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 0)
+        d = json.load(open(self.claim_file("beta")))
+        d.pop("interval", None)
+        d["heartbeat"] = time.time() - 61 * 60
+        json.dump(d, open(self.claim_file("beta"), "w"))
+        self.assertEqual(self.run_lease("gamma", "take", JOB).returncode, 0)
+
+    def test_malformed_interval_is_contested_and_status_shows_rule(self):
+        self.run_lease("alpha", "take", JOB, "--every", "180")
+        d = json.load(open(self.claim_file("alpha")))
+        self.assertAlmostEqual(d["expires"] - d["heartbeat"], 360 * 60, delta=1)
+        self.assertIn("stale after 360 min", self.run_lease("beta", "status").stdout)
+        d["interval"] = "soon"
+        json.dump(d, open(self.claim_file("alpha"), "w"))
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 3)
+        self.assertEqual(self.run_lease("alpha", "take", "--every", "abc", JOB).returncode, 2)
+
+    def test_default_settle_is_30_seconds(self):
+        sys.path.insert(0, os.path.join(HERE, "bin"))
+        import cos_lease
+        os.environ.pop("COS_LEASE_SETTLE", None)
+        self.assertEqual(cos_lease.settle_s(), 30.0)
+
     def test_usage_and_status(self):
         self.assertEqual(self.run_lease("alpha", "take").returncode, 2)
         self.assertEqual(self.run_lease("alpha", "take", "../x").returncode, 2)

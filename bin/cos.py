@@ -71,7 +71,7 @@ Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folde
   cos.py run-jobs [--all]           run the next queued job (--all: every one) with `claude -p`, cheapest model that fits
   cos.py merge-briefs               front desk: merge every machine's brief into <fleet>/status/fleet-brief.json
 
-  cos.py lease take <job> [--interactive]   leases (docs/LEASES.md): every recurring run takes or renews its job's lease first.
+  cos.py lease take <job> [--every <min>] [--interactive]   leases (docs/LEASES.md): every recurring run takes or renews its job's lease first.
                                     exit 0 RUN, 1 SKIP (another device holds it), 3 CONTESTED (skip); single mode: always RUN
   cos.py lease release <job> [--device M] | status [<job>]
 

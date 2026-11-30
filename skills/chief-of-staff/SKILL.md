@@ -115,10 +115,10 @@ and the title of every VP and COO. Compare the live sessions against it.
 
 **Lease first (fleet mode; docs/LEASES.md).** Every Chief of Staff and COO on any device is a full delegate; a lease,
 not rank, stops a double run. At the start of every recurring run (loop tick, inventory, scheduled run) run
-`python3 $COS/bin/cos.py lease take chief-of-staff` (inventory: `chief-of-staff-inventory`). Exit 0 = continue;
+`python3 $COS/bin/cos.py lease take chief-of-staff --every 30` (inventory: `chief-of-staff-inventory`; always pass the job's real loop interval in minutes). Exit 0 = continue;
 exit 1 (live holder elsewhere) or 3 (contested or unreadable claim) = end the run, writing nothing. Single mode always
 continues. A run the owner starts here is interactive: `lease take chief-of-staff --interactive` always continues
-(and says when it is a delegate). A holder silent for 60 minutes is replaced by the next device to run; the command
+(and says when it is a delegate). A holder silent for max(60 minutes, 2 x its `--every` interval) is replaced by the next device to run; the command
 logs it with `cos.py decided`. A returning lead does not take it back until the holder releases
 (`cos.py lease release <job>`) or the owner says so.
 

@@ -2,9 +2,11 @@
 """cos_lease.py - leases for recurring runs (fleet mode). Every Chief of Staff and COO on any device is a full delegate;
 double runs are prevented by a lease per recurring job, not by rank.
 
-  cos.py lease take <job> [--interactive]   RUN (exit 0) = this device holds the lease (taken or renewed): do the run
+  cos.py lease take <job> [--every <minutes>] [--interactive]   RUN (exit 0) = this device holds the lease (taken or renewed): do the run
                                             SKIP (exit 1) = another device holds it with a fresh heartbeat
                                             CONTESTED (exit 3) = a conflicted copy, an unreadable or a malformed claim: skip
+                                            --every: this job's loop interval, stored in the claim; the claim is stale after
+                                            max(60 min, 2 x interval), read from the claim itself on every device
                                             --interactive: the owner started this here; always runs, never claims. When
                                             another device holds the lease it says so: work as its delegate (same report file)
   cos.py lease release <job> [--device M]   give the lease up (--device: the owner frees another device's claim)
@@ -21,8 +23,8 @@ import time
 
 import cosconfig as C
 
-STALE_S = 60 * 60          # 2 ticks of the 30-minute loop: older than this, any device may take over
-SETTLE_S = 3.0             # the shared folder has no atomic lock: wait for sync, then re-read before acting
+STALE_S = 60 * 60          # floor: a claim is stale after max(this, 2 x its stored interval)
+SETTLE_S = 30.0            # the shared folder has no atomic lock: wait for sync, then re-read before acting
 NAME_RX = re.compile(r"^[\w][\w.-]*$", re.A)
 FILE_RX = re.compile(r"^[\w-]+\.json$", re.A)
 
@@ -67,6 +69,10 @@ def read_claims(folder):
             d["heartbeat"] = float(d["heartbeat"])
             d["claimed"] = float(d["claimed"])
             d["holder"] = str(d.get("holder") or "")
+            if d.get("interval") is not None:   # absent = 60 minutes; present but bad = contested
+                iv = d["interval"]
+                if isinstance(iv, bool) or not isinstance(iv, (int, float)) or not 0 < iv < 1e7 or iv != iv:
+                    raise ValueError("bad interval")
         except (OSError, ValueError, KeyError, TypeError):
             contested = contested or "unreadable or malformed claim %s" % n
             continue
@@ -74,8 +80,13 @@ def read_claims(folder):
     return claims, contested
 
 
+def stale_s(d):
+    """Seconds without a heartbeat after which this claim is stale: judged from the interval stored in the claim."""
+    return max(STALE_S, 2 * 60 * d["interval"]) if d.get("interval") else STALE_S
+
+
 def live(d, t):
-    return t - d["heartbeat"] < STALE_S
+    return t - d["heartbeat"] < stale_s(d)
 
 
 def order(d, lead):
@@ -102,11 +113,12 @@ def log_decided(text):
 
 
 def fmt(job, d, t):
-    return "%s: device %s, holder %s, heartbeat %d min ago, %s" % (
-        job, d["device"], d["holder"] or "-", (t - d["heartbeat"]) // 60, "live" if live(d, t) else "stale")
+    return "%s: device %s, holder %s, heartbeat %d min ago, stale after %d min, %s" % (
+        job, d["device"], d["holder"] or "-", (t - d["heartbeat"]) // 60, stale_s(d) // 60,
+        "live" if live(d, t) else "stale")
 
 
-def take(job, interactive=False):
+def take(job, interactive=False, every=None):
     if C.MODE == "single":
         print("RUN: single mode, no lease")
         return 0
@@ -132,13 +144,15 @@ def take(job, interactive=False):
         return 1
     mine = claims.get(me)
     if h and mine and live(mine, t):   # renew; the claim time stays so the order never changes
-        mine.update(heartbeat=t, holder=holder_label or mine["holder"])
+        mine.update(heartbeat=t, holder=holder_label or mine["holder"], interval=every)
+        mine["expires"] = t + stale_s(mine)
         write_claim(folder, mine)
         print("RUN: %s renewed" % job)
         return 0
     # Vacant, or every other claim stale: claim it, settle, re-read. The lead wins a same-moment race.
     stale_others = [d for k, d in claims.items() if k != me]
-    claim = {"job": job, "device": me, "holder": holder_label, "claimed": t, "heartbeat": t, "expires": t + STALE_S}
+    claim = {"job": job, "device": me, "holder": holder_label, "claimed": t, "heartbeat": t, "interval": every}
+    claim["expires"] = t + stale_s(claim)
     write_claim(folder, claim)
     time.sleep(settle_s())
     claims, bad = read_claims(folder)
@@ -152,7 +166,7 @@ def take(job, interactive=False):
         _drop(folder, me)
         print("SKIP: %s went to device %s in the same moment" % (job, h["device"] if h else "?"))
         return 1
-    took = [d for d in stale_others if t - d["heartbeat"] >= STALE_S]
+    took = [d for d in stale_others if not live(d, t)]
     if took:
         old = max(took, key=lambda d: d["heartbeat"])
         log_decided("took the %s lease from device %s (no heartbeat for %d min) | cos lease take | "
@@ -212,6 +226,18 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     interactive = "--interactive" in rest
     rest = [a for a in rest if a != "--interactive"]
+    every = None
+    if "--every" in rest:
+        i = rest.index("--every")
+        try:
+            every = float(rest[i + 1])
+            if not 0 < every < 1e7:
+                raise ValueError
+        except (IndexError, ValueError):
+            print(__doc__)
+            return 2
+        every = int(every) if every == int(every) else every
+        rest = rest[:i] + rest[i + 2:]
     device = C.MACHINE
     if "--device" in rest:
         i = rest.index("--device")
@@ -227,7 +253,7 @@ def main(argv):
     if not job:
         print("usage: cos lease %s <job>" % cmd)
         return 2
-    return take(job, interactive) if cmd == "take" else release(job, device)
+    return take(job, interactive, every) if cmd == "take" else release(job, device)
 
 
 if __name__ == "__main__":
