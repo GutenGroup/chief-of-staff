@@ -60,6 +60,25 @@ class GateTest(unittest.TestCase):
                "## Goal 3: undated\n- Status: on track\n")
         self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Goal 1: fresh"])
 
+    def test_numbered_goals_with_status_line(self):
+        txt = ("# Goals\n1. Ship alpha\n   - Status: on track (2026-11-28)\n2. Old one\n   - Status: at risk (2026-11-01)\n"
+               "3. Undated\n   - Status: on track\n4. No status\n5. Next fresh\n\n  - Status: done (2026-11-30)\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Ship alpha", "Next fresh"])
+
+    def test_numbered_goals_inline_status(self):
+        txt = ("1. Ship alpha - Status: on track (2026-11-28)\n2. Old one. Status: at risk (2026-11-01)\n"
+               "3. Undated Status: on track\n4. Plain item\n5. Fresh, Status: done (2026-11-30)\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Ship alpha", "Fresh"])
+
+    def test_numbered_steps_inside_heading_goal_are_not_goals(self):
+        txt = ("## Goal 1: real\n1. step one\n   - Status: on track (2026-11-29)\n2. step two Status: ok (2026-11-29)\n"
+               "- Status: on track (2026-11-28)\n3. late step\n   - Status: ok (2026-11-29)\n"
+               "## Goal 2: stale\n1. a step\n- Status: at risk (2026-11-01)\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Goal 1: real"])
+
+    def test_missing_goals_file_unchanged(self):
+        self.assertEqual(G.fresh_goals("", datetime.date(2026, 11, 30)), [])
+
     def test_cli_exit_codes(self):
         cos_py = os.path.join(HERE, "bin", "cos.py")
         r = subprocess.run([sys.executable, cos_py, "gate", "archive", "--idle-hours", "10"], capture_output=True, text=True)
