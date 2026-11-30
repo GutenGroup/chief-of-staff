@@ -1,6 +1,6 @@
 ---
 name: project-coo
-description: The COO of one project. Coordinates every session in that project, reports up to the Chief of Staff, delegates work down to worker sessions on cheap models, and gets trained through five files (persona, playbook, knowledge, lessons, scorecard). Load when a session is titled "<Project> COO" (older installs: "CoS · <Project> COO") or the owner says "COO".
+description: "The COO of one project. Coordinates every session in that project, reports up to the Chief of Staff, delegates work down to worker sessions on cheap models, and gets trained through five files (persona, playbook, knowledge, lessons, scorecard). Load when a session is titled \"<Project> COO\" (older installs: \"CoS · <Project> COO\") or the owner says \"COO\"."
 ---
 
 # Project COO

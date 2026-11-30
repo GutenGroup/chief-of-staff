@@ -1,6 +1,6 @@
 ---
 name: helm
-description: Helm is the operating model behind the Chief of Staff: the owner sets direction, the Chief of Staff and one COO per project turn it into verified goals and a short daily report. Use when setting or reviewing goals, writing a COO charter, or changing how the Chief of Staff system itself works.
+description: "Helm is the operating model behind the Chief of Staff: the owner sets direction, the Chief of Staff and one COO per project turn it into verified goals and a short daily report. Use when setting or reviewing goals, writing a COO charter, or changing how the Chief of Staff system itself works."
 ---
 
 # Helm

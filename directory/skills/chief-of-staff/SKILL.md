@@ -1,6 +1,6 @@
 ---
 name: chief-of-staff
-description: The owner's Chief of Staff over every Claude Code session on this computer. Each run it checks which sessions really wait on the owner (and clears false "needs input" flags), works out what each COO and running session is doing, nudges stalled work, routes new work to the right COO, and writes the brief the Workspace panel shows. Use when the session titled "⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐" (older installs: "Chief of Staff") wakes on its loop, or when the owner asks "what's cooking", "who is working on what", "what needs me", "chief of staff".
+description: "The owner's Chief of Staff over every Claude Code session on this computer. Each run it checks which sessions really wait on the owner (and clears false \"needs input\" flags), works out what each COO and running session is doing, nudges stalled work, routes new work to the right COO, and writes the brief the Workspace panel shows. Use when the session titled \"⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐\" (older installs: \"Chief of Staff\") wakes on its loop, or when the owner asks \"what's cooking\", \"who is working on what\", \"what needs me\", \"chief of staff\"."
 ---
 
 # Chief of Staff
