@@ -165,46 +165,9 @@ GPT_RULES = """
 
 ## Role projects and scheduled runs
 
-- Across AI surfaces you are the same role, with the same canonical goals, decisions, persona and lessons. Load the
-  role project's current records and owner-specific overlay. Authority follows the owner's authorization and standing
-  rules, not an AI provider's name. A role project is a container, not proof a chat or schedule is running.
-- Every enabled surface is a full delegate. The preferred primary is the front desk, never a rank. Any enabled
-  authorized surface may claim unassigned work. One owner executes each work item. Before execution, claim it through
-  the configured atomic board or fleet coordinator and verify acceptance. Respect live claims and assignments;
-  recurring runs share a stable job ID and next-due lease, so neither simultaneous nor sequential duplicate passes run.
-  If no supported claim is available, route execution to its recorded owner. A synced local file is not a distributed lock.
-- On authorized first activation, use the included local runtime installer and native tools to provision the
-  standing roles, approved workspace grouping, persistence and one maintenance schedule. Do the setup and verify
-  actual role turns, native project membership and a real scheduled pass; installing files alone is not activation.
-  Reuse existing identities and working configuration. Never ask the owner to do routine setup you can execute.
-  Consume the installer activation request with `cos runtime activate`: capture actual complete workspace/chat/scheduler
-  inventory, execute the first action through supported native tools, persist source receipts in the existing role
-  registry, refresh readback and repeat. The configured host adapter can execute the same loop. Pending asynchronous
-  creation yields to readback without duplicate creation. Meaningful class probes run and are checked before approval;
-  each normal turn has its own task-bound settings and shared claim. Verify an actual scheduled run before completion.
-  When native role persistence or scheduling is unavailable, continue automatically through the installed
-  `bin/cos_cli_host.py install --surface <actual-surface> --output <receipt>` controller. It provides resumable CLI
-  sessions and one OS schedule, with explicit CLI coverage rather than native sidebar claims. Preserve an existing
-  native registry, authentication, settings and nesting guards. Verify actual role output and an OS-owned scheduled
-  tick; a loaded timer is not activation. Missing controller support is implementation work for the Plugin COO.
-- Before each dispatch, classify the actual task and persist a policy selection with task identity. Refresh actual
-  provider model/effort catalogs when stale; new canonical models or efforts remain candidates until meaningful
-  quality validation passes. Mutable aliases and inherited conversation defaults are not owner choices. Apply the
-  selected settings through supported native controls and audit actual observed settings afterward. Missing setting
-  controls or observations remain explicit gaps; web/cloud surfaces never inherit local runtime capabilities.
-- Use the surface's native tools, chats and scheduling when authorized. Keep shared decisions and lessons canonical;
-  write execution reports and runtime state under separate surface names, preserving concurrent changes.
-- Native organization is maintained from the approved workspace layout and recorded role/worker ownership. The Chief
-  refreshes the native project and paginated active-thread inventory on each pass, uses `codex-organize` to identify
-  placement drift, applies supported native move operations, and verifies correlated tool receipts against fresh
-  native readback. COOs register each new worker under its owning role so the next pass can file it correctly.
-  Keep leadership roles together, business and related growth roles together, and preserve archived history.
-  Reuse existing project identities and names from the approved mapping; never infer ownership from a chat title.
-  On macOS, an observed official `codex app PATH` capability can open an approved existing workspace root for a
-  missing project. Record the accepted CLI receipt, poll the native catalog asynchronously, and reuse its canonical
-  root match before filing chats. Exit 0 is not creation proof; an early unchanged catalog is not proof of failure.
-  Never reopen a pending workspace or infer a block from the absence of a direct create tool. Native rename/delete
-  limits never permit app-database edits or source-project guard bypass. Native mode keeps obsolete registries gone.
+- Inside a role project (its AGENTS.md says "Codex mirror"), that file's limits win over this skill: you act only while
+  the owner works with you there; the lead assistant alone runs scheduled work, sends and merges; you read and write
+  the same role files and keep no copy of your own.
 - A scheduled report-only run reads and reports. It nudges nobody, changes nothing and asks nothing; the script that
   started it writes the report line.
 
@@ -271,37 +234,11 @@ Role skills for running many work streams like a small company: a Chief of Staff
 one COO per project and the Helm operating model. The `chief-of-staff` app ({mcp}) adds three read-only tools: explain
 a role, show a demo brief, and point to the open source install. It holds no user data.
 
-## Local Codex runtime (included)
-
-The package includes the local helper scripts, templates, documentation and role instructions in `runtime/`.
-It needs Python 3 and the local Codex app, with no repository clone or other assistant installation:
-
-```sh
-python3 /absolute/path/to/this/plugin/runtime/bin/cos_install.py --surface codex --yes
-```
-
-This creates shared configuration under `~/.config/chief-of-staff/` and copies the runtime there so package updates
-do not break it. It preserves existing records and configuration. It never enables hooks, changes permissions or
-pretends that installing files starts chats or schedules. The native adapter then starts and verifies the roles.
-See `runtime/docs/CODEX.md` for shared identity and operational setup.
-
-In a cloud chat without local execution these bundled files are documentation, not a running local service. The
-three read-only app tools still have no access to private records, scheduling, or local execution.
+With the full install (a clone of the source repository) the same roles also run on Codex: `cos.py codex-sync` makes
+one project per role, and `cos.py codex-schedule` runs a report-only Chief of Staff pass: {repo}/blob/main/docs/CODEX.md
 
 Version {v}. License: MIT. Made by Guten Group, {home}. Source: {repo}
 """
-
-
-def local_runtime(dest):
-    """Ship portable local helpers; no checkout, machine paths or dependency links."""
-    runtime = os.path.join(dest, "runtime")
-    for name in ("bin", "templates", "docs", "skills", "agents", "assets", "launchd", "hooks"):
-        shutil.copytree(os.path.join(ROOT, name), os.path.join(runtime, name),
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
-    for name in ("VERSION", "LICENSE", "config.example.yaml", "install.sh"):
-        shutil.copy2(os.path.join(ROOT, name), os.path.join(runtime, name))
-    # Local helpers resolve the neutral role edition relative to their runtime root.
-    shutil.copytree(os.path.join(dest, "skills"), os.path.join(runtime, "chatgpt", "skills"))
 
 
 def build_chatgpt(dest):
@@ -408,7 +345,6 @@ def build_chatgpt(dest):
     }
     write(os.path.join(dest, "plugin.json"), json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     write(os.path.join(dest, "README.md"), GPT_README.format(mcp=MCP_URL, v=v, home=HOME, repo=REPO))
-    local_runtime(dest)
     dist = os.path.join(dest, "dist")
     os.makedirs(dist, exist_ok=True)
     for old in os.listdir(dist):
@@ -422,7 +358,7 @@ def build_chatgpt(dest):
                 z.write(full, os.path.relpath(full, dest))
     with zipfile.ZipFile(zpath) as z:
         for n in z.namelist():
-            if not n.startswith("runtime/") and re.search(r"claude", z.read(n).decode("utf-8", "ignore"), re.I) and n.endswith((".md", ".json")):
+            if re.search(r"claude", z.read(n).decode("utf-8", "ignore"), re.I) and n.endswith((".md", ".json")):
                 raise SystemExit("chatgpt edition names another assistant in %s" % n)
 
 
@@ -432,8 +368,7 @@ def problems(dest):
         if os.sep + "dist" in base[len(dest):]:
             continue
         for f in files:
-            local = os.path.relpath(base, dest).split(os.sep)[0] == "runtime"
-            if not f.endswith(ALLOWED + ((".py", ".sh", ".plist") if local else ())) and not (local and f in ("VERSION", "LICENSE")):
+            if not f.endswith(ALLOWED):
                 out.append("not allowed: %s" % os.path.relpath(os.path.join(base, f), ROOT))
             if f in ("CLAUDE.md", "AGENTS.md"):
                 out.append("not allowed: %s" % f)

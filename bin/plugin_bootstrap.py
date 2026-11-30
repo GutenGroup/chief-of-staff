@@ -26,10 +26,7 @@ def main():
     root = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     home = os.path.expanduser("~")
     claude = os.path.join(home, ".claude")
-    os.environ["COS_SURFACE"] = "claude"
-    # Respect the neutral/explicit configuration rather than publishing a shadow legacy config.
-    import cosconfig as C
-    flags = C.STATE
+    flags = os.path.join(claude, "needs-input")
     os.makedirs(flags, exist_ok=True)
     link = os.path.join(claude, "chief-of-staff")
     if os.path.islink(link) or not os.path.exists(link):
@@ -50,9 +47,8 @@ def main():
         if not os.path.exists(p):
             with open(p, "w") as f:
                 f.write(text)
-    cfg = C.config_path()
+    cfg = os.path.join(claude, "cos-config.yaml")
     if not os.path.exists(cfg):
-        os.makedirs(os.path.dirname(cfg), exist_ok=True)
         shutil.copyfile(os.path.join(root, "config.example.yaml"), cfg)
     done = os.path.join(flags, ".cos-init-done")
     # init is idempotent: it runs once per plugin version, so roles added in an update appear without a reinstall;
@@ -67,8 +63,7 @@ def main():
         done_v = None
     if done_v != version:
         r = subprocess.run([sys.executable, os.path.join(root, "bin", "cos.py"), "init"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=home,
-                           env=dict(os.environ, COS_SURFACE="claude"))
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=home)
         if r.returncode == 0:
             with open(done, "w") as f:
                 f.write(version + "\n")

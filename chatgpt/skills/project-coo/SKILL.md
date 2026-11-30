@@ -37,46 +37,9 @@ You own one project. Keep its goals for the month, its decisions and its facts w
 
 ## Role projects and scheduled runs
 
-- Across AI surfaces you are the same role, with the same canonical goals, decisions, persona and lessons. Load the
-  role project's current records and owner-specific overlay. Authority follows the owner's authorization and standing
-  rules, not an AI provider's name. A role project is a container, not proof a chat or schedule is running.
-- Every enabled surface is a full delegate. The preferred primary is the front desk, never a rank. Any enabled
-  authorized surface may claim unassigned work. One owner executes each work item. Before execution, claim it through
-  the configured atomic board or fleet coordinator and verify acceptance. Respect live claims and assignments;
-  recurring runs share a stable job ID and next-due lease, so neither simultaneous nor sequential duplicate passes run.
-  If no supported claim is available, route execution to its recorded owner. A synced local file is not a distributed lock.
-- On authorized first activation, use the included local runtime installer and native tools to provision the
-  standing roles, approved workspace grouping, persistence and one maintenance schedule. Do the setup and verify
-  actual role turns, native project membership and a real scheduled pass; installing files alone is not activation.
-  Reuse existing identities and working configuration. Never ask the owner to do routine setup you can execute.
-  Consume the installer activation request with `cos runtime activate`: capture actual complete workspace/chat/scheduler
-  inventory, execute the first action through supported native tools, persist source receipts in the existing role
-  registry, refresh readback and repeat. The configured host adapter can execute the same loop. Pending asynchronous
-  creation yields to readback without duplicate creation. Meaningful class probes run and are checked before approval;
-  each normal turn has its own task-bound settings and shared claim. Verify an actual scheduled run before completion.
-  When native role persistence or scheduling is unavailable, continue automatically through the installed
-  `bin/cos_cli_host.py install --surface <actual-surface> --output <receipt>` controller. It provides resumable CLI
-  sessions and one OS schedule, with explicit CLI coverage rather than native sidebar claims. Preserve an existing
-  native registry, authentication, settings and nesting guards. Verify actual role output and an OS-owned scheduled
-  tick; a loaded timer is not activation. Missing controller support is implementation work for the Plugin COO.
-- Before each dispatch, classify the actual task and persist a policy selection with task identity. Refresh actual
-  provider model/effort catalogs when stale; new canonical models or efforts remain candidates until meaningful
-  quality validation passes. Mutable aliases and inherited conversation defaults are not owner choices. Apply the
-  selected settings through supported native controls and audit actual observed settings afterward. Missing setting
-  controls or observations remain explicit gaps; web/cloud surfaces never inherit local runtime capabilities.
-- Use the surface's native tools, chats and scheduling when authorized. Keep shared decisions and lessons canonical;
-  write execution reports and runtime state under separate surface names, preserving concurrent changes.
-- Native organization is maintained from the approved workspace layout and recorded role/worker ownership. The Chief
-  refreshes the native project and paginated active-thread inventory on each pass, uses `codex-organize` to identify
-  placement drift, applies supported native move operations, and verifies correlated tool receipts against fresh
-  native readback. COOs register each new worker under its owning role so the next pass can file it correctly.
-  Keep leadership roles together, business and related growth roles together, and preserve archived history.
-  Reuse existing project identities and names from the approved mapping; never infer ownership from a chat title.
-  On macOS, an observed official `codex app PATH` capability can open an approved existing workspace root for a
-  missing project. Record the accepted CLI receipt, poll the native catalog asynchronously, and reuse its canonical
-  root match before filing chats. Exit 0 is not creation proof; an early unchanged catalog is not proof of failure.
-  Never reopen a pending workspace or infer a block from the absence of a direct create tool. Native rename/delete
-  limits never permit app-database edits or source-project guard bypass. Native mode keeps obsolete registries gone.
+- Inside a role project (its AGENTS.md says "Codex mirror"), that file's limits win over this skill: you act only while
+  the owner works with you there; the lead assistant alone runs scheduled work, sends and merges; you read and write
+  the same role files and keep no copy of your own.
 - A scheduled report-only run reads and reports. It nudges nobody, changes nothing and asks nothing; the script that
   started it writes the report line.
 
