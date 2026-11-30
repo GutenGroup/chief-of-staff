@@ -120,7 +120,10 @@ The panel (`workspace-sidebar`) shows two things:
    written in the last 24 hours in `<fleet>/coo-reports/*.md`. An untagged `needs-owner:` line is a question for the
    Chief of Staff: it shows under that COO in the COOs list, marked "For Chief of Staff". The same ask from two places shows once. Each card has the links in the ask (web page,
    file, session) as buttons, plus **Done** (hides it for good and tells the Chief of Staff) and **Later** (hides it for
-   3 hours). A COO clears its own earlier asks by writing `needs-owner: none`. Marks live in
+   3 hours). Under the card, every value worth pasting elsewhere (each `Verify` line, web and crypto addresses, emails,
+   amounts, IBAN and account numbers, IDs and hashes, file paths) is shown whole with its own **Copy** button; it copies
+   exactly that value (an amount as the number only). A path with spaces is picked up when it is quoted or is a whole
+   `Verify` value. A session question the panel shortened offers no value that runs into the cut. A COO clears its own earlier asks by writing `needs-owner: none`. Marks live in
    `~/.claude/needs-input/owner-actions.json`.
 2. **COOs.** One line per COO in `projects`: its newest report line (the `done:` part when there is one) and its age.
    A COO whose report is older than 60 minutes shows red.
