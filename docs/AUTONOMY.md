@@ -81,7 +81,7 @@ No agent types a password or a one-time code. If neither route works, the sign-i
 About a quarter of the corrections owners give are the system acting on a stale or secondhand view. Asking less
 without looking first makes that worse. So:
 
-- **Known limit (1.7.x):** on a large data root, `cos precheck` does not reach the reports or the decision journal, so its "no recorded decision" is not proof. Read those yourself. A fix is planned for 1.8.0.
+- `cos precheck` searches decisions, the journal, the overlay and reports first and `knowledge_sources` last, matching before any cap (rg when present). A cut-short search prints INCOMPLETE, is written as `complete:false`, and the ask gate does not pass it.
 - `cos precheck "<topic>"` is a script with no model call. It searches `DECISIONS.md`, every charter and closed
   decision, every `COO_LESSONS.md`, the overlay, the `knowledge_sources`, and the last 14 days of reports and the
   comms log. It prints dated hits and writes `~/.claude/needs-input/precheck/<session>.json`.
@@ -106,8 +106,8 @@ a charter or the owner's own typed words (the finding's `basis`).
 |---|---|---|
 | run | small, reversible, has an undo line | done the same pass, listed under `decided` with Undo |
 | legal / money | tagged so | one owner-ready packet each |
-| big | big, irreversible, no undo line, or the action's words destroy, spend or bind | held; all of them go up as one `[big]` packet |
-| rejected | no session, quote, date, speaker or basis; or `owner:` basis on text the owner did not type | not run |
+| big | big, irreversible, no undo line, reach prod/public/access (money reach: money packet) without a basis naming that exact step, or the action's words destroy, spend, grant, rotate, migrate or bind | held; all of them go up as one `[big]` packet |
+| rejected | no session, quote, date, speaker, reach or basis; or `owner:` basis on text the owner did not type | not run |
 
 **Big or irreversible** means: it cannot be undone with what the system holds (a permanent delete with no backup, a
 force-push over shared history, a migration with no way back), or it reaches production data or many people, or would

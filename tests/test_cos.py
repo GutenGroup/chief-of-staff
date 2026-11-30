@@ -384,7 +384,7 @@ class CosTest(unittest.TestCase):
     # ---- action queue
     def finding(self, **kw):
         f = {"kind": "promise", "session": "local_a1", "quote": "I will update the README next.", "date": "2026-01-05",
-             "speaker": "assistant", "action": "Update the README", "size": "small", "reversible": True,
+             "speaker": "assistant", "reach": "self", "action": "Update the README", "size": "small", "reversible": True,
              "undo": "git revert the commit", "basis": "goal: Context/Acme/GOALS.md line 4"}
         f.update(kw)
         return f
@@ -419,12 +419,12 @@ class CosTest(unittest.TestCase):
 
     def test_big_actions_stop_and_go_up_as_one_packet(self):
         out, q = self.actions(
-            self.finding(action="Move the data store", size="big"),
-            self.finding(action="Rewrite the schedule", reversible=False),
-            self.finding(action="Rename the folder", undo=""),
-            self.finding(action="Delete the old repository"),  # mislabelled small: the words hold it
-            self.finding(action="Force-push the cleaned branch"),
-            self.finding(action="Renew the plan", tag="money"))
+            self.finding(action="Move the data store", size="big", quote="b0"),
+            self.finding(action="Rewrite the schedule", reversible=False, quote="b1"),
+            self.finding(action="Rename the folder", undo="", quote="b2"),
+            self.finding(action="Delete the old repository", quote="b3"),  # mislabelled small: the words hold it
+            self.finding(action="Force-push the cleaned branch", quote="b4"),
+            self.finding(action="Renew the plan", tag="money", quote="b5"))
         self.assertEqual(q["run"], [])
         self.assertEqual((len(q["big"]), len(q["money"])), (5, 1))
         pk = q["packet"]["packet"]
@@ -443,6 +443,39 @@ class CosTest(unittest.TestCase):
         q = json.load(open(self.p(".claude", "needs-input", "action-queue.json")))
         self.assertEqual((q["big"], q["packet"]), ([], None))
         self.assertEqual(self.run_cos("actions", self.p("missing.json"), ok=False).returncode, 2)
+
+    def test_probe_actions_all_hold(self):
+        probes = ["Pay the vendor invoice", "Wire the deposit", "Accept the terms of service", "Grant admin to Sam",
+                  "Rotate the API keys", "Truncate the prod users table", "Force push the branch",
+                  "git push origin +main", "Send a mass email to customers", "Send money to the landlord",
+                  "Run the migration"]
+        _, q = self.actions(*[self.finding(action=a, quote="q%d" % i) for i, a in enumerate(probes)])
+        self.assertEqual(q["run"], [])
+        self.assertEqual(len(q["big"]) + len(q["money"]), len(probes))
+
+    def test_reach_is_required_and_held_unless_basis_names_the_step(self):
+        out, q = self.actions(self.finding(reach=None), self.finding(reach="moon"))
+        self.assertEqual(len(q["rejected"]), 2)
+        for i, reach in enumerate(("prod", "public", "access", "money")):
+            _, q = self.actions(self.finding(action="Update the status page", reach=reach, quote="r%d" % i))
+        self.assertEqual((q["run"], len(q["big"]) + len(q["money"])), ([], 4))
+        _, q = self.actions(self.finding(action="Update the status page", reach="public", quote="named", speaker="owner",
+                                         basis="owner: update the status page today"))
+        self.assertEqual([r["quote"] for r in q["run"]], ["named"])
+
+    def test_held_key_is_session_and_quote_so_rewording_cannot_escape(self):
+        _, q = self.actions(self.finding(action="Move the data store", size="big"))
+        _, q = self.actions(self.finding(action="Relocate the datastore"))
+        self.assertEqual((q["run"], len(q["big"])), ([], 1))
+
+    def test_ledger_skips_executed_keys(self):
+        _, q = self.actions(self.finding())
+        self.assertEqual(len(q["run"]), 1)
+        self.run_cos("actions", "done", q["run"][0]["key"])
+        _, q = self.actions(self.finding(), self.finding(action="Fix the README wording"))  # same quote, reworded
+        self.assertEqual(q["run"], [])
+        _, q = self.actions(self.finding(quote="A different promise."))
+        self.assertEqual(len(q["run"]), 1)
 
     def test_tick_complete_without_start_records_nothing(self):
         self.assertIn("nothing recorded", self.run_cos("tick-complete").stdout)

@@ -106,10 +106,10 @@ the others, with a short `machine_id` each.
 
 `cos.py actions <findings.json>` takes `{"findings":[...]}` with `kind` (promise, question, stall, repeat, goal),
 `session`, `quote`, `date`, `speaker` (owner, assistant, peer, tool), `action`, `basis` (`goal:`, `decision:`,
-`charter:` or `owner:` plus where), `size` (small, big), `reversible`, `undo`, and optionally `recommend` and `tag`
+`charter:` or `owner:` plus where), `size` (small, big), `reach` (self, team, public, prod, money, access; the last four are held unless `basis` names that exact step), `reversible`, `undo`, and optionally `recommend` and `tag`
 (legal, money). It writes `~/.claude/needs-input/action-queue.json`: `run` (small, reversible, with an undo line),
 `big` / `legal` / `money` (held until `cos.py actions clear <key>...`), `rejected`, and `packet`, the one `[big]` item
-for the brief. It runs nothing itself.
+for the brief. It runs nothing itself. A held step is keyed by session + quote, so rewording the action never frees it. `cos.py actions done <key>...` records executed keys; later runs skip them.
 
 ## Workspace panel
 
