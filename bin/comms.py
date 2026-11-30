@@ -20,7 +20,7 @@ Trust ramp (can-send). Kinds: relay, status, scheduling, answer, reply, money, l
   access                      COS    held until the verbatim order is found in the record
   other / unknown             COS    the Chief of Staff researches and decides
 An explicit `allow` line (SEND) or `verify` line (ASK) in PERMISSIONS.md wins over the ramp, except that money and
-legal can never become SEND: they always go to the owner.
+legal can never become SEND (they always go to the owner) and access can never become SEND (a verify line gives ASK, else COS).
 
 Channel types: google_chat, botreeve (both through MCP tools named in CHANNELS.md), folder (built in: a shared folder).
 
@@ -92,7 +92,7 @@ Written by `comms.py allow` and `comms.py verify` when the owner says "send with
   - verify | <target> | <kind or *> | since <date> | <why>
 The most specific line wins (target and kind before target only before *), and the newest line wins a tie.
 Explicit lines win over the trust ramp (see `comms.py` help). With no line the ramp decides: SEND, OWNER or COS.
-money and legal are never SEND, whatever this file says.
+money, legal and access are never SEND, whatever this file says (access: a verify line gives ASK, else COS).
 -->
 """,
 }
@@ -140,11 +140,11 @@ def known_target(target):
     return bool(t) and any(r and norm(r[0]) == t for n in ("CONTACTS.md", "CHANNELS.md") for r in rows(n))
 
 
-def explicit(target, kind="*"):
+def explicit(target, kind="*", verbs=("send", "verify")):
     """SEND or ASK from a matching PERMISSIONS.md line, or None when no line matches."""
     best, best_rank = None, -1
     for i, r in enumerate(rows("PERMISSIONS.md")):
-        if len(r) < 3 or r[0] not in ("send", "verify"):
+        if len(r) < 3 or r[0] not in verbs:
             continue
         t, k = norm(r[1]), norm(r[2] or "*")
         if t not in (norm(target), "*") or k not in (norm(kind), "*"):
@@ -162,6 +162,12 @@ def ramp(target, kind="*"):
     if k in OWNER_KINDS:
         return "OWNER", ("%s must be an owner-ready packet with the draft ready to send in one click; never auto-sent"
                          % OWNER_KINDS[k]), OWNER_KINDS[k]
+    if k == "access":
+        # Access is checked before any permission line: a send line (wildcard or named) never makes it SEND.
+        # Only a verify line is read, and it can only ask; nothing here can check an owner order, so no flag counts.
+        if explicit(target, kind or "*", verbs=("verify",)):
+            return "ASK", "", ""
+        return "COS", "held until the verbatim order is found in the record", ""
     rule = explicit(target, kind or "*")
     if rule:
         return rule, "", ""
@@ -171,8 +177,6 @@ def ramp(target, kind="*"):
         if known_target(target):
             return "SEND", "", ""
         return "COS", "target is not in CONTACTS.md or CHANNELS.md: the Chief of Staff decides", ""
-    if k == "access":
-        return "COS", "held until the verbatim order is found in the record", ""
     return "COS", "the Chief of Staff researches and decides", ""
 
 
@@ -183,6 +187,9 @@ def decide(target, kind="*"):
 def add_permission(verb, target, kind, why):
     if verb == "send" and norm(kind or "*") in OWNER_KINDS:
         print("refused: %s always goes to the owner as a packet and can never be auto-sent" % kind)
+        return 2
+    if verb == "send" and norm(kind or "*") == "access":
+        print("refused: access is never auto-sent; it waits for the verbatim owner order")
         return 2
     if not target:
         print("usage: comms.py %s <target> [--kind K] [\"<why>\"]" % ("allow" if verb == "send" else "verify"))
