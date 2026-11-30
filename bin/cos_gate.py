@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""cos_gate.py - rules the Chief of Staff pass must obey, enforced in code instead of left to the skill text.
+
+  cos.py gate archive --idle-hours N [--owner-started]   exit 0 only when idle over 24 h and not owner-started
+  cos.py gate resume [--weekly-pct N] [--paused]          exit 0 only below 100% weekly usage with no recorded pause
+  cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
+  cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
+  cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
+"""
+import datetime
+import json
+import re
+import sys
+
+ARCHIVE_IDLE_HOURS = 24
+GOAL_STATUS_DAYS = 7
+PASS_MAX_SESSIONS = 20
+PASS_MAX_CHARS = 20000
+DATE_RX = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
+# message openers that mean a cron, skill or summary wrote the text, not the owner
+NON_OWNER_RX = re.compile(
+    r"^\s*(<scheduled-task|<system-reminder|<command-|\[cron|\[scheduled|scheduled task\b|base directory for this skill|"
+    r"this session is being continued|summary:|## summary|# summary)", re.I)
+
+
+def may_archive(idle_hours, owner_started=False):
+    return (not owner_started) and idle_hours is not None and idle_hours > ARCHIVE_IDLE_HOURS
+
+
+def may_resume(weekly_pct=None, paused=False):
+    if paused:
+        return False
+    return weekly_pct is None or weekly_pct < 100
+
+
+def norm_role(text):
+    t = str(text).lower().replace("&amp;", "&").replace("_", " ")
+    t = t.replace("&", " and ")
+    return " ".join(t.split())
+
+
+def role_match(title, role):
+    return norm_role(title) == norm_role(role)
+
+
+def owner_text_ok(text):
+    """False for text a cron, skill or summary injected; only typed owner words may back an `owner:` basis."""
+    return bool(str(text).strip()) and not NON_OWNER_RX.search(str(text))
+
+
+def cap_text(messages, max_chars=PASS_MAX_CHARS):
+    """Newest-first messages kept until the character budget is spent."""
+    out, used = [], 0
+    for m in messages:
+        if used + len(m) > max_chars:
+            room = max_chars - used
+            if room > 0:
+                out.append(m[:room])
+            break
+        out.append(m)
+        used += len(m)
+    return out
+
+
+def plan_pass(sessions, cursors, limit=PASS_MAX_SESSIONS):
+    """sessions: [{id, lastActivityAt (ISO), running}]; cursors: {id: lastActivityAt read last}.
+    Skip a session whose lastActivityAt has not moved; running first, then longest unread (oldest cursor)."""
+    todo = [s for s in sessions if s.get("lastActivityAt") and cursors.get(s["id"]) != s["lastActivityAt"]]
+    todo.sort(key=lambda s: (not s.get("running"), cursors.get(s["id"], ""), s["id"]))
+    return [s["id"] for s in todo[:limit]]
+
+
+def finding_date(session):
+    """Findings are dated from the session's lastActivityAt: list_events carries no ids or timestamps."""
+    m = DATE_RX.search(str(session.get("lastActivityAt") or ""))
+    return m.group(1) if m else ""
+
+
+def fresh_goals(text, today, days=GOAL_STATUS_DAYS):
+    """Goal headings whose Status line carries a date no older than `days`; undated or older are skipped."""
+    out, name = [], None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            name = line[3:].strip()
+        elif name and re.match(r"\s*-\s*status\s*:", line, re.I):
+            m = DATE_RX.search(line)
+            if m and 0 <= (today - datetime.date.fromisoformat(m.group(1))).days <= days:
+                out.append(name)
+            name = None
+    return out
+
+
+def _opt(args, flag):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+
+
+def main(args):
+    if not args:
+        print(__doc__)
+        return 2
+    sub, rest = args[0], args[1:]
+    if sub == "archive":
+        h = _opt(rest, "--idle-hours")
+        ok = may_archive(float(h) if h is not None else None, "--owner-started" in rest)
+        print("archive: %s" % ("allowed" if ok else "refused (idle must exceed %d h, never owner-started)" % ARCHIVE_IDLE_HOURS))
+        return 0 if ok else 1
+    if sub == "resume":
+        p = _opt(rest, "--weekly-pct")
+        ok = may_resume(float(p) if p is not None else None, "--paused" in rest)
+        print("resume: %s" % ("allowed" if ok else "refused (weekly usage at 100% or a pause is recorded)"))
+        return 0 if ok else 1
+    if sub == "role" and len(rest) == 2:
+        return 0 if role_match(rest[0], rest[1]) else 1
+    if sub == "goals" and rest:
+        today = _opt(rest, "--today")
+        today = datetime.date.fromisoformat(today) if today else datetime.date.today()
+        for g in fresh_goals(open(rest[0]).read(), today):
+            print(g)
+        return 0
+    if sub == "pass" and rest:
+        cur = _opt(rest, "--cursors")
+        for sid in plan_pass(json.load(open(rest[0])), json.load(open(cur)) if cur else {}):
+            print(sid)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
