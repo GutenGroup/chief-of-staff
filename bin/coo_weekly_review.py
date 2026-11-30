@@ -148,6 +148,33 @@ def insert_row(path, week, row, note):
     return True
 
 
+def review_one(key, week, today, dry):
+    """Score one COO; returns (report line, rc). Raises L.BadCheck on a malformed CHECK line or regex."""
+    rc = 0
+    paths = L.five_files(key)
+    if not L.load_checks([paths["PERSONA"]] + ([paths["LESSONS"]] if os.path.isfile(paths["LESSONS"]) else [])):
+        rc = 1
+        nocheck = True
+    else:
+        nocheck = False
+    report = os.path.join(FLEET, "coo-reports", f"{L.PROJECTS[key][1]}.md")
+    m = measure(paths, report)
+    note = ""
+    if m["viol"] or m["selfask"]:
+        bits = []
+        if m["viol"]:
+            bits.append(f"repeated correction(s) {', '.join(m['viol'][:4])}: re-read PERSONA section 4 before the next report")
+        if m["selfask"]:
+            bits.append(f"{len(m['selfask'])} ask(s) a recorded decision already answered ({', '.join(sorted(set(m['selfask']))[:3])}): decide, do not ask")
+        note = f"- {today} ({week}): " + "; ".join(bits)
+    row = f"| {today} ({week}) | {len(m['viol'])} | {len(m['selfask'])} | {m['stale']} | {m['goals']} | {'yes' if note else 'no'} |"
+    wrote = False if dry else insert_row(paths["SCORECARD"], week, row, note)
+    line = f"- {key}: {row.strip('| ')}" + ("" if (wrote or dry) else " (already reviewed this week)")
+    if nocheck:
+        line = f"- {key}: NO CHECK LINES (role not started until LESSONS has at least one)\n" + line
+    return line, rc
+
+
 def main(argv):
     dry = "--dry-run" in argv
     y, w, _ = datetime.date.today().isocalendar()
@@ -160,25 +187,14 @@ def main(argv):
             lines.append(f"- {key}: INCOMPLETE, missing {', '.join(miss)}")
             rc = 1
             continue
-        paths = L.five_files(key)
-        if not L.load_checks([paths["PERSONA"]] + ([paths["LESSONS"]] if os.path.isfile(paths["LESSONS"]) else [])):
-            lines.append(f"- {key}: NO CHECK LINES (role not started until LESSONS has at least one)")
+        try:
+            row_line, r = review_one(key, week, today, dry)
+        except L.BadCheck as e:
+            lines.append(f"- {key}: BAD CHECK LINE, not scored ({e.msg})")
             rc = 1
-        report = os.path.join(FLEET, "coo-reports", f"{L.PROJECTS[key][1]}.md")
-        m = measure(paths, report)
-        note = ""
-        if m["viol"] or m["selfask"]:
-            bits = []
-            if m["viol"]:
-                bits.append(f"repeated correction(s) {', '.join(m['viol'][:4])}: re-read PERSONA section 4 before the next report")
-            if m["selfask"]:
-                bits.append(f"{len(m['selfask'])} ask(s) a recorded decision already answered ({', '.join(sorted(set(m['selfask']))[:3])}): decide, do not ask")
-            note = f"- {today} ({week}): " + "; ".join(bits)
-        row = f"| {today} ({week}) | {len(m['viol'])} | {len(m['selfask'])} | {m['stale']} | {m['goals']} | {'yes' if note else 'no'} |"
-        wrote = False if dry else insert_row(paths["SCORECARD"], week, row, note)
-        lines.append(f"- {key}: {row.strip('| ')}" + ("" if (wrote or dry) else " (already reviewed this week)"))
-        if m["viol"] or m["selfask"]:
-            rc = max(rc, 0)
+            continue
+        lines.append(row_line)
+        rc = max(rc, r)
     if os.path.exists(L.PRIVATE_CFG):
         n = len(L.private_coos())
         print(f"private COOs configured: {n} (reviewed locally, aggregate only, nothing written to git or shared folders)")
