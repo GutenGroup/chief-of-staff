@@ -7,5 +7,5 @@ Update it in the same change as the feature. CI fails when there are fewer than 
 - Small, reversible actions run on the same pass, each listed with an Undo button; big or irreversible ones wait for you in one packet.
 - Every answer page, dialog, packet and panel card starts with "Answers go to:" and a link to the session where your answer belongs; `cos page` writes no page when it cannot tell which session that is.
 - On Codex or a terminal, give the session title and link with `--answers-to` and `--answers-link`.
-- Every value on a Workspace panel card has a Copy button that copies it exactly as written (an amount as the number only).
+- Every value on a Workspace panel card and each Verify line of a packet has a Copy button that copies it exactly as written (an amount as the number only); a note confirms the copy or says why it failed.
 - A shared Chief of Staff for a company or department: several people give signed orders against one synchronized context (`cos shared`).
