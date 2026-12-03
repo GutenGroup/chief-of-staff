@@ -16,12 +16,16 @@ Files: <fleet>/state/leases/<job>/<device>.json, one file per claimant, so no tw
 Single mode: always RUN, nothing is written. Exit 2 = usage.
 """
 import json
+import math
 import os
 import re
 import sys
 import time
 
+import cos_lease
 import cosconfig as C
+
+CLOCK = cos_lease.Clock()   # uptime and boot id: readings that compare across runs on this computer
 
 STALE_S = 60 * 60          # floor: a claim is stale after max(this, 2 x its stored interval)
 SETTLE_S = 30.0            # the shared folder has no atomic lock: wait for sync, then re-read before acting
@@ -68,6 +72,11 @@ def read_claims(folder):
                 raise ValueError("device mismatch")
             d["heartbeat"] = float(d["heartbeat"])
             d["claimed"] = float(d["claimed"])
+            if not (math.isfinite(d["heartbeat"]) and math.isfinite(d["claimed"])):
+                raise ValueError("not a time")
+            gone = d.get("supersedes", {})
+            if not isinstance(gone, dict) or not all(isinstance(v, (int, float)) for v in gone.values()):
+                raise ValueError("bad supersedes")
             d["holder"] = str(d.get("holder") or "")
             if d.get("interval") is not None:   # absent = 60 minutes; present but bad = contested
                 iv = d["interval"]
@@ -80,13 +89,55 @@ def read_claims(folder):
     return claims, contested
 
 
+# ---------------------------------------------------------------- liveness, judged on this computer's own clock
+def notes_file():
+    return os.path.join(C.STATE, "lease-watch-%s.json" % C.MACHINE)
+
+
+def _notes():
+    try:
+        with open(notes_file(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def silent_for(job, d):
+    """Seconds this computer has itself watched another device's claim stay exactly as it is. Its time values are
+    never compared with this clock. 0 the first time, after a change, a reboot or a clock that went back."""
+    key, mark = "%s/%s" % (job, d["device"]), [d["claimed"], d["heartbeat"]]
+    notes, boot = _notes(), CLOCK.boot()
+    seen = notes.get(key)
+    if seen and boot and seen.get("boot") == boot and seen.get("mark") == mark:
+        ages = (CLOCK.mono() - seen["mono"], CLOCK.wall() - seen["wall"])
+        if min(ages) >= 0:
+            return min(ages)
+    notes[key] = {"mark": mark, "boot": boot, "mono": CLOCK.mono(), "wall": CLOCK.wall()}
+    os.makedirs(C.STATE, exist_ok=True)
+    tmp = "%s.%d.tmp" % (notes_file(), os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(notes, f)
+    os.replace(tmp, notes_file())
+    return 0
+
+
+def age_s(job, d):
+    """How long a claim has been without a heartbeat: for this computer's own claim, by the time it wrote itself;
+    for another's, by how long this computer has watched it unchanged."""
+    if d["device"] == C.MACHINE:
+        age = time.time() - d["heartbeat"]
+        return age if age > -60 else float(stale_s(d))
+    return silent_for(job, d)
+
+
 def stale_s(d):
     """Seconds without a heartbeat after which this claim is stale: judged from the interval stored in the claim."""
     return max(STALE_S, 2 * 60 * d["interval"]) if d.get("interval") else STALE_S
 
 
-def live(d, t):
-    return t - d["heartbeat"] < stale_s(d)
+def live(job, d):
+    return age_s(job, d) < stale_s(d)
 
 
 def order(d, lead):
@@ -102,8 +153,10 @@ def write_claim(folder, d):
     os.replace(tmp, os.path.join(folder, d["device"] + ".json"))
 
 
-def holder_of(claims, t, lead):
-    alive = [d for d in claims.values() if live(d, t)]
+def holder_of(job, claims, lead):
+    # A claim another claim took over stays out until it changes: no computer has to watch it die a second time.
+    replaced = {(dev, beat) for d in claims.values() for dev, beat in d.get("supersedes", {}).items()}
+    alive = [d for d in claims.values() if (d["device"], d["heartbeat"]) not in replaced and live(job, d)]
     return min(alive, key=lambda d: order(d, lead)) if alive else None
 
 
@@ -112,10 +165,12 @@ def log_decided(text):
     cos.cmd_decided([text])
 
 
-def fmt(job, d, t):
-    return "%s: device %s, holder %s, heartbeat %d min ago, stale after %d min, %s" % (
-        job, d["device"], d["holder"] or "-", (t - d["heartbeat"]) // 60, stale_s(d) // 60,
-        "live" if live(d, t) else "stale")
+def fmt(job, d):
+    age = age_s(job, d)
+    return "%s: device %s, holder %s, %s %d min, stale after %d min, %s" % (
+        job, d["device"], d["holder"] or "-",
+        "heartbeat" if d["device"] == C.MACHINE else "watched silent", age // 60, stale_s(d) // 60,
+        "live" if age < stale_s(d) else "stale")
 
 
 def take(job, interactive=False, every=None):
@@ -128,7 +183,7 @@ def take(job, interactive=False, every=None):
     claims, bad = read_claims(folder)
     t = time.time()
     if interactive:
-        h = holder_of(claims, t, lead)
+        h = holder_of(job, claims, lead)
         if h and h["device"] != me:
             print("RUN: interactive here; %s holds the lease (device %s): work as its delegate, log to the same report file"
                   % (job, h["device"]))
@@ -138,12 +193,12 @@ def take(job, interactive=False, every=None):
     if bad:
         print("CONTESTED: %s: %s. Skip this run." % (job, bad))
         return 3
-    h = holder_of(claims, t, lead)
+    h = holder_of(job, claims, lead)
     if h and h["device"] != me:
-        print("SKIP: %s is held by device %s (heartbeat %d min ago)" % (job, h["device"], (t - h["heartbeat"]) // 60))
+        print("SKIP: %s is held by device %s (watched silent %d min)" % (job, h["device"], age_s(job, h) // 60))
         return 1
     mine = claims.get(me)
-    if h and mine and live(mine, t):   # renew; the claim time stays so the order never changes
+    if h and mine and live(job, mine):   # renew; the claim time stays so the order never changes
         mine.update(heartbeat=t, holder=holder_label or mine["holder"], interval=every)
         mine["expires"] = t + stale_s(mine)
         write_claim(folder, mine)
@@ -151,7 +206,9 @@ def take(job, interactive=False, every=None):
         return 0
     # Vacant, or every other claim stale: claim it, settle, re-read. The lead wins a same-moment race.
     stale_others = [d for k, d in claims.items() if k != me]
-    claim = {"job": job, "device": me, "holder": holder_label, "claimed": t, "heartbeat": t, "interval": every}
+    dead = [(d, age_s(job, d)) for d in stale_others if not live(job, d)]
+    claim = {"job": job, "device": me, "holder": holder_label, "claimed": t, "heartbeat": t, "interval": every,
+             "supersedes": {d["device"]: d["heartbeat"] for d, _ in dead}}
     claim["expires"] = t + stale_s(claim)
     write_claim(folder, claim)
     time.sleep(settle_s())
@@ -160,17 +217,15 @@ def take(job, interactive=False, every=None):
         _drop(folder, me)
         print("CONTESTED: %s: %s. Skip this run." % (job, bad))
         return 3
-    t2 = time.time()
-    h = holder_of(claims, t2, lead)
+    h = holder_of(job, claims, lead)
     if not h or h["device"] != me:
         _drop(folder, me)
         print("SKIP: %s went to device %s in the same moment" % (job, h["device"] if h else "?"))
         return 1
-    took = [d for d in stale_others if not live(d, t)]
-    if took:
-        old = max(took, key=lambda d: d["heartbeat"])
+    if dead:
+        old, age = min(dead, key=lambda pair: pair[1])
         log_decided("took the %s lease from device %s (no heartbeat for %d min) | cos lease take | "
-                    "cos lease release %s --device %s" % (job, old["device"], (t - old["heartbeat"]) // 60, job, me))
+                    "cos lease release %s --device %s" % (job, old["device"], age // 60, job, me))
         print("RUN: %s taken over from device %s (stale heartbeat)" % (job, old["device"]))
     else:
         print("RUN: %s taken" % job)
@@ -202,14 +257,14 @@ def status(job):
     if C.MODE == "single":
         print("single mode, no leases")
         return 0
-    t, n = time.time(), 0
+    n = 0
     jobs = [job] if job else (sorted(os.listdir(lease_root())) if os.path.isdir(lease_root()) else [])
     for j in jobs:
         if j.startswith("."):
             continue
         claims, bad = read_claims(os.path.join(lease_root(), j))
         for d in sorted(claims.values(), key=lambda d: d["device"]):
-            print(fmt(j, d, t))
+            print(fmt(j, d))
             n += 1
         if bad:
             print("%s: CONTESTED: %s" % (j, bad))
@@ -253,7 +308,18 @@ def main(argv):
     if not job:
         print("usage: cos lease %s <job>" % cmd)
         return 2
-    return take(job, interactive, every) if cmd == "take" else release(job, device)
+    if cmd != "take":
+        return release(job, device)
+    folder, mine = os.path.join(lease_root(), job), os.path.join(lease_root(), job, C.MACHINE + ".json")
+    had = os.path.exists(mine)
+    try:
+        return take(job, interactive, every)
+    except Exception as e:  # a crash must never read as a normal SKIP, nor leave a new claim behind
+        if not had:
+            _drop(folder, C.MACHINE)
+        print("CONTESTED: %s: the lease could not be judged (%s: %s). Skip this run." % (job, e.__class__.__name__,
+                                                                                      str(e)[:200]))
+        return 3
 
 
 if __name__ == "__main__":

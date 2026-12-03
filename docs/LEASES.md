@@ -13,10 +13,11 @@ authority. Rank does not stop a double run; a **lease** per recurring job does.
   device holds it with a fresh heartbeat), **3** = contested (skip), **2** = usage.
 - The configured `lead_machine` holds leases by default: it wins a same-moment race.
 - **Failover.** The heartbeat is renewed only when a run starts, so `--every` stores the loop interval in the claim (`interval`, minutes).
-  A claim is stale after max(60 minutes, 2 x interval), judged from the interval stored in that claim, identically on
-  every device; `expires` and `lease status` use the same rule. No interval = 60 minutes; a malformed interval =
-  contested. A holder whose heartbeat is older than that loses the lease to the first other device
-  that runs; the takeover is logged with `cos.py decided`. A returning lead does not take it back until the holder
+  A claim is stale after max(60 minutes, 2 x interval), from the interval stored in that claim. No interval = 60
+  minutes; a malformed interval or time = contested. Another device's clock is never believed: each device notes when
+  it first saw a claim in its current form and takes over only after it has **itself** watched it unchanged that long,
+  on its own uptime clock (after a reboot the watch starts again). So the first run that finds a silent holder skips.
+  The takeover is logged with `cos.py decided`. A returning lead does not take it back until the holder
   runs `cos.py lease release <job>` or the owner says so (`cos.py lease release <job> --device <holder>`).
 - **Interactive work** the owner starts on a device always runs there: `--interactive` never claims and never skips. A
   second COO on a device without the project lease works as its delegate: both append to the same report file.

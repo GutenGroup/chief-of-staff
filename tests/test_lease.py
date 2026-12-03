@@ -59,6 +59,26 @@ class LeaseTest(unittest.TestCase):
         d = json.load(open(self.claim_file(dev)))
         d["heartbeat"] = time.time() - minutes * 60
         json.dump(d, open(self.claim_file(dev), "w"))
+        self.watched(dev, minutes)
+
+    def watched(self, dev, minutes):
+        """As if every other device had itself watched dev's claim unchanged for this long (its own clock)."""
+        sys.path.insert(0, os.path.join(HERE, "bin"))
+        import cos_lease
+        clock = cos_lease.Clock()
+        d = json.load(open(self.claim_file(dev)))
+        state = os.path.join(self.home, ".claude", "needs-input")
+        for other in ("alpha", "beta", "gamma"):
+            if other == dev:
+                continue
+            path = os.path.join(state, "lease-watch-%s.json" % other)
+            try:
+                notes = json.load(open(path))
+            except OSError:
+                notes = {}
+            notes["%s/%s" % (JOB, dev)] = {"mark": [float(d["claimed"]), float(d["heartbeat"])], "boot": clock.boot(),
+                                           "mono": clock.mono() - minutes * 60, "wall": clock.wall() - minutes * 60}
+            json.dump(notes, open(path, "w"))
 
     def test_take_then_renew(self):
         r = self.run_lease("alpha", "take", JOB)
@@ -192,6 +212,7 @@ class LeaseTest(unittest.TestCase):
         d.pop("interval", None)
         d["heartbeat"] = time.time() - 61 * 60
         json.dump(d, open(self.claim_file("beta"), "w"))
+        self.watched("beta", 61)
         self.assertEqual(self.run_lease("gamma", "take", JOB).returncode, 0)
 
     def test_malformed_interval_is_contested_and_status_shows_rule(self):
@@ -209,6 +230,50 @@ class LeaseTest(unittest.TestCase):
         import cos_fleet_lease
         os.environ.pop("COS_LEASE_SETTLE", None)
         self.assertEqual(cos_fleet_lease.settle_s(), 30.0)
+
+    def skewed(self, offset):
+        """A member holds the lease and writes times from a clock `offset` seconds off."""
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 0)
+        d = json.load(open(self.claim_file("beta")))
+        d["heartbeat"] = d["claimed"] = time.time() + offset
+        json.dump(d, open(self.claim_file("beta"), "w"))
+
+    def test_another_devices_clock_is_never_believed(self):
+        for offset in (30 * 86400, -2 * 3600):
+            self.run_lease("alpha", "release", JOB)
+            self.run_lease("beta", "release", JOB)
+            self.skewed(offset)
+            r = self.run_lease("alpha", "take", JOB)
+            self.assertEqual(r.returncode, 1, (offset, r.stdout))  # just renewed, whatever its clock says
+            self.watched("beta", 59)
+            self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 1, offset)
+            self.watched("beta", 61)  # watched silent here: only now
+            r = self.run_lease("alpha", "take", JOB)
+            self.assertEqual(r.returncode, 0, (offset, r.stdout))
+            self.assertIn("taken over", r.stdout)
+
+    def test_a_taken_over_claim_stays_out_after_a_reboot(self):
+        self.run_lease("beta", "take", JOB)
+        self.age("beta", 61)
+        self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 0)
+        os.remove(os.path.join(self.home, ".claude", "needs-input", "lease-watch-alpha.json"))
+        r = self.run_lease("alpha", "take", JOB)
+        self.assertEqual((r.returncode, "renewed" in r.stdout), (0, True), r.stdout)
+
+    def test_a_time_that_is_not_a_number_is_contested_never_a_crash(self):
+        for value in ("Infinity", "NaN", "-Infinity"):
+            self.run_lease("alpha", "release", JOB)
+            self.run_lease("beta", "release", JOB)
+            self.run_lease("beta", "take", JOB)
+            with open(self.claim_file("beta")) as f:
+                d = json.load(f)
+            with open(self.claim_file("beta"), "w") as f:
+                f.write(json.dumps(dict(d, heartbeat=0)).replace('"heartbeat": 0', '"heartbeat": %s' % value))
+            r = self.run_lease("alpha", "take", JOB)
+            self.assertEqual(r.returncode, 3, (value, r.stdout, r.stderr))
+            self.assertFalse(os.path.exists(self.claim_file("alpha")))
+            r = self.run_lease("alpha", "status")
+            self.assertEqual((r.returncode, "CONTESTED" in r.stdout), (0, True), r.stdout + r.stderr)
 
     def test_usage_and_status(self):
         self.assertEqual(self.run_lease("alpha", "take").returncode, 2)
