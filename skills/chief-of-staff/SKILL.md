@@ -113,6 +113,15 @@ and the title of every VP and COO. Compare the live sessions against it.
 
 ## Each run
 
+**Lease first (fleet mode; docs/LEASES.md).** Every Chief of Staff and COO on any device is a full delegate; a lease,
+not rank, stops a double run. At the start of every recurring run (loop tick, inventory, scheduled run) run
+`python3 $COS/bin/cos.py lease take chief-of-staff --every 30` (inventory: `chief-of-staff-inventory`; always pass the job's real loop interval in minutes). Exit 0 = continue;
+exit 1 (live holder elsewhere) or 3 (contested or unreadable claim) = end the run, writing nothing. Single mode always
+continues. A run the owner starts here is interactive: `lease take chief-of-staff --interactive` always continues
+(and says when it is a delegate). A holder silent for max(60 minutes, 2 x its `--every` interval) is replaced by the next device to run; the command
+logs it with `cos.py decided`. A returning lead does not take it back until the holder releases
+(`cos.py lease release <job>`) or the owner says so.
+
 **Duplicate tick guard.** For loop and Workspace-panel ticks run `python3 $COS/bin/cos.py tick-check`. `SKIP:` = end the
 tick now. `RUN:` or an error = continue. A direct request from the owner always continues. After a complete pass and its
 file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped, failed or partial pass.
@@ -429,6 +438,8 @@ See `docs/HOW-IT-LEARNS.md`.
 
 `fleet_mode: single` (default) = one computer, nothing below applies. With several computers set `fleet_mode: lead` on
 the main one and `member` on the others, and the same shared `fleet_dir` (any folder every machine syncs).
+- **Leases.** Any device can run any role; `cos.py lease take <job>` decides who runs a recurring job
+  (`docs/LEASES.md`). The lead holds them by default; failover after 60 minutes without a heartbeat.
 - A member runs `cos.py run-jobs` on a timer (`launchd/com.chiefofstaff.job-runner.plist`) and turns job files in
   `<fleet>/inbox/<machine>/` into `claude -p` runs on the cheapest model for the job's `class`. Results land in
   `<fleet>/coo-reports/jobs/<Project>.<machine>.md`.
