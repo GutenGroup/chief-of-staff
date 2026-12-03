@@ -90,13 +90,15 @@ async function loadSessions($: any): Promise<Partial<Snapshot>> {
 // the user something, and clears the flag when the user answers.
 // HOME from the environment; else learned from the app's own spill-file path.
 let home = ''
+let stateDir = '' // COS_STATE_DIR: another install's state folder (docs/REFERENCE.md)
 // $.env.get is async: String() of it was "[object Promise]", which became a
 // folder of that name in the working directory. Await it before any flagDir use.
 async function ensureHome($: any) {
   if (home) return
   try { home = String((await $.env.get('HOME')) || '') } catch {}
+  try { stateDir = String((await $.env.get('COS_STATE_DIR')) || '') } catch {}
 }
-const flagDir = (_$: any) => `${home}/.claude/needs-input`
+const flagDir = (_$: any) => stateDir || `${home}/.claude/needs-input`
 let flagged = false
 
 // This session's own sidebar facts (parent, group, pin), read once.

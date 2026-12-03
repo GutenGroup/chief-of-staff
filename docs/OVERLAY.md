@@ -63,3 +63,6 @@ Keeping your own rules out of the plugin files is what lets you take every new r
 Each person personalizes their own Chief of Staff with their own overlay; overlays are not shared. People and teams
 connect through the [Communication VP](COMMUNICATION-VP.md): it sends each person and group what they should get, on
 the channels you choose, and botreeve groups let several people's Chief of Staff installs talk to each other.
+
+A [shared Chief of Staff](SHARED-INSTANCE.md) keeps its own rules in its store (`rules/`). They never merge into
+anyone's overlay.

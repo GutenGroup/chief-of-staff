@@ -187,7 +187,7 @@ def digest(now=None, hours=24, per_file=1500, total=40000):
             if age <= hours * 3600:
                 rows.append((age, e.name, e.path))
     parts = []
-    brief = os.path.expanduser("~/.claude/needs-input/cos-brief.json")
+    brief = os.path.join(C.STATE, "cos-brief.json")
     if os.path.isfile(brief):
         with open(brief, encoding="utf-8", errors="replace") as f:
             parts.append("## last brief (%d min old)\n%s" % ((now - os.path.getmtime(brief)) / 60, f.read()[:6000]))
@@ -332,7 +332,7 @@ def cmd_report(rest):
     if stop is not None:
         return stop
     dry = "--dry-run" in rest
-    lock_dir = os.path.expanduser("~/.claude/needs-input")
+    lock_dir = C.STATE
     os.makedirs(lock_dir, exist_ok=True)
     with open(os.path.join(lock_dir, "codex-report.lock"), "w") as lock:
         try:

@@ -7,7 +7,7 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 CLAUDE_DIR="$HOME/.claude"
 PURGE=0; [ "${1:-}" = "--purge" ] && PURGE=1
 
-for s in chief-of-staff project-coo helm; do
+for s in chief-of-staff project-coo helm shared-chief-of-staff; do
   d="$CLAUDE_DIR/skills/$s"
   if [ -L "$d" ] && [ "$(readlink "$d")" = "$REPO/skills/$s" ]; then rm "$d"; echo "removed skill link $s"; fi
 done
