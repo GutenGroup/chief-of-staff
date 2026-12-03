@@ -10,6 +10,11 @@ Order of choice:
 
 Registry: {"instances": [{"name": "...", "config": "<path>", "state_dir": "<path>"}]}. An entry missing config or
 state_dir, or pointing at the personal state folder, is ignored. Nothing here writes the registry.
+
+Paths named in the environment or the registry may not contain "..", may not be or pass through a symlink (below the
+home folder; outside it, the folder itself and its parent), and an instance's state folder may not sit inside, or
+hold, another install's. A bad path raises BadPath: a session that belongs to such an entry never falls back to the
+personal install. Instance state folders are private to the user (0700).
 """
 import json
 import os
@@ -32,6 +37,41 @@ def personal_config():
 
 def personal_state():
     return _home("needs-input")
+
+
+class BadPath(ValueError):
+    pass
+
+
+def checked(path, what):
+    """The absolute path, or BadPath for "..", or a symlink that could lead out of the named place."""
+    raw = os.path.expanduser(str(path))
+    if ".." in raw.split(os.sep):
+        raise BadPath('%s may not contain "..": %s' % (what, path))
+    full = os.path.abspath(raw)
+    home = os.path.abspath(os.path.expanduser("~"))
+    if full.startswith(home + os.sep):
+        parts, step = [], home
+        for name in full[len(home) + 1:].split(os.sep):
+            step = os.path.join(step, name)
+            parts.append(step)
+    else:
+        parts = [os.path.dirname(full), full]
+    for step in parts:
+        if os.path.islink(step):
+            raise BadPath("%s may not pass through a symlink (%s): %s" % (what, step, path))
+    return full
+
+
+def _overlaps(a, b):
+    a, b = os.path.realpath(a), os.path.realpath(b)
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+
+
+def _separate(state, others):
+    for other in others:
+        if _overlaps(state, other):
+            raise BadPath("state folder %s overlaps another install's: %s" % (state, other))
 
 
 def _read_json(path):
@@ -61,10 +101,21 @@ def instances():
     for row in rows if isinstance(rows, list) else []:
         if not (isinstance(row, dict) and row.get("config") and row.get("state_dir")):
             continue
-        state = _abs(row["state_dir"])
-        if os.path.realpath(state) == os.path.realpath(personal_state()):
+        if _abs(row["state_dir"]) == _abs(personal_state()):
             continue
-        out.append({"name": str(row.get("name") or ""), "config": _abs(row["config"]), "state_dir": state})
+        entry = {"name": str(row.get("name") or ""), "config": _abs(row["config"]),
+                 "state_dir": _abs(row["state_dir"]), "bad": ""}
+        try:
+            entry["config"] = checked(row["config"], "registry config")
+            entry["state_dir"] = checked(row["state_dir"], "registry state_dir")
+            _separate(entry["state_dir"], [personal_state()])
+        except BadPath as e:
+            entry["bad"] = str(e)
+        out.append(entry)
+    for i, entry in enumerate(out):
+        for other in out[:i] + out[i + 1:]:
+            if not entry["bad"] and _overlaps(entry["state_dir"], other["state_dir"]):
+                entry["bad"] = "state folder %s overlaps instance %s" % (entry["state_dir"], other["name"])
     return out
 
 
@@ -86,17 +137,35 @@ def resolve(session=""):
     env_config = os.environ.get("COS_CONFIG")
     env_state = os.environ.get("COS_STATE_DIR")
     if env_config or env_state:
-        config = _abs(env_config) if env_config else personal_config()
-        state = env_state or _flat_value(config, "state_dir") or personal_state()
-        state = _abs(state)
-        return {"name": "", "config": config, "state_dir": state,
-                "instance": os.path.realpath(state) != os.path.realpath(personal_state()), "clash": []}
+        config = checked(env_config, "COS_CONFIG") if env_config else personal_config()
+        named = env_state or _flat_value(config, "state_dir")
+        state = checked(named, "COS_STATE_DIR" if env_state else "state_dir") if named else personal_state()
+        instance = _abs(state) != _abs(personal_state())
+        if instance:
+            _separate(state, [personal_state()])
+        return {"name": "", "config": config, "state_dir": _abs(state), "instance": instance, "clash": []}
     mine = [i for i in instances() if listed(i["state_dir"], session)]
     if mine:
+        if mine[0]["bad"]:
+            raise BadPath(mine[0]["bad"])
         return dict(mine[0], instance=True, clash=[i["name"] for i in mine] if len(mine) > 1 else [])
     config = personal_config()
     state = _abs(_flat_value(config, "state_dir") or personal_state())
     return {"name": "", "config": config, "state_dir": state, "instance": False, "clash": []}
+
+
+def ensure_state(where):
+    """Create an instance's state folder, private to the user. The personal folder is left as it is."""
+    if where["instance"]:
+        os.makedirs(where["state_dir"], mode=0o700, exist_ok=True)
+        os.chmod(where["state_dir"], 0o700)
+
+
+def jobs_off_switch(where):
+    """The job runner's kill switch of one install."""
+    if where["instance"]:
+        return os.path.join(where["state_dir"], "cos-jobs-off")
+    return _home("cos-jobs-off")
 
 
 def off_switch(where):

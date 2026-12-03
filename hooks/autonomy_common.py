@@ -159,6 +159,7 @@ def run(hook, handler):
         session = str(data.get("session_id") or "")
         global WHERE
         WHERE = costate.resolve(session)
+        costate.ensure_state(WHERE)
         if kill_switch():
             return 0
         try:

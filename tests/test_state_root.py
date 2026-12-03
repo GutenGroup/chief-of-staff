@@ -102,6 +102,69 @@ class StateRoot(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("more than one instance", r.stderr)
 
+    def refused(self, needle, **extra):
+        mine = self.tree(self.personal)
+        r = self.cos("decided", "x", **extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(needle, r.stderr)
+        self.assertEqual(self.tree(self.personal), mine)
+
+    def test_dot_dot_is_refused_everywhere(self):
+        sneaky = os.path.join(self.home, "acme", "..", ".claude", "needs-input")
+        self.refused('may not contain ".."', COS_STATE_DIR=sneaky)
+        self.refused('may not contain ".."', COS_CONFIG=os.path.join(self.home, "acme", "..", "acme", "cos-config.yaml"))
+        self.register({"name": "acme", "config": self.config, "state_dir": self.state + "/../needs-input"})
+        self.refused('may not contain ".."', CLAUDE_CODE_HOST_SESSION_ID="local_shared")
+
+    def test_symlinks_are_refused_everywhere(self):
+        link = os.path.join(self.home, "link")
+        os.symlink(self.personal, link)
+        self.refused("symlink", COS_STATE_DIR=link)
+        self.refused("symlink", COS_STATE_DIR=os.path.join(link, "inside"))
+        cfg = os.path.join(self.home, "cfg.yaml")
+        os.symlink(self.config, cfg)
+        self.refused("symlink", COS_CONFIG=cfg)
+        alias = os.path.join(self.home, "alias")
+        os.symlink(self.state, alias)
+        self.register({"name": "acme", "config": self.config, "state_dir": alias})
+        self.refused("symlink", CLAUDE_CODE_HOST_SESSION_ID="local_shared")
+
+    def test_nested_state_folders_are_refused(self):
+        self.refused("overlaps", COS_STATE_DIR=os.path.join(self.personal, "inside"))
+        inner = os.path.join(self.state, "inner")
+        os.makedirs(inner)
+        self.register({"name": "acme", "config": self.config, "state_dir": self.state},
+                      {"name": "beta", "config": self.config, "state_dir": inner})
+        self.refused("overlaps", CLAUDE_CODE_HOST_SESSION_ID="local_shared")
+
+    def test_instance_state_folder_is_private(self):
+        fresh = os.path.join(self.home, "gamma", "needs-input")
+        r = self.cos("decided", "x", COS_STATE_DIR=fresh)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.stat(fresh).st_mode & 0o777, 0o700)
+        os.chmod(self.state, 0o755)
+        self.hook_run("local_shared")
+        self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o700)
+
+    def test_job_switch_is_per_install(self):
+        shared = {"CLAUDE_CODE_HOST_SESSION_ID": "local_shared"}
+        other = {"CLAUDE_CODE_HOST_SESSION_ID": "local_other"}
+        self.write(os.path.join(self.claude, "cos-jobs-off"), "")
+        self.assertIn("kill switch", self.cos("run-jobs", **other).stdout)
+        self.assertNotIn("kill switch", self.cos("run-jobs", **shared).stdout)
+        os.remove(os.path.join(self.claude, "cos-jobs-off"))
+        self.write(os.path.join(self.state, "cos-jobs-off"), "")
+        self.assertIn("kill switch", self.cos("run-jobs", **shared).stdout)
+        self.assertNotIn("kill switch", self.cos("run-jobs", **other).stdout)
+
+    def register(self, *rows):
+        self.write(os.path.join(self.claude, "cos-instances.json"), json.dumps({"instances": list(rows)}))
+
+    def hook_run(self, session):
+        subprocess.run([sys.executable, os.path.join(ROOT, "hooks", "pushback-catcher.py")],
+                       input=json.dumps({"session_id": session, "prompt": "hello"}), env=self.env(),
+                       capture_output=True, text=True, check=True, timeout=60)
+
     def hook_probe(self, session, expr):
         code = ("import sys, json; sys.path.insert(0, %r); import autonomy_common as A; "
                 "A.WHERE = A.costate.resolve(%r); print(json.dumps(%s))" % (os.path.join(ROOT, "hooks"), session, expr))

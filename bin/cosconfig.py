@@ -145,9 +145,13 @@ def resolve(cfg):
     return root, os.path.abspath(fleet), machine
 
 
-WHERE = costate.resolve()
+try:
+    WHERE = costate.resolve()
+except costate.BadPath as e:
+    raise SystemExit(str(e))
 if WHERE["clash"]:
     raise SystemExit("this session is listed in more than one instance (%s): fix their roles.json" % ", ".join(WHERE["clash"]))
+costate.ensure_state(WHERE)
 STATE = WHERE["state_dir"]        # briefs, role list, ledger, tick guard: one folder per install
 CONFIG = load()
 ROOT, FLEET, MACHINE = resolve(CONFIG)

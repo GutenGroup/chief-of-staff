@@ -92,7 +92,10 @@ writes it. Pages are not deleted automatically.
 `COS_STATE_DIR` in the environment (a config may set `state_dir`); a session listed in the `roles.json` of an instance
 registered in `~/.claude/cos-instances.json`; else the personal install in `~/.claude/needs-input`. Briefs, role list,
 ask ledger, tick guard, precheck records and the action queue live in that folder. An instance has its own autonomy off
-switch (`<state folder>/cos-autonomy-off`) and its hooks cover only its listed sessions. The Workspace panel follows
+switch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its
+listed sessions. Instance state folders are private to the user (0700). Paths named in the environment or the registry
+may not contain `..`, pass through a symlink or overlap another install's folder; a session of such an entry is refused,
+never moved to the personal install. The Workspace panel follows
 `COS_STATE_DIR` only; it does not read the registry yet. A personal install behaves as before.
 
 ## Several computers (optional)
