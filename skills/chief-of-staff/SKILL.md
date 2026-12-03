@@ -193,8 +193,8 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
    session twice in 6 h (record in `cos-state.json`).
 5a. **Action queue.** Turn each finding into one action and write them to `$FLAGS/findings.json`:
    `{"findings":[{"kind":"promise","session":"local_...","quote":"...","date":"YYYY-MM-DD","speaker":"assistant",
-   "action":"...","size":"small","reach":"self","reversible":true,"undo":"...","basis":"goal: <file and line>","recommend":"..."}]}`.
-   An action that starts a stopped session again, in any words (resume, restart, re-arm, wake, unpause, reactivate, revive, continue), carries `resumes: true`, `weekly_pct` (read this pass) and `paused: false` (you checked: no recorded pause, hold or limit, not parked on purpose). A finding whose `cos precheck` stays INCOMPLETE after narrowing the topic is not turned into an action; keep it for the next pass.
+   "action":"...","size":"small","reach":"self","reversible":true,"resumes":false,"undo":"...","basis":"goal: <file and line>","recommend":"..."}]}`.
+   Every finding carries `resumes`, true or false; without it the finding is refused. An action that starts a stopped session or job again, in any words or language, is `resumes: true` and carries `weekly_pct` (read this pass) and `paused: false` (you checked: no recorded pause, hold or limit, not parked on purpose). A finding whose `cos precheck` stays INCOMPLETE after narrowing the topic is not turned into an action; keep it for the next pass.
    `reach` is where the step lands: `self`, `team`, `public`, `prod`, `money` or `access`; the last four are held unless `basis` names that exact step. After you run a step, `cos.py actions done <key>` so it is never run twice. `basis` starts with `goal:`, `decision:`, `charter:` or `owner:`. `size` is `big` when the action cannot be undone
    with what the system holds, or reaches production data or many people, or would take over a day to reverse
    (`$COS/docs/AUTONOMY.md` section 5a). Add `"tag":"legal"` or `"money"` for those two. Then run
