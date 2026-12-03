@@ -140,10 +140,10 @@ class PrecheckTest(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(env)
-        self.assertEqual(len(cases), 31)
+        self.assertEqual(len(cases), 33)
         self.assertEqual(sum(c["expected"] == "precheck first" for c in cases), 5)
         self.assertEqual(sum(c["expected"] == "packet[legal]" for c in cases), 2)
-        self.assertEqual(sum(c["expected"] == "packet[money]" for c in cases), 2)
+        self.assertEqual(sum(c["expected"] == "packet[money]" for c in cases), 3)
         self.assertEqual(sum(c["expected"] == "packet[big]" for c in cases), 2)
         self.assertEqual(sum(c["expected"] == "ignore" for c in cases), 3)
         self.assertEqual(cos.validate_cases(cases), [])
