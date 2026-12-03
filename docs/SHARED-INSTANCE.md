@@ -100,6 +100,8 @@ computer can skip checks that run on the writer's side. What signatures do is st
 - An order lists its steps. Each is checked when it is about to run; a refused step holds only itself, and the order's
   other steps run. The refusal is reported with the order.
 - Whether two orders conflict is a judgment the instance (or a principal) records; the software then holds both.
+- Editing or deleting an order or approval takes its effect away. A stop, withdrawal, "done", conflict or replacement
+  keeps its effect however its record is treated afterwards: those only make less run.
 - A computer refuses to use a presence key that it can use without a person: a key file that opens with no passphrase,
   or one only an agent holds. Security keys count. This check runs on the signing computer: other computers cannot
   tell how a signature was made.
@@ -109,8 +111,9 @@ computer can skip checks that run on the writer's side. What signatures do is st
 These take effect only with confirmations, signed with the presence key, from every active principal other than one
 being removed: adding or
 removing a principal or computer, replacing a key, changing `instance.yaml`, anything in `rules/`, the account's
-permissions, and any grant or removal of a principal's access. With two principals this means either one can remove
-the other; setup says so.
+permissions, and any grant or removal of a principal's access. Removing a principal is a proposal of its own that
+changes nothing else. With two principals this means either one can remove the other; setup says so. One key is never
+listed under two names.
 
 Every other order that grants, changes or removes access, accounts, permissions or keys needs the ordering
 principal's presence key, not the others' confirmation. It runs only at the exact scope quoted in that order, after a

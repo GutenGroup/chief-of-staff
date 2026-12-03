@@ -196,17 +196,140 @@ class SharedOrders(unittest.TestCase):
         self.assertFalse(b.confirm(waiting), "ann confirmed under the old authority")
         self.assertTrue(a.confirm(waiting))
 
+    # ---- review refusals
+    def three(self):
+        """ann, bob and carol, all listed."""
+        a, b = self.store("ann"), self.store("bob")
+        p = a.propose({"principals/carol.yaml": self.entry("carol")})
+        a.confirm(p)
+        self.assertTrue(b.confirm(p))
+        return a, b, self.store("carol")
+
+    def test_one_principal_cannot_remove_two_at_once_or_bundle_a_removal(self):
+        a, b, c = self.three()
+        for changes in ({"principals/bob.yaml": None, "principals/carol.yaml": None},
+                        {"principals/bob.yaml": None, "instance.yaml": "name: Mine\n"}):
+            with self.assertRaises(S.StoreError):
+                a.propose(changes)
+            base = {k: a.read(k)[0] for k in changes}
+            raw = a.add_record("approvals/authority", {"changes": changes, "base": base})
+            a.add_record("approvals/confirm", {"proposal": raw, "digest": S.digest(changes, base)})
+            a.with_presence().add_record("approvals/confirm", {"proposal": raw, "digest": S.digest(changes, base)})
+            self.assertEqual(a.principals(a.refresh()), {"ann", "bob", "carol"})
+        one = a.propose({"principals/bob.yaml": None})
+        self.assertFalse(a.confirm(one))
+        self.assertFalse(a.confirm(one))
+        self.assertTrue(c.confirm(one))
+
+    def test_a_key_listed_under_two_names_is_refused_in_either_order(self):
+        a, b = self.store("ann"), self.store("bob")
+        for name in ("aaa", "zed"):  # sorts before and after the owner of the copied key
+            for field, source in (("presence_key", "ann-p"), ("ordinary_key", "ann"), ("presence_key", "bob")):
+                entry = "id: %s\n%s: %s\n" % (name, field, self.pub(source))
+                p = a.propose({"principals/%s.yaml" % name: entry})
+                a.confirm(p)
+                self.assertFalse(b.confirm(p), (name, field, source))
+        self.assertEqual(a.principals(a.refresh()), {"ann", "bob"})
+        it = O.item(a, "money", "pay")
+        O.approve(a, it)
+        self.assertEqual(O.approved(b, it), "ann")
+        raw = self.path("twice")
+        self.run_git(None, "init", "--quiet", "--initial-branch=main", raw)
+        first = self.plain_commit(raw, {"principals/ann.yaml": self.entry("ann"),
+                                        "principals/zed.yaml": self.entry("ann")}, push=False)
+        self.run_git(raw, "push", "--quiet", "--force", self.remote, "main")
+        with self.assertRaisesRegex(S.StoreError, "two names"):
+            S.Store(self.path("twice-cache"), self.remote, first).refresh()
+
+    def tamper(self, path, how, repo="vandal"):
+        """Delete or edit a record with an unsigned commit, as anyone who can write the store could."""
+        raw = self.path(repo)
+        if not os.path.isdir(raw):
+            self.clone(repo)
+        self.run_git(raw, "pull", "--quiet")
+        if how == "delete":
+            os.remove(os.path.join(raw, path))
+        else:
+            with open(os.path.join(raw, path), "w") as f:
+                f.write('{"type": "nothing"}')
+        self.run_git(raw, "add", "-A")
+        self.run_git(raw, "-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "--quiet",
+                     "--no-gpg-sign", "-m", how)
+        self.run_git(raw, "push", "--quiet", "origin", "HEAD:main")
+
+    def newest(self, store, prefix):
+        return max(store.records(prefix), key=lambda r: r["seq"])["path"]
+
+    def test_a_deleted_or_edited_stop_still_stops(self):
+        for how in ("delete", "edit"):
+            a, b = self.store("ann"), self.store("bob")
+            order = O.give(a, "ship " + how, "ship/" + how)
+            self.tamper(O.stop(b, "ship/" + how), how)
+            for s in (a, self.store("ann", cache="fresh-" + how)):
+                self.assertEqual(O.ledger(s)[order]["state"], "stopped", how)
+            self.assertFalse(O.authorize(a, order, "ordinary", "ship " + how)[0])
+
+    def test_a_deleted_withdrawal_conflict_or_replacement_keeps_its_effect(self):
+        a, b = self.store("ann"), self.store("bob")
+        gone = O.give(a, "old", "w")
+        self.tamper(O.withdraw(a, gone), "delete")
+        self.assertEqual(O.ledger(a)[gone]["state"], "withdrawn")
+        one, two = O.give(a, "hire", "h"), O.give(b, "freeze", "h")
+        self.tamper(O.conflict(a, one, two, "both cannot be done"), "edit")
+        self.assertEqual(self.states(a)["hire"], "held")
+        self.tamper(two, "delete")
+        self.assertEqual(self.states(a)["hire"], "held", "destroying the other order answers nothing")
+        self.assertFalse(O.authorize(a, one, "ordinary", "hire")[0])
+        O.withdraw(b, two)
+        self.assertEqual(self.states(a)["hire"], "open")
+        first = O.give(a, "v1", "r")
+        second = O.give(a, "v2", "r", replaces=first)
+        self.tamper(second, "delete")
+        self.assertEqual(O.ledger(a)[first]["state"], "replaced")
+        self.assertEqual(O.ledger(a)[second]["state"], "finding")
+
+    def test_an_edited_access_order_and_a_replayed_approval_are_refused(self):
+        a, b = self.store("ann"), self.store("bob")
+        step = [{"kind": "access", "what": "give Sam read"}]
+        order = O.give(a, "give Sam read", "access", steps=step)
+        self.tamper(order, "edit")
+        self.assertFalse(O.authorize(a, order, "access", "give Sam read")[0])
+        one, two = O.item(a, "money", "pay"), O.item(a, "money", "pay")
+        approval = O.approve(b, one)
+        self.assertEqual((O.approved(a, one), O.approved(a, two)), ("bob", ""))
+        replay = {"type": "approval", "item": two, "digest": "0" * 64}
+        b.with_presence().add_record("approvals/approve", replay)
+        self.assertEqual(O.approved(a, two), "")
+        self.tamper(approval, "delete")
+        self.assertEqual(O.approved(a, one), "")
+
+    def test_a_key_that_signed_before_it_was_listed_stays_unsigned(self):
+        a, b = self.store("ann"), self.store("bob")
+        it = O.item(a, "legal", "sign")
+        raw = self.clone("early")
+        body = '{"by": "principals/carol/presence", "type": "approval", "item": "%s", "digest": "%s"}' % (
+            it, O._digest(O._item(a, it)))
+        self.plain_commit(raw, {"approvals/approve/early.json": body}, key="carol-p")
+        p = a.propose({"principals/carol.yaml": self.entry("carol")})
+        a.confirm(p)
+        self.assertTrue(b.confirm(p))
+        self.assertEqual(O.approved(a, it), "")
+
+    def test_a_store_error_never_allows_a_step(self):
+        a = self.store("ann")
+        order = O.give(a, "go", "g")
+        a.remote = self.path("gone.git")
+        with self.assertRaises(S.Offline):
+            O.authorize(a, order, "ordinary", "go")
+
     def test_a_proposal_cannot_leave_nobody_able_to_confirm(self):
         a, b = self.store("ann"), self.store("bob")
-        proposal = a.propose({"principals/ann.yaml": None, "principals/bob.yaml": None})
-        self.assertFalse(a.confirm(proposal))
+        with self.assertRaises(S.StoreError):
+            a.propose({"principals/ann.yaml": None, "principals/bob.yaml": None})
         keyless = a.propose({"principals/ann.yaml": "id: ann\nordinary_key: %s\n" % self.pub("ann"),
                              "principals/bob.yaml": "id: bob\nordinary_key: %s\n" % self.pub("bob")})
         a.confirm(keyless)
         self.assertFalse(b.confirm(keyless))
-        state = a.refresh()
-        self.assertEqual(a.required(state, state["proposals"][proposal]["changes"]), set(),
-                         "nobody is left to confirm, so it can never apply")
         self.assertEqual(a.principals(a.refresh()), {"ann", "bob"})
 
     def test_a_stale_or_edited_proposal_never_applies(self):

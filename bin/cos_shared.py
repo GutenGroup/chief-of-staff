@@ -213,9 +213,13 @@ class Store:
         return self.git("cat-file", "blob", sha).stdout.decode("utf-8", "replace")
 
     # ---------------------------------------------------------------- keys and verification
+    @staticmethod
+    def shared_keys(keys):
+        """True when one public key is listed under two names: signatures could not tell them apart."""
+        return len(set(keys.values())) != len(keys)
+
     def keys_in(self, files):
-        """{signer name: public key line} from verified authority contents {path: text}. A presence key that is
-        also listed under another name is dropped: it would not tell the two apart."""
+        """{signer name: public key line} from verified authority contents {path: text}."""
         keys = {}
         for path, body in sorted(files.items()):
             m = re.match(r"^(principals|computers)/([a-z0-9][a-z0-9_-]{0,63})\.yaml$", path)
@@ -226,9 +230,6 @@ class Store:
                 k = re.match(r"^(%s)\s*:\s*[\"']?((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+ [A-Za-z0-9+/=]+)" % "|".join(fields), line)
                 if k:
                     keys["%s/%s/%s" % (m.group(1), m.group(2), k.group(1).replace("_key", ""))] = k.group(2)
-        for name in [n for n in keys if n.endswith("/presence")]:
-            if list(keys.values()).count(keys[name]) > 1:
-                del keys[name]
         return keys
 
     def signer_of(self, commit, keys):
@@ -271,7 +272,9 @@ class Store:
                 raise StoreError("the pinned commit is not a first commit")
             files = {p: self.blob(s) for p, s in self.tree(self.pinned).items() if is_authority(p)}
             state = {"pinned": self.pinned, "head": self.pinned, "keys": self.keys_in(files), "authority": files,
-                     "added": {}, "touched": [], "seq": {}, "count": 0, "proposals": {}}
+                     "added": {}, "touched": [], "seq": {}, "count": 0, "proposals": {}, "first": {}}
+            if self.shared_keys(state["keys"]):
+                raise StoreError("the first commit lists one key under two names")
         if self.git("merge-base", "--is-ancestor", state["head"], head, check=False).returncode != 0:
             raise Rewritten("the store no longer contains the last verified commit %s" % state["head"][:12])
         return self._walk(state, head)
@@ -294,6 +297,9 @@ class Store:
                     state["count"] += 1
                     state["seq"][path] = state["count"]
                     fresh.append(path)
+                    blob = self.tree(commit, path).get(path)
+                    if signer and blob:  # what was validly written, kept for a later edit or deletion
+                        state["first"][path] = {"blob": blob, "signer": signer}
                 else:  # a record is written once; anything later makes it a finding for good
                     state["added"].pop(path, None)
                     state["proposals"].pop(path, None)
@@ -350,6 +356,10 @@ class Store:
             if not is_authority(path) or not (body is None or isinstance(body, str)) \
                     or not (base[path] is None or isinstance(base[path], str)):
                 return False
+        # Removing a principal is a proposal of its own: one person, nothing else. Otherwise one principal could
+        # leave out everyone whose confirmation it would need.
+        if any(body is None and PRINCIPAL_RX.match(path) for path, body in changes.items()) and len(changes) != 1:
+            return False
         return True
 
     def required(self, state, changes):
@@ -372,6 +382,8 @@ class Store:
             else:
                 after[path] = body
         keys = self.keys_in(after)
+        if self.shared_keys(keys):
+            return  # one key under two names
         if not any(k.endswith("/presence") for k in keys):
             return  # would leave nobody able to confirm anything again
         state["authority"], state["keys"], proposal["applied"] = after, keys, True
@@ -395,7 +407,8 @@ class Store:
         return (self.blob(sha), sha) if sha else (None, None)
 
     def records(self, prefix):
-        """[{path, data, signer, finding}] for every record under prefix. Refreshes first."""
+        """[{path, data, signer, finding, seq, first}] for every record under prefix. Refreshes first.
+        first: for a record edited or deleted after a listed key wrote it, the original {data, signer}."""
         state = self.refresh()
         if not prefix.startswith(RECORD_DIRS):
             raise StoreError("not a record folder: %r" % prefix)
@@ -416,12 +429,24 @@ class Store:
             elif data.get("by") != signer:
                 finding = "names %s but was signed by %s" % (data.get("by"), signer)
             out.append({"path": path, "data": data, "signer": "" if finding else signer, "finding": finding,
-                        "seq": state["seq"].get(path, 0)})
+                        "seq": state["seq"].get(path, 0), "first": self._original(state, path)})
         present = {r["path"] for r in out}
         out += [{"path": p, "data": None, "signer": "", "finding": "deleted after it was written",
-                 "seq": state["seq"].get(p, 0)} for p in sorted(state["touched"])
+                 "seq": state["seq"].get(p, 0), "first": self._original(state, p)} for p in sorted(state["touched"])
                 if p.startswith(prefix) and p not in present]
         return out
+
+    def _original(self, state, path):
+        first = state["first"].get(path)
+        if not (first and path in state["touched"]):
+            return None
+        try:
+            data = json.loads(self.blob(first["blob"]))
+        except ValueError:
+            return None
+        if not (isinstance(data, dict) and data.get("by") == first["signer"]):
+            return None
+        return {"data": data, "signer": first["signer"]}
 
     # ---------------------------------------------------------------- writing
     def _commit(self, parent, files, message):

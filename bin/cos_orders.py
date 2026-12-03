@@ -84,19 +84,35 @@ def _who(record, active):
     return m.group(1) if m and m.group(1) in active else ""
 
 
+def _as_written(record):
+    """A record as it was validly written: the record itself, or the original of one since edited or deleted."""
+    if not record["finding"]:
+        return record
+    first = record.get("first")
+    return dict(record, data=first["data"], signer=first["signer"], finding="") if first else None
+
+
 def ledger(store):
     """{path: entry} for every record under orders/. state: open, held, stopped, withdrawn, replaced, done,
-    or finding (not an order at all)."""
+    or finding (not an order at all).
+
+    Editing or deleting an order takes its effect away. Whatever only makes less run (a stop, a withdrawal,
+    "done", a conflict, a replacement) keeps its effect however the record is treated afterwards."""
     orders = store.records("orders/")
     events = store.records("order-events/")
     active = store.principals(store.refresh())
-    out, stops = {}, []
+    out, stops, known = {}, [], {}
     for r in sorted(orders, key=lambda r: r["seq"]):
+        was = _as_written(r)
+        w = was["data"] if was and isinstance(was["data"], dict) else {}
+        if was and _signed_by(was) and w.get("type") == "stop" and isinstance(w.get("scope"), str):
+            stops.append((r["seq"], w["scope"], _signed_by(was)))  # removing someone never undoes their stop
+            continue
+        if was and _signed_by(was) and w.get("type") == "order":  # who gave it, however it was treated since
+            known[r["path"]] = {"principal": _signed_by(was), "seq": r["seq"], "replaces": w.get("replaces"),
+                                "withdrawn": False}
         d = r["data"] if isinstance(r["data"], dict) else {}
         who = _who(r, active)
-        if not r["finding"] and _signed_by(r) and d.get("type") == "stop" and isinstance(d.get("scope"), str):
-            stops.append((r["seq"], d["scope"], _signed_by(r)))  # removing someone never undoes their stop
-            continue
         why = r["finding"] or ("" if who else "not signed by an active principal")
         steps = d.get("steps")
         if not why and not (d.get("type") == "order" and isinstance(d.get("scope"), str) and isinstance(steps, list)
@@ -104,41 +120,53 @@ def ledger(store):
             why = "not a complete order"
         out[r["path"]] = {"principal": who, "key": r["signer"].rsplit("/", 1)[-1] if who else "", "seq": r["seq"],
                           "words": d.get("words"), "scope": d.get("scope"), "steps": [] if why else steps,
-                          "replaces": d.get("replaces"), "state": "finding" if why else "open", "why": why}
+                          "state": "finding" if why else "open", "why": why}
     real = {p: e for p, e in out.items() if e["state"] == "open"}
-    for path, e in real.items():  # a newer order replaces only the same principal's older one
-        old = real.get(e["replaces"]) if isinstance(e["replaces"], str) else None
+    for path, e in known.items():  # a newer order replaces only the same principal's older one
+        target = e["replaces"] if isinstance(e["replaces"], str) else None
+        old = known.get(target)
         if old and old["principal"] == e["principal"] and old["seq"] < e["seq"]:
-            old.update(state="replaced", why=path)
+            old["withdrawn"] = True
+            if target in real:
+                real[target].update(state="replaced", why=path)
     conflicts = []
     for r in events:
-        d = r["data"] if isinstance(r["data"], dict) else {}
-        target = real.get(d.get("order")) if isinstance(d.get("order"), str) else None
-        if r["finding"] or not target:
+        was = _as_written(r)
+        d = was["data"] if was and isinstance(was["data"], dict) else {}
+        order = d.get("order") if isinstance(d.get("order"), str) else None
+        if order not in known:
             continue
-        who = _signed_by(r)  # what was done, withdrawn or found in conflict stays so after a removal
-        listed = who or r["signer"].startswith("computers/")
-        if d.get("type") == "withdrawn" and who == target["principal"]:
-            target.update(state="withdrawn", why=r["path"])
-        elif d.get("type") == "done" and listed and target["state"] == "open":
-            target.update(state="done", why=r["path"])
-        elif d.get("type") == "conflict" and listed and isinstance(d.get("other"), str) and d["other"] in real:
-            conflicts.append((d["order"], d["other"], str(d.get("why") or "")))
+        who = _signed_by(was)  # what was done, withdrawn or found in conflict stays so after a removal
+        listed = who or was["signer"].startswith("computers/")
+        target = real.get(order)
+        if d.get("type") == "withdrawn" and who == known[order]["principal"]:
+            known[order]["withdrawn"] = True
+            if target:
+                target.update(state="withdrawn", why=r["path"])
+        elif d.get("type") == "done" and listed:
+            known[order]["withdrawn"] = True
+            if target and target["state"] == "open":
+                target.update(state="done", why=r["path"])
+        elif d.get("type") == "conflict" and listed and d.get("other") in known:
+            conflicts.append((order, d["other"], str(d.get("why") or "")))
     for seq, scope, who in stops:
-        for e in real.values():
+        for path, e in real.items():
             if e["state"] == "open" and e["seq"] < seq and covers(scope, e["scope"]):
                 e.update(state="stopped", why="stopped by %s" % who)
-    live = {p for p, e in real.items() if e["state"] == "open"}
+                known[path]["withdrawn"] = True
+    standing = {p for p, e in known.items() if not e["withdrawn"]}
     for a, b, why in conflicts:  # held for as long as both stand; nothing expires into a yes
-        if a in live and b in live and real[a]["principal"] != real[b]["principal"]:
+        if a in standing and b in standing and known[a]["principal"] != known[b]["principal"]:
             for path, other in ((a, b), (b, a)):
-                real[path].update(state="held", why="conflicts with %s: %s" % (other, why))
+                if path in real:
+                    real[path].update(state="held", why="conflicts with %s: %s" % (other, why))
     return out
 
 
 def authorize(store, order, kind, what):
     """(allowed, reason) for one step of an order, checked when it is about to run. A refused step holds only
-    itself: the order's other steps are checked on their own."""
+    itself: the order's other steps are checked on their own. Any exception (the store unreachable, rewritten,
+    unreadable) is a refusal: a caller runs a step only on a returned True."""
     if kind in APPROVAL_CLASSES:
         return False, "a [%s] step needs an approved item, never an order alone" % kind
     if kind not in STEP_KINDS:
@@ -148,11 +176,10 @@ def authorize(store, order, kind, what):
         return False, "no such order"
     if e["state"] != "open":
         return False, "order is %s: %s" % (e["state"], e["why"])
-    if kind in ACCESS_KINDS:
-        if e["key"] != "presence":
-            return False, "an %s step needs an order signed with the presence key" % kind
-        if not any(s["kind"] == kind and s.get("what") == what for s in e["steps"]):
-            return False, "not at the exact scope the order quotes"
+    if kind in ACCESS_KINDS and e["key"] != "presence":
+        return False, "an %s step needs an order signed with the presence key" % kind
+    if not any(s["kind"] == kind and s.get("what") == what for s in e["steps"]):
+        return False, "not at the exact scope the order quotes"
     return True, "order %s by %s" % (order, e["principal"])
 
 
@@ -189,9 +216,10 @@ def approved(store, path):
     if data is None:
         return ""
     active = store.principals(store.refresh())
+    shown = next((r["seq"] for r in store.records("approvals/items/") if r["path"] == path), 0)
     for r in sorted(store.records("approvals/approve/"), key=lambda r: r["seq"]):
         d = r["data"] if isinstance(r["data"], dict) else {}
-        if not r["finding"] and r["signer"].endswith("/presence") and d.get("item") == path \
+        if not r["finding"] and r["seq"] > shown and r["signer"].endswith("/presence") and d.get("item") == path \
                 and d.get("digest") == _digest(data) and _who(r, active):
             return _who(r, active)
     return ""
