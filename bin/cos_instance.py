@@ -5,7 +5,8 @@
                     --presence-key K --computer C --computer-key K [--account A] [--custodian ID]
   cos shared join   --name N --remote R --pinned COMMIT --me ID --ordinary-key K --presence-key K
                     --computer C --computer-key K
-  cos shared status | orders | items | proposals | unknown          [--instance N]
+  cos shared status | orders | items | proposals | unknown | reports [--instance N]
+  cos shared report "<line>"                                        (the holder's report to the principals)
   cos shared order "<words>" --scope S [--access|--account-step|--permission|--key-step "<exact step>"]... [--replaces P]
   cos shared stop <scope> | withdraw <order> | done <order> | conflict <order> <other> "<why>"
   cos shared item legal|money|big "<packet>" | approve <item>        (approve: run by the person, in a terminal)
@@ -258,7 +259,8 @@ def cmd_join(rest):
         if need_it:
             print("\nAn existing principal proposes this and the others confirm it (public keys only):\n"
                   "--- %s\n%s" % (path, body))
-    print("The instance's rules to confirm: the docs, SHARED-INSTANCE.md section 10.")
+    print("The instance's rules to confirm: the docs, SHARED-INSTANCE.md section 10.\n"
+          "Your own Chief of Staff can now follow it: cos shared reports --instance %s" % name)
     return 0
 
 
@@ -311,6 +313,15 @@ def cmd(command, rest):
         show(["%s  %s  confirmed by: %s%s" % (p, ", ".join(q["changes"]), ", ".join(q["confirmed"]) or "nobody",
                                               "  APPLIED" if q["applied"] else "")
               for p, q in state["proposals"].items()])
+    elif command == "reports":
+        show(["%s  %s  %s" % (r["path"].rsplit("/", 1)[-1][:16], r["data"]["line"], r["signer"].split("/")[1])
+              for r in sorted(store.records("decisions/reports/"), key=lambda r: r["seq"])[-20:]
+              if not r["finding"] and r["signer"].startswith("computers/") and "line" in r["data"]])
+    elif command == "report":
+        lease = L.from_config(config, state_dir)
+        if not lease.held():
+            raise Usage("only the computer holding the loop lease reports for the instance")
+        print(lease.store.add_record("decisions/reports", {"line": " ".join(one().split())[:500]}))
     elif command == "unknown":
         show(["%s  %s  %s" % (p, c["data"]["kind"], c["data"]["what"])
               for p, c in B.claims(store).items() if c["state"] == "unknown"])

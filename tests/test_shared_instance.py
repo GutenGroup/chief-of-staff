@@ -101,6 +101,10 @@ class SharedInstance(unittest.TestCase):
         self.cos("ann", "shared", "result", claim, "sent")
         self.cos("bob", "shared", "session", "add", "local_bobsession")
         self.assertIn("another computer holds", self.cos("bob", "tick-check", session="local_bobsession"))
+        self.cos("bob", "shared", "report", "not mine to say", rc=2)
+        self.cos("ann", "shared", "report", "plan drafted")
+        self.assertIn("plan drafted", self.cos("bob", "shared", "reports", "--instance", "acme",
+                                               session="local_bobs_own_cos", person=False))
         out = self.path("export")
         self.assertIn("exported", self.cos("bob", "shared", "dissolve", "--export", out))
         self.assertTrue(os.path.isfile(os.path.join(out, "instance.yaml")))
