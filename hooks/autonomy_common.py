@@ -2,7 +2,7 @@
 
 Every hook: reads the hook JSON on stdin, fails open (any exception: exit 0 with no output), stops when
 ~/.claude/cos-autonomy-off exists, applies only to the sessions in scope, and logs one line to
-~/.claude/needs-input/ask-ledger.jsonl.
+ask-ledger.jsonl in the install's state folder (bin/costate.py; personal: ~/.claude/needs-input).
 
 Scope: `autonomy_scope` in ~/.claude/cos-config.yaml (or $COS_CONFIG).
   roles (default)  only the sessions listed in ~/.claude/needs-input/roles.json
@@ -16,6 +16,9 @@ import json
 import os
 import re
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin"))
+import costate  # noqa: E402
 
 UNTAGGED = ("Autonomy contract (docs/AUTONOMY.md): only legal, money and big or irreversible steps reach the owner. "
             "Research it in the knowledge sources, decide, do it, and report it under decided with an undo line. "
@@ -39,8 +42,15 @@ def home():
     return os.path.expanduser("~")
 
 
+WHERE = None  # the install of the session this hook run serves (costate.resolve)
+
+
+def where():
+    return WHERE or costate.resolve()
+
+
 def ni(*parts):
-    return os.path.join(home(), ".claude", "needs-input", *parts)
+    return os.path.join(where()["state_dir"], *parts)
 
 
 def now_iso():
@@ -65,11 +75,14 @@ def read_json(path, default=None):
 
 
 def kill_switch():
-    return os.path.exists(os.path.join(home(), ".claude", "cos-autonomy-off"))
+    return os.path.exists(costate.off_switch(where()))
 
 
 def config_scope():
-    path = os.path.expanduser(os.environ.get("COS_CONFIG") or "~/.claude/cos-config.yaml")
+    here = where()
+    if here["instance"]:  # an instance never widens to every session on the computer
+        return "roles"
+    path = here["config"]
     try:
         for line in open(path, encoding="utf-8"):
             m = re.match(r"^autonomy_scope\s*:\s*[\"']?(\w+)", line)
@@ -141,9 +154,14 @@ def run(hook, handler):
             data = json.load(sys.stdin)
         except Exception:
             return 0
-        if not isinstance(data, dict) or kill_switch():
+        if not isinstance(data, dict):
             return 0
         session = str(data.get("session_id") or "")
+        global WHERE
+        WHERE = costate.resolve(session)
+        costate.ensure_state(WHERE)
+        if kill_switch():
+            return 0
         try:
             record_mode(session, data.get("permission_mode"))
         except Exception:
