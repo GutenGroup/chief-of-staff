@@ -881,19 +881,36 @@ STOP_WORDS = frozenset("the and for with from that this what when where which sh
                        "have has had are was were not you your our any can will".split())
 TEXT_EXT = (".md", ".txt", ".yaml", ".yml")
 DATE_RX = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
-MAX_BYTES, BUDGET_S, PER_SOURCE = 20000000, 20.0, 60  # MAX_BYTES: a larger file is not read to the end
+MAX_BYTES, BUDGET_S, PER_SOURCE = 20000000, 45.0, 60  # MAX_BYTES: a larger file is not read to the end
 LINE_CHARS = 20000  # a longer line is read in pieces
 
 
-def _walk(path):
+def _walk(path, errors=None):
+    """Every text file under path: hidden ones and linked folders too (each folder once); .git is not searched.
+    A folder that cannot be listed is added to errors."""
     if os.path.isfile(path):
         yield path
         return
-    for dp, dn, fn in os.walk(path):
-        dn[:] = sorted(d for d in dn if not d.startswith("."))
+    seen = set()
+    def failed(e):
+        if errors is not None and not isinstance(e, FileNotFoundError):
+            errors.append(e)
+    for dp, dn, fn in os.walk(path, followlinks=True, onerror=failed):
+        real = os.path.realpath(dp)
+        if real in seen:
+            dn[:] = []
+            continue
+        seen.add(real)
+        dn[:] = sorted(d for d in dn if d != ".git")
         for f in sorted(fn):
             if f.lower().endswith(TEXT_EXT):
                 yield os.path.join(dp, f)
+
+
+def _rg_skipped(stderr):
+    """True when rg left something unread. A broken link or a link loop hides no content."""
+    return any("No such file or directory" not in line and "File system loop" not in line
+               for line in stderr.splitlines() if line.strip())
 
 
 def precheck_sources(days):
@@ -931,30 +948,36 @@ def _matching_files(paths, words, deadline_at):
             continue
         left = deadline_at - time.time()
         if shutil.which("rg") and left > 0:
-            cmd = ["rg", "-l", "-i", "-F", "--no-messages",  # no size cap: rg would skip a big file silently
-                   "-g", "*.md", "-g", "*.txt", "-g", "*.yaml", "-g", "*.yml"]
+            # no size cap, and hidden, ignored and linked files included: rg would skip them without saying so
+            cmd = ["rg", "-l", "-i", "-F", "--hidden", "--no-ignore", "--follow",
+                   "--iglob", "*.md", "--iglob", "*.txt", "--iglob", "*.yaml", "--iglob", "*.yml", "-g", "!.git"]
             for w in words:
                 cmd += ["-e", w]
             try:
                 r = subprocess.run(cmd + ["--", p], capture_output=True, text=True, timeout=left)
-                if r.returncode in (0, 1):
+                if r.returncode in (0, 1) or not _rg_skipped(r.stderr):
                     files += sorted(r.stdout.splitlines())
                     continue
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        for f in _walk(p):  # stdlib fallback
+        errors = []
+        for f in _walk(p, errors):  # stdlib fallback
             if time.time() > deadline_at:
                 complete = False
                 break
             try:
                 with open(f, encoding="utf-8", errors="replace") as fh:
                     low = fh.read(MAX_BYTES + 1).lower()
+            except FileNotFoundError:
+                continue  # a broken link: nothing to read
             except OSError:
+                complete = False
                 continue
             if len(low) > MAX_BYTES:
                 files.append(f)  # too big to rule out here: the reader marks the search incomplete
             elif any(w in low for w in words):
                 files.append(f)
+        complete &= not errors
     return files, complete
 
 
@@ -982,27 +1005,44 @@ def precheck_search(topic, days=14, deadline=BUDGET_S, status=None):
             if time.time() > deadline_at:
                 status["complete"] = False
                 break
-            last, read, i = None, 0, 0
+            last, read, i, pieces = None, 0, 1, 0
+            found, tail, shown, dated = set(), "", "", ""
+
+            def hit():
+                if len(found) < need:
+                    return
+                date = dated or last
+                if recent and date and date < cutoff:
+                    return
+                mine.append({"file": f, "line": i, "date": date if date and date <= today else "",
+                             "score": len(found), "source": name, "snippet": " ".join(shown.split())[:160]})
+
             try:
                 with open(f, encoding="utf-8", errors="replace") as fh:
-                    for line in iter(lambda: fh.readline(LINE_CHARS), ""):
-                        read, i = read + len(line), i + 1
-                        if read > MAX_BYTES or (i % 2000 == 0 and time.time() > deadline_at):
+                    for piece in iter(lambda: fh.readline(LINE_CHARS), ""):
+                        read, pieces = read + len(piece), pieces + 1
+                        if read > MAX_BYTES or (pieces % 2000 == 0 and time.time() > deadline_at):
                             status["complete"] = False  # the rest of this file went unread
                             break
-                        m = DATE_RX.search(line)
-                        if m:
-                            last = m.group(1)
-                        low = line.lower()
-                        score = sum(1 for w in words if w in low)
-                        if score < need:
-                            continue
-                        date = m.group(1) if m else last
-                        if recent and date and date < cutoff:
-                            continue
-                        mine.append({"file": f, "line": i, "date": date if date and date <= today else "",
-                                     "score": score, "source": name, "snippet": " ".join(line.split())[:160]})
+                        low = tail + piece.lower()  # a word cut between two pieces of a long line still counts
+                        new = {w for w in words if w in low} - found
+                        if new:
+                            shown = shown or piece
+                            found |= new
+                        m = DATE_RX.search(tail + piece)
+                        if m and not dated:
+                            dated = m.group(1)
+                        if piece.endswith("\n"):
+                            hit()
+                            last = dated or last
+                            i, found, tail, shown, dated = i + 1, set(), "", "", ""
+                        else:
+                            tail = low[-100:]
+                    hit()  # a last line with no newline
+            except FileNotFoundError:
+                continue
             except OSError:
+                status["complete"] = False
                 continue
         mine.sort(key=lambda h: (h["score"], h["date"]), reverse=True)
         status["sources"][name] = len(mine)

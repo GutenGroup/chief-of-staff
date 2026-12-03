@@ -112,6 +112,33 @@ class PrecheckTest(unittest.TestCase):
             self.assertNotIn("INCOMPLETE", r.stdout)
             self.assertTrue(json.load(open(os.path.join(self.ni, "precheck", "long.json")))["complete"])
 
+    def test_hidden_ignored_linked_and_cut_lines_are_searched(self):
+        self.put(os.path.join(self.notes, ".hidden", "a.md"), "- quokka policy in a hidden folder\n")
+        self.put(os.path.join(self.notes, ".ignore"), "skipme.md\n")
+        self.put(os.path.join(self.notes, "skipme.md"), "- quokka policy in an ignored file\n")
+        self.put(os.path.join(self.home, "elsewhere", "linked.md"), "- quokka policy behind a link\n")
+        os.symlink(os.path.join(self.home, "elsewhere"), os.path.join(self.notes, "link"))
+        os.symlink(self.notes, os.path.join(self.notes, "loop"))
+        os.symlink(os.path.join(self.home, "gone"), os.path.join(self.notes, "broken.md"))
+        self.put(os.path.join(self.notes, "Upper.MD"), "- quokka policy in an upper-case name\n")
+        self.put(os.path.join(self.notes, "cut.md"), "x" * 19997 + "quokka policy across the cut\nnext\n- quokka policy on line three\n")
+        for env in (None, {"PATH": "/nonexistent"}):
+            r = self.cos("precheck", "quokka policy", "--session", "skips", env=env)
+            for name in ("a.md", "skipme.md", "linked.md", "Upper.MD", "cut.md:1 ", "cut.md:3 "):
+                self.assertIn(name, r.stdout, (env, name))
+            self.assertNotIn("INCOMPLETE", r.stdout, env)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads everything")
+    def test_an_unreadable_file_is_incomplete(self):
+        p = os.path.join(self.notes, "locked.md")
+        self.put(p, "quokka policy\n")
+        os.chmod(p, 0)
+        try:
+            for env in (None, {"PATH": "/nonexistent"}):
+                self.assertIn("INCOMPLETE", self.cos("precheck", "quokka policy", env=env).stdout, env)
+        finally:
+            os.chmod(p, 0o600)
+
     def test_truncated_search_is_incomplete(self):
         sys.path.insert(0, os.path.join(HERE, "bin"))
         env = dict(os.environ)
