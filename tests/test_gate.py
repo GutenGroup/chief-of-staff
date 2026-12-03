@@ -1,5 +1,6 @@
 """Tests for cos_gate (passes 5-7) and the owner-basis check in `cos actions`. Run: python3 -m unittest discover -s tests"""
 import datetime
+import json
 import os
 import subprocess
 import sys
@@ -44,9 +45,14 @@ class GateTest(unittest.TestCase):
         self.assertEqual(cos.finding_error(ok), "")
         styled = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 OF STAFF \u2b50"
         self.assertIn("resume refused", cos.finding_error(dict(ok, target=styled)))
-        self.assertIn("resume refused", cos.finding_error(dict(ok, action="Resume the Chief of Staff")))
-        self.assertEqual(cos.finding_error(dict(f, action="Tell the Chief of Staff", resumes=False)), "")
+        for other in ("Acme Chief of Staff", "Staff"):  # full names only, never part of one or the action text
+            self.assertEqual(cos.finding_error(dict(ok, target=other, action="Resume the Chief of Staff")), "", other)
+        for generic in ("COO", "the", " ", "Session"):
+            with open(state, "w") as fh:
+                json.dump({"pauses": {generic: {}}}, fh)
+            self.assertIn("too generic", cos.finding_error(ok), generic)
         os.remove(state)
+        self.assertEqual(cos.finding_error(ok), "")  # no state file: nothing is recorded
         for words in ("Re-arm its loop", "Wake the session", "Restart the COO", "re-start it", "Unpause the worker",
                       "Reactivate it", "Revive the session", "Continue the job", "Relaunch it", "Kick off the loop",
                       "Start the COO again", "Un-park the role", "Re-enable its loop", "Reopen the session", "Bring the COO back",
@@ -60,6 +66,22 @@ class GateTest(unittest.TestCase):
         unsaid = dict(f, action="Tell the COO")
         del unsaid["resumes"]
         self.assertIn("resumes", cos.finding_error(unsaid))
+
+    def test_gate_resume_and_findings_read_the_same_state_folder(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+        import cos
+        import cosconfig
+        self.assertEqual(cos.FLAGS, cosconfig.STATE)
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, ".claude", "needs-input"))
+        with open(os.path.join(home, ".claude", "needs-input", "cos-state.json"), "w") as fh:
+            fh.write('{"pauses": {"Acme COO": {"reason": "parked"}}}')
+        cos_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "cos.py")
+        env = {"HOME": home, "PATH": os.environ.get("PATH", "")}
+        for target, code in (("Acme COO", 1), ("Other COO", 0)):
+            r = subprocess.run([sys.executable, cos_py, "gate", "resume", "--weekly-pct", "40", "--target", target],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
 
     def test_never_read_sessions_go_most_recent_first(self):
         s = [{"id": "a", "lastActivityAt": "2026-01-01T00:00Z"}, {"id": "b", "lastActivityAt": "2026-01-03T00:00Z"},

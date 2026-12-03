@@ -19,6 +19,8 @@ ARCHIVE_IDLE_HOURS = 24
 GOAL_STATUS_DAYS = 7
 PASS_MAX_SESSIONS = 20
 PASS_MAX_CHARS = 20000
+# one of these alone does not say what is paused
+GENERIC_NAMES = ("agent", "bot", "chief", "coo", "cos", "job", "loop", "role", "session", "staff", "task", "the", "vp", "worker")
 DATE_RX = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
 # message openers that mean a cron, skill or summary wrote the text, not the owner
 NON_OWNER_RX = re.compile(
@@ -41,10 +43,11 @@ def _words(text):
     return " %s " % " ".join(re.findall(r"[^\W_]+", t))
 
 
-def recorded_pause(state_path, target, action=""):
+def recorded_pause(state_path, target):
     """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
-    A name matches the target, or stands as whole words in the action; "all" or "*" pauses everything. A state file
-    that exists and cannot be read as expected refuses: it may hold a pause."""
+    A pause matches only when its name is the target's full title or id (styled letters, case and punctuation
+    ignored); "all" or "*" pauses everything. No state file means nothing is recorded: allowed. A state file that
+    exists and cannot be read as expected, or a pause named with one generic word, refuses."""
     if not os.path.lexists(state_path):
         return ""
     try:
@@ -57,12 +60,14 @@ def recorded_pause(state_path, target, action=""):
             raise ValueError("pauses is not an object")
     except (OSError, ValueError) as e:
         return "cos-state.json cannot be read for recorded pauses (%s)" % e
-    where = (_words(target), _words(action))
+    wanted = _words(target)
     for name, row in pauses.items():
+        reason = row.get("reason") if isinstance(row, dict) else row
         words = _words(name)
-        if name.strip().lower() in ("all", "*") or not words.strip() or any(words in w for w in where):
-            reason = row.get("reason") if isinstance(row, dict) else row
+        if name.strip().lower() in ("all", "*") or words == wanted:
             return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
+        if not words.strip() or words.strip() in GENERIC_NAMES:
+            return "the pause named %r is too generic to match: rename it to the full title or id, or \"all\"" % name
     return ""
 
 
@@ -171,8 +176,8 @@ def main(args):
         target = _opt(rest, "--target")
         why = "name what you are resuming with --target"
         if target and target.strip():
-            import costate
-            why = recorded_pause(os.path.join(costate.resolve()["state_dir"], "cos-state.json"), target)
+            import cosconfig  # the same state folder finding_error reads (cos.FLAGS is cosconfig.STATE)
+            why = recorded_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target)
         ok = not why and may_resume(float(p) if p is not None else None, "--paused" in rest)
         print("resume: %s" % ("allowed" if ok else "refused (%s)" % (why or "weekly usage unknown or at 100%, or paused")))
         return 0 if ok else 1
