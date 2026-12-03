@@ -260,6 +260,40 @@ class LeaseTest(unittest.TestCase):
         r = self.run_lease("alpha", "take", JOB)
         self.assertEqual((r.returncode, "renewed" in r.stdout), (0, True), r.stdout)
 
+    def crash_after_writing(self, dev):
+        """Run `take` for dev with the decided log failing, which happens after the new claim is written."""
+        code = ("import sys; sys.path.insert(0, %r); import cos_fleet_lease as F\n"
+                "def boom(text): raise RuntimeError('boom')\n"
+                "F.log_decided = boom\n"
+                "sys.exit(F.main(['take', %r]))" % (os.path.join(HERE, "bin"), JOB))
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=self.env(dev))
+
+    def test_a_crash_after_writing_puts_the_old_claim_back_or_drops_the_new_one(self):
+        self.run_lease("beta", "take", JOB)
+        self.age("beta", 61)
+        r = self.crash_after_writing("alpha")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(self.claim_file("alpha")))
+        old = {"job": JOB, "device": "alpha", "holder": "", "claimed": 1.0, "heartbeat": 1.0}
+        with open(self.claim_file("alpha"), "w") as f:
+            json.dump(old, f)
+        r = self.crash_after_writing("alpha")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(json.load(open(self.claim_file("alpha"))), old)
+
+    def test_a_watch_from_another_boot_counts_for_nothing(self):
+        self.run_lease("beta", "take", JOB)
+        self.watched("beta", 600)
+        path = os.path.join(self.home, ".claude", "needs-input", "lease-watch-alpha.json")
+        notes = json.load(open(path))
+        for note in notes.values():
+            note["boot"] = "an-earlier-boot"
+        json.dump(notes, open(path, "w"))
+        r = self.run_lease("alpha", "take", JOB)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.watched("beta", 61)
+        self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 0)
+
     def test_a_time_that_is_not_a_number_is_contested_never_a_crash(self):
         for value in ("Infinity", "NaN", "-Infinity"):
             self.run_lease("alpha", "release", JOB)
