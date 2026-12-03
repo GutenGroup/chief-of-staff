@@ -19,6 +19,10 @@ import os
 import re
 import socket
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import costate  # noqa: E402
 
 # The sidebar layout (1.5.0). Defined once; everything that finds or names a role session uses these.
 COS_TITLE = "⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐"
@@ -59,7 +63,7 @@ DEFAULTS = {
 
 
 def config_path():
-    return os.path.expanduser(os.environ.get("COS_CONFIG", "~/.claude/cos-config.yaml"))
+    return costate.resolve()["config"]
 
 
 def _scalar(v):
@@ -141,6 +145,10 @@ def resolve(cfg):
     return root, os.path.abspath(fleet), machine
 
 
+WHERE = costate.resolve()
+if WHERE["clash"]:
+    raise SystemExit("this session is listed in more than one instance (%s): fix their roles.json" % ", ".join(WHERE["clash"]))
+STATE = WHERE["state_dir"]        # briefs, role list, ledger, tick guard: one folder per install
 CONFIG = load()
 ROOT, FLEET, MACHINE = resolve(CONFIG)
 MACHINE = re.sub(r"[^\w-]+", "", str(MACHINE))[:64] or "this-machine"  # one safe path component

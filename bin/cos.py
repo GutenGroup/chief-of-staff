@@ -91,7 +91,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cosconfig as C  # noqa: E402
 
 HOME = os.path.expanduser("~")
-FLAGS = os.path.join(HOME, ".claude", "needs-input")
+FLAGS = C.STATE
 WINDOW_S = 300
 LIFECYCLE = frozenset(("running", "done", "failed", "rejected"))
 
@@ -503,7 +503,7 @@ def cmd_status():
         print("permission mode, newest for this session: %s at %s" % (entry["mode"], entry["at"]))
     if mode != "bypassPermissions":
         print(PROMPTS_LINE)
-    off = os.path.exists(os.path.join(HOME, ".claude", "cos-autonomy-off"))
+    off = os.path.exists(C.costate.off_switch(C.WHERE))
     print("autonomy: %s (kill switch ~/.claude/cos-autonomy-off)\nautonomy scope: %s" % (
         "off" if off else "on", C.CONFIG.get("autonomy_scope") or "roles"))
     try:
