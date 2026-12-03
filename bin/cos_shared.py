@@ -79,11 +79,22 @@ def find_secret(text):
     return ""
 
 
+def _name(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise StoreError("the store holds a file name that is not UTF-8: %r" % raw[:80])
+
+
 class Store:
     def __init__(self, cache, remote, pinned, key=None, signer=None):
         """cache: folder for the bare cache. pinned: the first commit, checked by a person when joining.
         key + signer: the private (or agent-held public) key file this computer signs with, and its name in the
         store, e.g. "principals/ann/ordinary" or "computers/office/key"."""
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(pinned)):
+            raise StoreError("the pinned first commit must be a full commit id")
+        if not remote or str(remote).startswith("-"):
+            raise StoreError("not a store location: %r" % remote)
         self.cache = os.path.abspath(cache)
         self.remote = remote
         self.pinned = pinned
@@ -93,7 +104,8 @@ class Store:
     # ---------------------------------------------------------------- git
     def git(self, *args, data=None, env=None, check=True):
         cmd = ["git", "--git-dir", self.cache, "-c", "core.hooksPath=/dev/null", "-c", "gpg.format=ssh",
-               "-c", "log.showSignature=false"] + list(args)
+               "-c", "gpg.openpgp.program=false", "-c", "gpg.x509.program=false",
+               "-c", "transfer.fsckObjects=true", "-c", "log.showSignature=false"] + list(args)
         full = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
         full.update(env or {})
         try:
@@ -122,6 +134,8 @@ class Store:
                 state = json.load(f)
         except FileNotFoundError:
             return None
+        except ValueError:
+            raise StoreError("the cache record is damaged; remove %s and refresh" % self.cache)
         if state.get("pinned") != self.pinned:
             raise StoreError("the cache was verified from another first commit; remove the cache and join again")
         return state
@@ -130,6 +144,8 @@ class Store:
         tmp = "%s.%d.tmp" % (self._state_file(), os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self._state_file())
 
     # ---------------------------------------------------------------- reading objects
@@ -143,7 +159,7 @@ class Store:
             meta, path = entry.split(b"\t", 1)
             mode, kind, blob = meta.split()
             if kind == b"blob" and mode in (b"100644", b"100755"):
-                out[path.decode("utf-8", "replace")] = blob.decode()
+                out[_name(path)] = blob.decode()
         return out
 
     def blob(self, sha):
@@ -170,6 +186,10 @@ class Store:
         """The name whose key signed this commit, judged against `keys` only; "" when nobody listed did."""
         if not keys:
             return ""
+        raw = self.git("cat-file", "commit", commit).stdout.split(b"\n\n", 1)[0]
+        if b"\ngpgsig -----BEGIN SSH SIGNATURE-----" not in raw and \
+                b"\ngpgsig-sha256 -----BEGIN SSH SIGNATURE-----" not in raw:
+            return ""
         with tempfile.NamedTemporaryFile("w", suffix=".signers", dir=self.cache, delete=False) as f:
             for name, pub in sorted(keys.items()):
                 f.write('%s namespaces="git" %s\n' % (name, pub))
@@ -183,7 +203,7 @@ class Store:
 
     def _changes(self, commit):
         out = self.git("diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--name-status", commit).stdout
-        parts = [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
+        parts = [_name(p) for p in out.split(b"\0") if p]
         return list(zip(parts[0::2], parts[1::2]))
 
     def refresh(self):
@@ -228,8 +248,11 @@ class Store:
         return state
 
     def read(self, path):
-        """(content, version) of a document at the verified head; (None, None) when absent. Refreshes first."""
+        """(content, version) of a document or authority file; (None, None) when absent. Refreshes first.
+        Records are read only through records(), which says who signed each one."""
         check_path(path)
+        if not (path.startswith(DOC_DIRS) or is_authority(path)):
+            raise StoreError("not a document; records are read with records(): %r" % path)
         state = self.refresh()
         if is_authority(path):
             sha = state["authority"].get(path)
@@ -254,30 +277,35 @@ class Store:
                 signer, finding = "", "edited after it was written"
             elif not signer:
                 finding = finding or "not signed by a listed key"
-            elif isinstance(data, dict) and data.get("by") != signer:
+            elif not isinstance(data, dict):
+                finding = "not a record object"
+            elif data.get("by") != signer:
                 finding = "names %s but was signed by %s" % (data.get("by"), signer)
             out.append({"path": path, "data": data, "signer": "" if finding else signer, "finding": finding})
         return out
 
     # ---------------------------------------------------------------- writing
     def _commit(self, parent, files, message):
-        """A signed commit on `parent` that sets files {path: text}. No work tree is involved."""
+        """(commit, {path: blob}): a signed commit on `parent` that sets files {path: text}. No work tree."""
         if not (self.key and self.signer):
             raise StoreError("this computer has no signing key set")
         with tempfile.TemporaryDirectory(dir=self.cache) as tmp:
             env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
             self.git("read-tree", parent, env=env)
+            blobs = {}
             for path, body in files.items():
                 blob = self.text("hash-object", "-w", "--stdin", data=body.encode("utf-8"))
                 self.git("update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, path), env=env)
+                blobs[path] = blob
             tree = self.text("write-tree", env=env)
         who = {"GIT_AUTHOR_NAME": self.signer, "GIT_AUTHOR_EMAIL": "cos@localhost",
                "GIT_COMMITTER_NAME": self.signer, "GIT_COMMITTER_EMAIL": "cos@localhost"}
         return self.text("-c", "user.signingkey=" + self.key, "commit-tree", tree, "-p", parent, "-S",
-                         "-m", message, env=who)
+                         "-m", message, env=who), blobs
 
     def _publish(self, files, message, guard):
-        """Commit on the current head and push without force. `guard(state)` runs against every head tried."""
+        """Commit on the current head and push without force; `guard(state)` runs against every head tried.
+        Returns {path: blob} of exactly what this call wrote."""
         for path, body in files.items():
             check_path(path)
             if is_authority(path):
@@ -290,13 +318,12 @@ class Store:
         for attempt in range(RETRIES):
             state = self.refresh()
             guard(state)
-            commit = self._commit(state["head"], files, message)
+            commit, blobs = self._commit(state["head"], files, message)
             if self.signer_of(commit, state["keys"]) != self.signer:
                 raise StoreError("this key is not listed for %s; nothing pushed" % self.signer)
             r = self.git("push", "--quiet", self.remote, "%s:refs/heads/%s" % (commit, BRANCH), check=False)
             if r.returncode == 0:
-                self.refresh()
-                return commit
+                return blobs
             time.sleep(0.05 * (attempt + 1))
         raise Conflict("the store kept changing or refused the push: %s"
                        % r.stderr.decode("utf-8", "replace").strip()[:300])
@@ -327,5 +354,4 @@ class Store:
             if now != version:
                 raise Conflict("%s changed since it was read; read it again and re-apply" % path)
 
-        self._publish({path: body}, "write %s" % path, unchanged)
-        return self.tree(self._load_state()["head"], path)[path]
+        return self._publish({path: body}, "write %s" % path, unchanged)[path]

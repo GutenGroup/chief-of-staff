@@ -183,6 +183,131 @@ class SharedStore(unittest.TestCase):
         with self.assertRaises(S.Offline):
             a.read("context/Acme/plan.md")
 
+    def test_write_returns_its_own_version_even_when_another_writer_follows(self):
+        a, b = self.store("ann"), self.store("bob")
+        v = a.write_doc("context/Acme/plan.md", "v1\n", None)
+        real = a.git
+
+        def git(*args, **kw):
+            r = real(*args, **kw)
+            if args[0] == "push" and r.returncode == 0:
+                a.git = real
+                b.write_doc("context/Acme/plan.md", "bob\n", b.read("context/Acme/plan.md")[1])
+            return r
+
+        a.git = git
+        mine = a.write_doc("context/Acme/plan.md", "ann\n", v)
+        self.assertEqual(mine, subprocess.run(["git", "hash-object", "--stdin"], input="ann\n", capture_output=True,
+                                              text=True, check=True).stdout.strip())
+        with self.assertRaises(S.Conflict):
+            a.write_doc("context/Acme/plan.md", "ann again\n", mine)
+        self.assertEqual(a.read("context/Acme/plan.md")[0], "bob\n")
+
+    def test_records_cannot_be_read_around_verification(self):
+        raw = self.clone("raw")
+        self.plain_commit(raw, {"orders/2026/forged.json": "{}"})
+        a = self.store("ann")
+        for path in ("orders/2026/forged.json", "approvals/x/y.json", "decisions/z.md", "outbox/a/claim.json"):
+            with self.assertRaises(S.StoreError):
+                a.read(path)
+
+    def test_a_signed_record_that_is_not_an_object_is_a_finding(self):
+        raw = self.clone("raw")
+        self.plain_commit(raw, {"orders/2026/list.json": "[1]"}, key="bob")
+        (r,) = self.store("ann").records("orders/")
+        self.assertEqual((r["signer"], r["finding"]), ("", "not a record object"))
+
+    def test_a_merge_commit_is_refused(self):
+        a = self.store("ann")
+        a.refresh()
+        raw = self.clone("raw")
+        quiet = ["-c", "user.name=x", "-c", "user.email=x@localhost", "-c", "commit.gpgsign=false"]
+        self.run_git(raw, "checkout", "--quiet", "-b", "side")
+        self.plain_commit(raw, {"context/side.md": "s"}, push=False)
+        self.run_git(raw, "checkout", "--quiet", "main")
+        self.plain_commit(raw, {"context/main.md": "m"}, push=False)
+        self.run_git(raw, *quiet, "merge", "--quiet", "--no-ff", "-m", "merge", "side")
+        self.run_git(raw, "push", "--quiet", "origin", "main")
+        with self.assertRaisesRegex(S.StoreError, "no merges"):
+            a.refresh()
+
+    def raw_commit(self, repo, body):
+        made = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=repo, input=body,
+                              capture_output=True, check=True, timeout=60).stdout.decode().strip()
+        self.run_git(repo, "push", "--quiet", "--force", "origin", made + ":refs/heads/main")
+        return made
+
+    def signed_record(self):
+        """A record signed by ann, and a clone holding that commit's bytes."""
+        a = self.store("ann")
+        a.add_record("orders/2026", {"words": "pay"})
+        raw = self.clone("raw")
+        body = subprocess.run(["git", "cat-file", "commit", "HEAD"], cwd=raw, capture_output=True, check=True,
+                              timeout=60).stdout
+        return a, raw, body
+
+    def test_a_tampered_signed_commit_loses_its_signer(self):
+        a, raw, body = self.signed_record()
+        changed = body.replace(b"\n\nrecord ", b"\n\nRecord ")
+        self.assertNotEqual(changed, body)
+        self.raw_commit(raw, changed)
+        with self.assertRaises(S.Rewritten):
+            a.records("orders/")
+        (r,) = self.store("ann", cache="fresh").records("orders/")
+        self.assertEqual(r["signer"], "")
+        self.assertIn("not signed", r["finding"])
+
+    def test_a_signed_commit_moved_to_a_new_parent_loses_its_signer(self):
+        a, raw, body = self.signed_record()
+        self.run_git(raw, "reset", "--quiet", "--hard", self.pinned)
+        other = self.plain_commit(raw, {"context/other.md": "o"}, push=False)
+        moved = body.replace(b"parent " + self.pinned.encode(), b"parent " + other.encode())
+        self.assertNotEqual(moved, body)
+        self.run_git(raw, "fetch", "--quiet", "origin")
+        self.run_git(raw, "checkout", "--quiet", "origin/main", "--", "orders")
+        self.raw_commit(raw, moved)
+        (r,) = self.store("ann", cache="fresh").records("orders/")
+        self.assertEqual(r["signer"], "")
+
+    def test_a_pinned_commit_with_a_parent_is_refused(self):
+        a = self.store("ann")
+        a.add_record("orders/2026", {"words": "x"})
+        later = S.Store(self.path("late"), self.remote, self.head())
+        with self.assertRaisesRegex(S.StoreError, "not a first commit"):
+            later.refresh()
+
+    def test_a_record_turned_into_a_symlink_is_a_finding(self):
+        a = self.store("ann")
+        path = a.add_record("orders/2026", {"words": "x"})
+        raw = self.clone("raw")
+        os.remove(os.path.join(raw, path))
+        os.symlink("/etc/hosts", os.path.join(raw, path))
+        self.run_git(raw, "add", "-A")
+        self.run_git(raw, "-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "--quiet",
+                     "--no-gpg-sign", "-m", "link")
+        self.run_git(raw, "push", "--quiet", "origin", "HEAD:main")
+        self.assertEqual(a.records("orders/"), [])
+        self.assertIn(path, a.refresh()["touched"])
+        os.remove(os.path.join(raw, path))
+        self.plain_commit(raw, {path: json.dumps({"by": "principals/bob/ordinary"})}, key="bob")
+        (r,) = a.records("orders/")
+        self.assertEqual(r["finding"], "edited after it was written")
+
+    def test_bad_pins_and_locations_are_refused(self):
+        for pinned in ("main", "abc123", ""):
+            with self.assertRaises(S.StoreError):
+                S.Store(self.path("c"), self.remote, pinned)
+        with self.assertRaises(S.StoreError):
+            S.Store(self.path("c"), "--upload-pack=x", self.pinned)
+
+    def test_a_damaged_cache_record_says_so(self):
+        a = self.store("ann")
+        a.refresh()
+        with open(os.path.join(a.cache, "cos-verified.json"), "w") as f:
+            f.write("{")
+        with self.assertRaisesRegex(S.StoreError, "damaged"):
+            a.refresh()
+
     def test_bad_paths_and_symlinks(self):
         a = self.store("ann")
         for bad in ("../x", "context/../rules/x", "/context/x", "context//x", "context/.git/x", "other/x"):
