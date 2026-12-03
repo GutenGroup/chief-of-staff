@@ -44,7 +44,7 @@ else
 fi
 
 # 2. Skills. A skill folder that is not our link is left alone (yours wins).
-for s in chief-of-staff project-coo helm; do
+for s in chief-of-staff project-coo helm shared-chief-of-staff; do
   dest="$CLAUDE_DIR/skills/$s"
   if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$REPO/skills/$s" ]; then
     say "skill $s: already linked"

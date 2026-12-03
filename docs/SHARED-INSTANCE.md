@@ -1,8 +1,9 @@
 # Design: a shared Chief of Staff
 
-**Status: being built. Of section 9, steps 0 to 3 exist with automated tests (state root; store;
-authority, orders and approvals; leases and outbox, with `tick-check` and `run-jobs` asking the lease). The skill, setup
-and the account connector are not built.** Until the build amends the
+**Status: being built. Of section 9, steps 0 to 4 exist with automated tests (state root; store;
+authority, orders and approvals; leases and outbox; the skill with `cos shared` setup, join and daily commands). The
+owned account's connector (step 5) is not built, so an instance sends nothing, and no real two-computer run has been
+recorded yet.** Until the build amends the
 [autonomy contract](AUTONOMY.md) as listed in section 9, that contract is unchanged.
 
 ## 1. What it is

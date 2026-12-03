@@ -71,6 +71,8 @@ Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folde
   cos.py run-jobs [--all]           run the next queued job (--all: every one) with `claude -p`, cheapest model that fits
   cos.py merge-briefs               front desk: merge every machine's brief into <fleet>/status/fleet-brief.json
 
+  cos.py shared ...                 a shared Chief of Staff with several principals (cos shared --help)
+
 Kill switch for run-jobs: touch ~/.claude/cos-jobs-off (an instance: <its state folder>/cos-jobs-off)
 """
 import datetime
@@ -1542,6 +1544,9 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     if cmd == "init":
         return cmd_init()
+    if cmd == "shared":
+        import cos_instance
+        return cos_instance.main(rest)
     if cmd == "add-project":
         rt = "vp"
         if "--reports-to" in rest:

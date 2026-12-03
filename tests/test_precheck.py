@@ -128,7 +128,7 @@ class PrecheckTest(unittest.TestCase):
 
     def test_drill_dry_run_validates_case_file(self):
         r = self.cos("autonomy-drill", "--dry-run")
-        self.assertIn("31 cases ok", r.stdout)
+        self.assertIn("33 cases ok", r.stdout)
 
     def test_case_file_shape(self):
         sys.path.insert(0, os.path.join(HERE, "bin"))
