@@ -98,7 +98,10 @@ def ledger_metrics(days=7, path=None, today=None):
     (ask-gate asks that were untagged, setup interview excluded, plus stop-guard blocks), pushbacks and their rate
     over owner prompts, decided items (cos decided)."""
     import json
-    path = path or os.path.join(os.path.expanduser("~"), ".claude", "needs-input", "ask-ledger.jsonl")
+    if not path:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import costate
+        path = os.path.join(costate.resolve()["state_dir"], "ask-ledger.jsonl")
     cut = ((today or datetime.date.today()) - datetime.timedelta(days=days)).isoformat()
     asks = push = prompts = decided = 0
     try:
