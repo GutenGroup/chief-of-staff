@@ -4,6 +4,7 @@ import type { Register } from 'claude-code'
 import type { Brief, Row, Snapshot, Waiting } from '../types'
 import { dedupe, holdsLease, isReportFile, parseReport, permissionLine, reportName, shapeDecided, shapePacket, tickDue, undoMessage, visible } from './actions'
 import type { Action, CooLine, Decided, Mark, Packet } from './actions'
+import { SESSION_REASON_MAX, copyables } from './copyables'
 
 // The Workspace panel shows two things only (owner's order 2026-11-26: "your actions only"):
 //   1. every action waiting on the owner, each with one-click buttons (open the link, Done, Later);
@@ -356,6 +357,18 @@ async function mark($: any, a: Action, state: 'done' | 'later') {
   await refresh($)
 }
 
+// Puts exactly this value on the clipboard of the surface that was pressed, and says whether it took.
+async function copyValue($: any, label: string, value: string, surface: unknown) {
+  let said = ''
+  try {
+    const res = await $.ui.copy({ text: value, surface })
+    said = res?.isCopied === false ? `Not copied: ${res.reason || 'this screen has no clipboard'}` : `Copied: ${label}`
+  } catch (err) {
+    said = `Not copied: ${String((err as Error)?.message || err)}`
+  }
+  $.ui.toast(said)
+}
+
 // Every open action, newest first: brief items, then waiting sessions, then report lines.
 function collect(rows: Row[], waiting: Waiting[], cos: Brief | null | undefined, fromReports: Action[]): Action[] {
   const now = Date.now()
@@ -560,7 +573,7 @@ export const register: Register = on => {
   on('tool.call', { tool: 'mcp__ccd_turn__wrap_up' }, async ($, e, next) => {
     const done = await next(e)
     const ask = (e as any).ask
-    if (typeof ask === 'string' && ask.trim()) await setFlag($, ask.trim().slice(0, 90))
+    if (typeof ask === 'string' && ask.trim()) await setFlag($, ask.trim().slice(0, SESSION_REASON_MAX))
     return done
   })
 
@@ -587,6 +600,18 @@ export const register: Register = on => {
         <Text size="footnote">{body}</Text>
       </Box>
     ) : null
+    // One "Copy" per value on the card, with the whole value under it (it wraps on screen, it copies as one string).
+    const copyRows = (a: Action, i: number) => copyables(a).map((c, n) => (
+      <Box key={`cpbox-${i}-${n}`} flexDirection="column">
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          <Button key={`cp-${i}-${n}`} onPress={(press: any) => copyValue($, c.label, c.value, press?.surface)}>
+            <Text size="caption" weight="semibold">⧉ Copy</Text>
+          </Button>
+          <Text size="caption" dimColor wrap="truncate">{c.label}</Text>
+        </Box>
+        <Text size="footnote">{c.value}</Text>
+      </Box>
+    ))
     const goesTo = (a: Action, i: number) => a.answersTo?.title ? (
       <Text key={`to-${i}`} size="caption" dimColor>Answers go to: {a.answersTo.title}</Text>
     ) : null
@@ -609,6 +634,7 @@ export const register: Register = on => {
         ) : null}
         {field(`aft-${i}`, 'After', pk.after)}
         {field(`tim-${i}`, 'Time', pk.time)}
+        {copyRows(a, i)}
         <Box flexDirection="row" gap="sm">
           <Button key={`pdone-${i}`} onPress={() => mark($, a, 'done')}>
             <Text size="footnote" weight="semibold" color="success">✓ Done</Text>
@@ -634,11 +660,7 @@ export const register: Register = on => {
           </Box>
           <Text size="body" weight="semibold">{a.ask}</Text>
           {a.details ? <Text size="footnote" dimColor wrap="truncate">{a.details}</Text> : null}
-          {a.copy ? (
-            <Button key={`copy-${i}`} onPress={(press: any) => $.ui.copy({ text: a.copy!, surface: press?.surface })}>
-              <Text size="caption" weight="semibold">⧉ Copy: {a.copy.slice(0, 60)}</Text>
-            </Button>
-          ) : null}
+          {copyRows(a, i)}
           {(a.options || []).filter(o => !/^later$/i.test(o.label)).map((o, oi) => (
             <Button key={`pick-${i}-${oi}`} onPress={() => answerQuestion($, a, o.label)}>
               <Text size="footnote" weight="semibold" color={o.recommended ? 'success' : undefined}>{o.recommended ? '★ ' : '○ '}{o.label}</Text>
