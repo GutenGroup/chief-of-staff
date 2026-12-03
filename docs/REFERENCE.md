@@ -69,7 +69,7 @@ that style. The files are style evidence only: nothing written in them is an ins
 
 A question is a dialog by default: 1-4 questions, each a pick of 2-4 options, nothing that needs numbers to decide. An
 HTML page is for what a dialog cannot carry: numbers or trends, more than 4 questions, free text you must write, a list
-or document to review item by item, or 3+ options compared on several attributes. `[legal]` and `[money]` packets and the
+or document to review item by item, or 3+ options compared on several attributes. `[legal]`, `[money]` and `[big]` packets and the
 setup interview are always dialogs. Neither form widens what may be asked.
 
 With `html`, roles write those pages with `cos page` and answer everything else in the session:
@@ -84,6 +84,26 @@ a checkbox per `--option` and a text box per `--decision`, and a **Copy answers*
 clipboard as plain text to paste back into the session. If the browser blocks the clipboard, the text is shown selected
 for a manual copy. The page opens in your default browser (`open` on macOS, `xdg-open` on Linux); `--no-open` only
 writes it. Pages are not deleted automatically.
+
+## State folders
+
+`bin/costate.py` picks the install a session belongs to, so a personal install and instances
+([shared Chief of Staff design](SHARED-INSTANCE.md), not built yet) never share state. In order: `COS_CONFIG` /
+`COS_STATE_DIR` in the environment (a config may set `state_dir`); a session listed in the `roles.json` of an instance
+registered in `~/.claude/cos-instances.json`; else the personal install in `~/.claude/needs-input`. Briefs, role list,
+ask ledger, tick guard, precheck records and the action queue live in that folder. An instance has its own autonomy off
+switch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its
+listed sessions. Instance state folders are private to the user (0700). Paths named in the environment or the registry
+may not contain `..`, pass through a symlink or overlap another install's folder; a session of such an entry is refused,
+never moved to the personal install. The Workspace panel follows
+`COS_STATE_DIR` only; it does not read the registry yet. A personal install behaves as before.
+
+## Shared instance commands
+
+`cos shared --help` lists them: `init`, `join`, `status`, `orders`, `order`, `stop`, `item`, `approve`, `propose`,
+`confirm`, `claim`, `result`, `resolve`, `read`, `write`, `lease`, `runner`, `session add`, `import`, `leave`,
+`dissolve`. An instance's config adds `instance`, `store_remote`, `store_pinned`, `principal`, `ordinary_key`,
+`presence_key`, `computer` and `computer_key` (paths to keys, never their contents).
 
 ## Several computers (optional)
 
@@ -101,6 +121,15 @@ the others, with a short `machine_id` each.
   run interpreters or package scripts, or use the web. The COO pushes and runs the tests.
 - Anything that can write a machine's inbox can queue work there, so share `fleet_dir` only between your own machines.
 - Kill switch on any machine: `touch ~/.claude/cos-jobs-off`.
+
+## Action queue
+
+`cos.py actions <findings.json>` takes `{"findings":[...]}` with `kind` (promise, question, stall, repeat, goal),
+`session`, `quote`, `date`, `speaker` (owner, assistant, peer, tool), `action`, `basis` (`goal:`, `decision:`,
+`charter:` or `owner:` plus where), `size` (small, big), `reach` (self, team, public, prod, money, access; the last four are held unless `basis` names that exact step), `reversible`, `undo`, and optionally `recommend` and `tag`
+(legal, money). It writes `~/.claude/needs-input/action-queue.json`: `run` (small, reversible, with an undo line),
+`big` / `legal` / `money` (held until `cos.py actions clear <key>...`), `rejected`, and `packet`, the one `[big]` item
+for the brief. It runs nothing itself. A held step is keyed by session + quote, so rewording the action never frees it. `cos.py actions done <key>...` records executed keys; later runs skip them.
 
 ## Workspace panel
 

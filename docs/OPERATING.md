@@ -14,7 +14,7 @@ prompts. Turn it on yourself, either way:
 
 The plugin never changes your permission mode. In any other mode it still works, but each approval the app asks for
 stops that session. `cos status` and the Workspace panel show one line when a session is not in bypass mode. The
-two hard stops, `[legal]` and `[money]`, reach you in every mode. See the [autonomy contract](AUTONOMY.md).
+hard stops, `[legal]`, `[money]` and `[big]`, reach you in every mode. See the [autonomy contract](AUTONOMY.md).
 
 ## Memory and clearing
 
@@ -122,3 +122,8 @@ changed, you get one line in the brief instead.
 With a Jev key the roles ask a small calibrated model four questions before they act: who should get this work, how
 much effort it needs, whether an action is safe to take alone, and whether to retry after a failure. Without a key they
 use their own judgment. See [With and without Jev](JEV.md).
+
+## A shared instance
+
+One computer holds the instance's loop. Keep its lease with the line `cos shared runner` prints, every 3 minutes. If
+that computer stays silent, another may take over after watching it for 15 minutes.

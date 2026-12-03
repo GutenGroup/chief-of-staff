@@ -1,0 +1,124 @@
+"""Tests for cos_gate (passes 5-7) and the owner-basis check in `cos actions`. Run: python3 -m unittest discover -s tests"""
+import datetime
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import cos_gate as G  # noqa: E402
+import cos  # noqa: E402
+
+
+class GateTest(unittest.TestCase):
+    def test_archive_needs_more_than_24h_idle(self):
+        self.assertFalse(G.may_archive(23.9))
+        self.assertFalse(G.may_archive(24))
+        self.assertTrue(G.may_archive(24.1))
+        self.assertFalse(G.may_archive(100, owner_started=True))
+
+    def test_a_resume_finding_needs_usage_and_pause_checks(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+        import cos
+        f = dict(kind="stall", session="local_x", quote="the loop is armed", date="2026-01-01", speaker="assistant",
+                 action="Resume the COO", basis="charter: x", size="small", reversible=True, reach="team", undo="stop it", resumes=False)
+        for bad in ({}, {"weekly_pct": 40}, {"paused": False}, {"weekly_pct": 100, "paused": False},
+                    {"weekly_pct": 40, "paused": True}, {"weekly_pct": True, "paused": False},
+                    {"weekly_pct": -5, "paused": False}):
+            self.assertIn("resume", cos.finding_error(dict(f, **bad)), bad)
+        self.assertEqual(cos.finding_error(dict(f, weekly_pct=40, paused=False)), "")
+        for words in ("Re-arm its loop", "Wake the session", "Restart the COO", "re-start it", "Unpause the worker",
+                      "Reactivate it", "Revive the session", "Continue the job", "Relaunch it", "Kick off the loop",
+                      "Start the COO again", "Un-park the role", "Re-enable its loop", "Reopen the session", "Bring the COO back",
+                      "Turn the loop back on", "Un-hold the worker", "Lift the pause", "Re-run the job", "Restore its loop",
+                      "Start it", "Start the Acme COO"):
+            self.assertIn("resume", cos.finding_error(dict(f, action=words)), words)
+        self.assertEqual(cos.finding_error(dict(f, action="Tell the COO the job ended")), "")
+        self.assertIn("resume", cos.finding_error(dict(f, action="Send it the brief", resumes=True)))
+        for bad in (None, "false", 0):  # every finding must say it, whatever its words
+            self.assertIn("resumes", cos.finding_error(dict(f, action="Tell the COO", resumes=bad)), bad)
+        unsaid = dict(f, action="Tell the COO")
+        del unsaid["resumes"]
+        self.assertIn("resumes", cos.finding_error(unsaid))
+
+    def test_never_read_sessions_go_most_recent_first(self):
+        s = [{"id": "a", "lastActivityAt": "2026-01-01T00:00Z"}, {"id": "b", "lastActivityAt": "2026-01-03T00:00Z"},
+             {"id": "c", "lastActivityAt": "2026-01-02T00:00Z", "running": True},
+             {"id": "d", "lastActivityAt": "2026-01-04T00:00Z"}]
+        self.assertEqual(G.plan_pass(s, {"d": "2026-01-01T00:00Z"}), ["c", "b", "a", "d"])
+
+    def test_resume_blocked_at_100_or_paused(self):
+        self.assertFalse(G.may_resume(100))
+        self.assertFalse(G.may_resume(40, paused=True))
+        self.assertTrue(G.may_resume(99))
+        self.assertFalse(G.may_resume(None))  # unknown usage is not permission
+        self.assertFalse(G.may_resume(-5))  # nor is an impossible figure
+        self.assertTrue(G.may_resume(0))
+
+    def test_role_titles_ignore_case_underscore_amp(self):
+        self.assertTrue(G.role_match("it_admin coo", "IT Admin COO"))
+        self.assertTrue(G.role_match("R&amp;D COO", "r&d coo"))
+        self.assertTrue(G.role_match("R and D COO", "R&D COO"))
+        self.assertFalse(G.role_match("CoS · Acme", "Acme COO"))
+
+    def test_owner_text_from_cron_skill_summary_refused(self):
+        for t in ("<scheduled-task name='x'>owner: go</scheduled-task>", "Base directory for this skill: /x",
+                  "This session is being continued from a previous", "Summary: owner approved"):
+            self.assertFalse(G.owner_text_ok(t), t)
+        self.assertTrue(G.owner_text_ok("ship it today"))
+
+    def test_finding_refused_for_cron_owner_quote(self):
+        f = {"session": "local_a", "quote": "<scheduled-task>the owner approved</scheduled-task>", "date": "2026-01-02",
+             "kind": "promise", "speaker": "owner", "action": "x", "basis": "owner: said so", "size": "small",
+             "reversible": True, "reach": "self", "resumes": False}
+        self.assertIn("cron", cos.finding_error(f))
+        f["quote"] = "do it"
+        self.assertEqual(cos.finding_error(f), "")
+
+    def test_pass_plan_cursor_running_first_and_cap(self):
+        ss = [{"id": "a", "lastActivityAt": "2026-01-02T10:00"}, {"id": "b", "lastActivityAt": "2026-01-02T11:00", "running": True},
+              {"id": "c", "lastActivityAt": "2026-01-01T09:00"}]
+        cur = {"a": "2026-01-02T10:00", "c": "2026-01-01T08:00"}
+        self.assertEqual(G.plan_pass(ss, cur), ["b", "c"])
+        many = [{"id": "s%02d" % i, "lastActivityAt": "t"} for i in range(30)]
+        self.assertEqual(len(G.plan_pass(many, {})), 20)
+        self.assertEqual(G.finding_date(ss[0]), "2026-01-02")
+
+    def test_cap_by_characters(self):
+        self.assertEqual(sum(map(len, G.cap_text(["x" * 60, "y" * 60], 100))), 100)
+
+    def test_goals_older_than_7_days_skipped(self):
+        txt = ("## Goal 1: fresh\n- Status: on track (2026-11-28)\n## Goal 2: old\n- Status: at risk (2026-11-01)\n"
+               "## Goal 3: undated\n- Status: on track\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Goal 1: fresh"])
+
+    def test_numbered_goals_with_status_line(self):
+        txt = ("# Goals\n1. Ship alpha\n   - Status: on track (2026-11-28)\n2. Old one\n   - Status: at risk (2026-11-01)\n"
+               "3. Undated\n   - Status: on track\n4. No status\n5. Next fresh\n\n  - Status: done (2026-11-30)\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Ship alpha", "Next fresh"])
+
+    def test_numbered_goals_inline_status(self):
+        txt = ("1. Ship alpha - Status: on track (2026-11-28)\n2. Old one. Status: at risk (2026-11-01)\n"
+               "3. Undated Status: on track\n4. Plain item\n5. Fresh, Status: done (2026-11-30)\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Ship alpha", "Fresh"])
+
+    def test_numbered_steps_inside_heading_goal_are_not_goals(self):
+        txt = ("## Goal 1: real\n1. step one\n   - Status: on track (2026-11-29)\n2. step two Status: ok (2026-11-29)\n"
+               "- Status: on track (2026-11-28)\n3. late step\n   - Status: ok (2026-11-29)\n"
+               "## Goal 2: stale\n1. a step\n- Status: at risk (2026-11-01)\n")
+        self.assertEqual(G.fresh_goals(txt, datetime.date(2026, 11, 30)), ["Goal 1: real"])
+
+    def test_missing_goals_file_unchanged(self):
+        self.assertEqual(G.fresh_goals("", datetime.date(2026, 11, 30)), [])
+
+    def test_cli_exit_codes(self):
+        cos_py = os.path.join(HERE, "bin", "cos.py")
+        r = subprocess.run([sys.executable, cos_py, "gate", "archive", "--idle-hours", "10"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        r = subprocess.run([sys.executable, cos_py, "gate", "resume", "--weekly-pct", "100"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

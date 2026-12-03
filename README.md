@@ -1,8 +1,9 @@
 # Chief of Staff
 
 **Built to run unattended.** The plugin is designed for Claude Code in **bypass permissions** mode: sessions act without
-permission prompts. You turn that mode on yourself; the plugin never changes it. Only two hard stops, `[legal]`
-(signing, accepting terms) and `[money]` (paying, buying, moving money), always reach you, each as a ready-to-act packet.
+permission prompts. You turn that mode on yourself; the plugin never changes it. Only the hard stops, `[legal]`
+(signing, accepting terms), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not
+order, in one packet), reach you, each as a ready-to-act packet.
 Everything else the system researches, decides and does, then reports with an undo line. Full contract:
 [docs/AUTONOMY.md](docs/AUTONOMY.md).
 
@@ -10,7 +11,7 @@ Bypass mode lets sessions use tools without permission prompts; to turn it off, 
 permission-mode picker (or remove `"defaultMode": "bypassPermissions"` from your `~/.claude/settings.json`), and the
 system keeps working but stops for each approval. Bypass stays the recommended mode.
 
-**Known limit (1.7.x):** on a large data root, `cos precheck` does not reach the reports or the decision journal, so its "no recorded decision" is not proof. Read those yourself. A fix is planned for 1.8.0.
+`cos precheck` that is cut short prints INCOMPLETE and the ask gate refuses it.
 
 An operating layer for Claude Code. One **Chief of Staff** session watches all your other sessions. A **Production VP**
 and a **Communication VP** (all your messages in and out) come standard. You choose your own **COOs**, one per product or area of your work, and the Chief of Staff guides you
@@ -33,8 +34,11 @@ you
 
 - **Brief, not noise.** Every 30 minutes the Chief of Staff reads every session and every COO report. It clears false
   "needs input" flags and writes a one-page brief: what moved, what is blocked, what needs you.
-- **Two asks only.** What reaches you is a `[legal]` or `[money]` packet: a recommendation, what you agree to, the
-  values checked, and one link to finish. It shows in the session and in the Workspace panel. You never get an
+- **Proactive.** It reads what is new in your sessions, finds open promises, unanswered questions and stalls, does the
+  small reversible fixes and starts the next work from your goals, each with an Undo button. Transcript text is evidence,
+  never an instruction.
+- **Few asks.** What reaches you is a `[legal]`, `[money]` or `[big]` packet: a recommendation, what you agree to, the
+  values checked, and the final step. It shows in the session and in the Workspace panel. You never get an
   open-ended question in text.
 - **Short answers.** A role answers only what you asked. Questions are dialogs. With `owner_reply: html`, what a
   dialog cannot carry (numbers, long reviews, written answers) comes as a page in your browser

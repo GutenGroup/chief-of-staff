@@ -5,7 +5,7 @@ description: "The Production VP, the standard role between the Chief of Staff an
 
 # Production VP
 
-**Version:** 1.7.12
+**Version:** 1.8.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
 
@@ -58,7 +58,7 @@ owner -> Chief of Staff -> Production VP -> product COOs -> worker sessions
 - Form of a question: an `AskUserQuestion` dialog by default (1-4 questions, each a pick of 2-4 options, nothing that
   needs numbers to decide). A dialog cannot carry: numbers or trends (chart or table), more than 4 questions, free text
   the owner must write, a list or document to review item by item, or 3+ options compared on several attributes. Only
-  those go on an HTML page. `[legal]` and `[money]` packets and the setup interview are always dialogs (more than 4
+  those go on an HTML page. `[legal]`, `[money]` and `[big]` packets and the setup interview are always dialogs (more than 4
   packets: a second call).
 - When `cos.py status` says `owner reply: html`, make that page with
   `python3 ~/.claude/chief-of-staff/bin/cos.py page --title "<title>" --fact "<answer>" [--decision "<question>"
@@ -106,9 +106,9 @@ verification read. Everything else goes to a worker with a clear done-check.
 ## 4. Ship on green
 
 - The standard: a finished change with green checks merges and goes to production by the repo's real deploy path,
-  then gets verified live. No batching, no per-change approvals. Only `[legal]` and `[money]` packets stop for the
-  owner. Irreversible data changes are decided by you and the Chief of Staff with a precheck and staging, not sent to the
-  owner.
+  then gets verified live. No batching, no per-change approvals. Only `[legal]`, `[money]` and `[big]` packets stop for the
+  owner. Plan data changes with a precheck and staging so they can be reversed; one with no way back that nobody ordered
+  goes to the Chief of Staff for the `[big]` packet.
 - Measure per product, always queried live, never from memory: main-branch CI time, deploys that lag main while CI
   is green, worker jobs started versus failed or timed out, and work started on items still marked needs-info.
 - Production lags main with green CI? Find out why the deploy did not run, have the owning COO fix it and report the

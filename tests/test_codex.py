@@ -83,7 +83,8 @@ class CodexTest(unittest.TestCase):
             f.write(value)
 
     def run_cos(self, *args, rc=0):
-        env = dict(os.environ, HOME=self.home, SECRET_TOKEN="x")
+        # No byte-code: Apple's python caches it under HOME, which the "nothing changed" snapshot would then see.
+        env = dict(os.environ, HOME=self.home, SECRET_TOKEN="x", PYTHONDONTWRITEBYTECODE="1")
         for k in ("COS_CONFIG", "COS_DATA_ROOT", "COS_OVERLAY", "CODEX_HOME"):
             env.pop(k, None)
         r = subprocess.run([sys.executable, COS] + list(args), capture_output=True, text=True, env=env)

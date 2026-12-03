@@ -5,7 +5,7 @@ description: Helm is the operating model behind the Chief of Staff: the owner se
 
 # Helm
 
-**Version:** 1.7.12
+**Version:** 1.8.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
 
@@ -22,7 +22,8 @@ Rules in one line each:
 - Goals are monthly. The Chief of Staff challenges each goal against the owner's top priority, and the owner approves
   all goals in one pack. Review on the last day of the month.
 - An issue that touches several COOs is settled by an evidence-backed vote of the COOs it affects. No majority goes to the Chief of Staff,
-  which decides. Only `[legal]` and `[money]` packets go to the owner.
+  which decides. Only `[legal]`, `[money]` and the one `[big]` packet (held big or irreversible
+  steps) go to the owner.
 - Plain vocabulary with the owner: goals, numbers, the daily report. No third-party framework terms.
 - Skills: `chief-of-staff` (runs the system), `project-coo` (one per project), `production-vp` (the build standard).
 - Local overlay: when `cos.py status` names one, `<overlay>/helm.md` adds this install's own Helm rules and wins on
@@ -48,7 +49,7 @@ Rules in one line each:
 - Form of a question: an `AskUserQuestion` dialog by default (1-4 questions, each a pick of 2-4 options, nothing that
   needs numbers to decide). A dialog cannot carry: numbers or trends (chart or table), more than 4 questions, free text
   the owner must write, a list or document to review item by item, or 3+ options compared on several attributes. Only
-  those go on an HTML page. `[legal]` and `[money]` packets and the setup interview are always dialogs (more than 4
+  those go on an HTML page. `[legal]`, `[money]` and `[big]` packets and the setup interview are always dialogs (more than 4
   packets: a second call).
 - When `cos.py status` says `owner reply: html`, make that page with
   `python3 ~/.claude/chief-of-staff/bin/cos.py page --title "<title>" --fact "<answer>" [--decision "<question>"

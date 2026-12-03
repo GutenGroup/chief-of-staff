@@ -115,6 +115,15 @@ def persona_files(folder, key):
     return out
 
 
+class BadCheck(SystemExit):
+    """A malformed CHECK line or regex. A SystemExit(2), so the single-project check still exits 2; the weekly review
+    catches it per COO so one bad line cannot stop the review of every other COO."""
+
+    def __init__(self, msg):
+        super().__init__(2)
+        self.msg = msg
+
+
 def load_checks(paths):
     checks = []
     for p in paths:
@@ -125,14 +134,16 @@ def load_checks(paths):
                 m = CHECK_RE.match(line.rstrip("\n"))
                 if not m:
                     if line.lstrip().startswith("- CHECK"):
-                        print(f"BAD CHECK LINE {p}:{n}: {line.strip()}", file=sys.stderr)
-                        sys.exit(2)
+                        msg = f"BAD CHECK LINE {p}:{n}: {line.strip()}"
+                        print(msg, file=sys.stderr)
+                        raise BadCheck(msg)
                     continue
                 try:
                     rx = re.compile(m["rx"])
                 except re.error as e:
-                    print(f"BAD REGEX {p}:{n}: {e}", file=sys.stderr)
-                    sys.exit(2)
+                    msg = f"BAD REGEX {p}:{n}: {e}"
+                    print(msg, file=sys.stderr)
+                    raise BadCheck(msg)
                 checks.append((m["id"], norm(m["since"]), rx, m["why"], p))
     return checks
 

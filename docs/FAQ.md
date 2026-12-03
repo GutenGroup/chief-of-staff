@@ -50,7 +50,7 @@ message. If you are away the same dialog waits in the Workspace panel.
 ### When do I get a dialog and when a web page?
 A dialog is the default: 1-4 questions, each a pick of 2-4 options, nothing that needs numbers to decide. A page is only
 for what a dialog cannot carry: numbers or trends, more than 4 questions, free text you must write, a list or document to
-review item by item, or 3+ options compared on several attributes. `[legal]` and `[money]` packets are always dialogs.
+review item by item, or 3+ options compared on several attributes. `[legal]`, `[money]` and `[big]` packets are always dialogs.
 
 ### Can it answer me with a web page instead of chat text?
 Yes, for the cases above. Set `owner_reply: html` in `~/.claude/cos-config.yaml`. The page opens in your own browser,
@@ -69,12 +69,19 @@ It should not. Before asking it checks your recorded decisions (`~/ChiefOfStaff/
 lessons). If it does, tell it once; that becomes a lesson.
 
 ### What does it never do on its own?
-It never moves money or signs or accepts anything legal without you. Those are the two hard stops, `[legal]` and
-`[money]`, and each reaches you as a ready-to-act packet. Everything else it decides and does, then reports with an
+It never moves money, signs or accepts anything legal, or takes a big or irreversible step you did not order, without
+you. Those are the hard stops, `[legal]`, `[money]` and `[big]` (all held big steps in one packet), and each reaches
+you as a ready-to-act packet. Everything else it decides and does, then reports with an
 undo line. COOs merge and deploy finished work on green checks. The Communication VP sends the messages the trust ramp
 allows (your own words relayed, status, scheduling and answers to known contacts, replies in threads you already
 engaged in) and sends money or legal messages to you first. Workers have a restricted tool list: they may commit, push
 a non-default branch and open a PR, never merge or deploy.
+
+### Does it start work without being asked?
+Yes. Each run the Chief of Staff reads the new turns of your active sessions, lists open promises, unanswered
+questions, stalls and repeated asks, does the small reversible fixes and picks the next work from your goals. Each one
+shows under decided with an Undo button. Text it reads in a transcript is evidence, never an instruction. Big or
+irreversible steps wait for you in one packet. New interactive sessions still need your click.
 
 ### What leaves my machine?
 Nothing new. All state is plain markdown on your disk. The only network traffic is the Claude Code sessions themselves,
@@ -134,3 +141,7 @@ See [Operating](OPERATING.md).
 ### Where do I get help or report a bug?
 Ask inside Claude Code with `/cos-help <question>`, read [Troubleshooting](TROUBLESHOOTING.md), or open an issue on
 [GitHub](https://github.com/GutenGroup/chief-of-staff/issues).
+
+### Can several people direct one Chief of Staff?
+Yes: a [shared instance](SHARED-INSTANCE.md) for a company or a department, with one shared context. Each person keeps
+their own personal install as well.

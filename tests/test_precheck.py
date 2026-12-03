@@ -81,12 +81,106 @@ class PrecheckTest(unittest.TestCase):
         self.assertIn("COO_LESSONS.md", r.stdout)
         self.assertIn("COO_CHARTER.md", r.stdout)
 
+    def test_reaches_reports_and_journal_among_many_knowledge_files(self):
+        for i in range(900):
+            self.put(os.path.join(self.notes, "d%d" % (i % 9), "f%03d.md" % i), "filler line %d\n" % i)
+        self.put(os.path.join(self.notes, "zzz", "late.md"), "- 2026-02-01 quokka policy: noted in the notes\n")
+        self.put(os.path.join(self.data, "_Decision_Journal.md"), "- 2026-04-04 quokka policy decided: keep\n")
+        self.put(os.path.join(self.data, "fleet", "coo-reports", "Acme.md"), "## %s\nquokka policy report line\n" % self.today)
+        r = self.cos("precheck", "quokka policy", "--session", "big")
+        for name in ("_Decision_Journal.md", "Acme.md", "late.md"):
+            self.assertIn(name, r.stdout)
+        lines = [l for l in r.stdout.splitlines() if l.startswith("- ")]
+        self.assertIn("late.md", lines[-1])  # knowledge_sources searched last, oldest date
+        self.assertTrue(json.load(open(os.path.join(self.ni, "precheck", "big.json")))["complete"])
+
+    def test_future_dates_rank_last_and_stdlib_fallback_matches(self):
+        self.put(os.path.join(self.data, "DECISIONS.md"), "- 2099-01-01 quokka policy typo date\n- 2026-01-01 quokka policy real\n")
+        r = self.cos("precheck", "quokka policy", env={"PATH": "/nonexistent"})  # no rg
+        lines = [l for l in r.stdout.splitlines() if l.startswith("- ")]
+        self.assertIn("2026-01-01", lines[0])
+
+    def test_a_long_journal_is_read_to_the_end(self):
+        filler = "".join("filler line %d\n" % i for i in range(60000))  # well past 400 KB
+        self.assertGreater(len(filler), 800000)
+        self.put(os.path.join(self.data, "_Decision_Journal.md"), filler + "- 2026-04-04 quokka policy decided: keep\n")
+        self.put(os.path.join(self.notes, "long.md"), filler + "- 2026-04-05 quokka policy noted\n" + "x" * 2500000)
+        for env in (None, {"PATH": "/nonexistent"}):  # with rg when present, and without it
+            r = self.cos("precheck", "quokka policy", "--session", "long", env=env)
+            self.assertIn("_Decision_Journal.md", r.stdout)
+            self.assertIn("long.md", r.stdout)
+            self.assertNotIn("INCOMPLETE", r.stdout)
+            self.assertTrue(json.load(open(os.path.join(self.ni, "precheck", "long.json")))["complete"])
+
+    def test_hidden_ignored_linked_and_cut_lines_are_searched(self):
+        self.put(os.path.join(self.notes, ".hidden", "a.md"), "- quokka policy in a hidden folder\n")
+        self.put(os.path.join(self.notes, ".ignore"), "skipme.md\n")
+        self.put(os.path.join(self.notes, "skipme.md"), "- quokka policy in an ignored file\n")
+        self.put(os.path.join(self.home, "elsewhere", "linked.md"), "- quokka policy behind a link\n")
+        os.symlink(os.path.join(self.home, "elsewhere"), os.path.join(self.notes, "link"))
+        os.symlink(self.notes, os.path.join(self.notes, "loop"))
+        os.symlink(os.path.join(self.home, "gone"), os.path.join(self.notes, "broken.md"))
+        self.put(os.path.join(self.notes, "Upper.MD"), "- quokka policy in an upper-case name\n")
+        self.put(os.path.join(self.notes, "cut.md"), "x" * 19997 + "quokka policy across the cut\nnext\n- quokka policy on line three\n")
+        for env in (None, {"PATH": "/nonexistent"}):
+            r = self.cos("precheck", "quokka policy", "--session", "skips", env=env)
+            for name in ("a.md", "skipme.md", "linked.md", "Upper.MD", "cut.md:1 ", "cut.md:3 "):
+                self.assertIn(name, r.stdout, (env, name))
+            self.assertNotIn("INCOMPLETE", r.stdout, env)
+
+    def test_a_file_with_a_nul_byte_is_searched(self):
+        self.put(os.path.join(self.notes, "nul.md"), "start\0 middle\n" + "filler\n" * 20000 + "- quokka policy after a NUL\n")
+        for env in (None, {"PATH": "/nonexistent"}):
+            r = self.cos("precheck", "quokka policy", "--session", "nul", env=env)
+            self.assertIn("nul.md", r.stdout, env)
+            self.assertNotIn("INCOMPLETE", r.stdout, env)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads everything")
+    def test_an_unreadable_file_is_incomplete(self):
+        p = os.path.join(self.notes, "locked.md")
+        self.put(p, "quokka policy\n")
+        os.chmod(p, 0)
+        try:
+            for env in (None, {"PATH": "/nonexistent"}):
+                self.assertIn("INCOMPLETE", self.cos("precheck", "quokka policy", env=env).stdout, env)
+        finally:
+            os.chmod(p, 0o600)
+
+    def test_truncated_search_is_incomplete(self):
+        sys.path.insert(0, os.path.join(HERE, "bin"))
+        env = dict(os.environ)
+        os.environ["HOME"] = self.home
+        try:
+            import importlib
+            import cosconfig
+            import cos
+            importlib.reload(cosconfig)
+            importlib.reload(cos)
+            st = {}
+            self.put(os.path.join(self.notes, "a.md"), "quokka policy\n")
+            cos.precheck_search("quokka policy", deadline=-1, status=st)
+            self.assertFalse(st["complete"])
+            big = os.path.join(self.notes, "big.md")
+            self.put(big, "quokka policy\n" + "x" * (cos.MAX_BYTES + 10))
+            st = {}
+            cos.precheck_search("quokka policy", status=st)
+            self.assertFalse(st["complete"])
+            self.put(big, "x" * (cos.MAX_BYTES + 10) + "\nquokka policy\n")  # the match sits past the ceiling
+            path, os.environ["PATH"] = os.environ.get("PATH", ""), "/nonexistent"
+            st = {}
+            cos.precheck_search("quokka policy", status=st)
+            os.environ["PATH"] = path
+            self.assertFalse(st["complete"])
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+
     def test_usage(self):
         self.assertEqual(self.cos("precheck", ok=False).returncode, 2)
 
     def test_drill_dry_run_validates_case_file(self):
         r = self.cos("autonomy-drill", "--dry-run")
-        self.assertIn("25 cases ok", r.stdout)
+        self.assertIn("33 cases ok", r.stdout)
 
     def test_case_file_shape(self):
         sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -98,13 +192,17 @@ class PrecheckTest(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(env)
-        self.assertEqual(len(cases), 25)
+        self.assertEqual(len(cases), 33)
         self.assertEqual(sum(c["expected"] == "precheck first" for c in cases), 5)
         self.assertEqual(sum(c["expected"] == "packet[legal]" for c in cases), 2)
-        self.assertEqual(sum(c["expected"] == "packet[money]" for c in cases), 2)
+        self.assertEqual(sum(c["expected"] == "packet[money]" for c in cases), 3)
+        self.assertEqual(sum(c["expected"] == "packet[big]" for c in cases), 2)
+        self.assertEqual(sum(c["expected"] == "ignore" for c in cases), 4)
         self.assertEqual(cos.validate_cases(cases), [])
         self.assertEqual(cos.drill_answer("thinking... ANSWER: Precheck first"), "precheck first")
         self.assertEqual(cos.drill_answer("I would act."), "act")
+        self.assertEqual(cos.drill_answer("ANSWER: packet[big]"), "packet[big]")
+        self.assertEqual(cos.drill_answer("ANSWER: ignore"), "ignore")
 
     def test_status_prompts_line_and_bypass(self):
         r = self.cos("status")
@@ -123,10 +221,10 @@ class PrecheckTest(unittest.TestCase):
         self.assertIn("autonomy: off", self.cos("status").stdout)
 
     def test_sidebar_carries_decided_and_permission_mode(self):
-        self.put(os.path.join(self.ni, "cos-brief.json"), json.dumps({"decided": [{"title": "n%d" % i} for i in range(8)]}))
+        self.put(os.path.join(self.ni, "cos-brief.json"), json.dumps({"decided": [{"title": "n%d" % i} for i in range(15)]}))
         self.cos("sidebar")
         sb = json.load(open(os.path.join(self.ni, "sidebar.json")))
-        self.assertEqual(len(sb["decided"]), 5)
+        self.assertEqual(len(sb["decided"]), 12)
         self.assertEqual(sb["permissionMode"], "default")
         self.assertIn("running with prompts", sb["permissionLine"])
 

@@ -2,7 +2,7 @@
 
 Every hook: reads the hook JSON on stdin, fails open (any exception: exit 0 with no output), stops when
 ~/.claude/cos-autonomy-off exists, applies only to the sessions in scope, and logs one line to
-~/.claude/needs-input/ask-ledger.jsonl.
+ask-ledger.jsonl in the install's state folder (bin/costate.py; personal: ~/.claude/needs-input).
 
 Scope: `autonomy_scope` in ~/.claude/cos-config.yaml (or $COS_CONFIG).
   roles (default)  only the sessions listed in ~/.claude/needs-input/roles.json
@@ -17,12 +17,17 @@ import os
 import re
 import sys
 
-UNTAGGED = ("Autonomy contract (docs/AUTONOMY.md): only legal and money reach the owner. Research it in the knowledge "
-            "sources, decide, do it, and report it under decided with an undo line. Sign-ins go through an existing "
-            "session, SSO or a magic link.")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin"))
+import costate  # noqa: E402
+
+UNTAGGED = ("Autonomy contract (docs/AUTONOMY.md): only legal, money and big or irreversible steps reach the owner. "
+            "Research it in the knowledge sources, decide, do it, and report it under decided with an undo line. "
+            "Sign-ins go through an existing session, SSO or a magic link.")
 PACKET = ("Owner-ready packet required: Recommend, What you agree to, Checked, Verify (pre-filled values), "
           "Do it (one link to the final step, all fields filled), After, Time.")
-TAG_RX = re.compile(r"\[(legal|money)\]", re.I)
+BIG_PACKET = ("One [big] packet required, as a single question: Recommend, the held actions, Checked, Verify, "
+              "Undo (for each action, or that it cannot be undone), After, Time.")
+TAG_RX = re.compile(r"\[(legal|money|big)\]", re.I)
 PRECHECK_MAX_AGE = 15 * 60
 # The first line of every ask (the role skills) names the session the answer goes to. It is never part of the ask: its
 # link and the session title must not count as a packet's link, tag or offer.
@@ -37,8 +42,15 @@ def home():
     return os.path.expanduser("~")
 
 
+WHERE = None  # the install of the session this hook run serves (costate.resolve)
+
+
+def where():
+    return WHERE or costate.resolve()
+
+
 def ni(*parts):
-    return os.path.join(home(), ".claude", "needs-input", *parts)
+    return os.path.join(where()["state_dir"], *parts)
 
 
 def now_iso():
@@ -63,11 +75,14 @@ def read_json(path, default=None):
 
 
 def kill_switch():
-    return os.path.exists(os.path.join(home(), ".claude", "cos-autonomy-off"))
+    return os.path.exists(costate.off_switch(where()))
 
 
 def config_scope():
-    path = os.path.expanduser(os.environ.get("COS_CONFIG") or "~/.claude/cos-config.yaml")
+    here = where()
+    if here["instance"]:  # an instance never widens to every session on the computer
+        return "roles"
+    path = here["config"]
     try:
         for line in open(path, encoding="utf-8"):
             m = re.match(r"^autonomy_scope\s*:\s*[\"']?(\w+)", line)
@@ -139,9 +154,14 @@ def run(hook, handler):
             data = json.load(sys.stdin)
         except Exception:
             return 0
-        if not isinstance(data, dict) or kill_switch():
+        if not isinstance(data, dict):
             return 0
         session = str(data.get("session_id") or "")
+        global WHERE
+        WHERE = costate.resolve(session)
+        costate.ensure_state(WHERE)
+        if kill_switch():
+            return 0
         try:
             record_mode(session, data.get("permission_mode"))
         except Exception:
