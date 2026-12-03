@@ -145,7 +145,7 @@ class PrecheckTest(unittest.TestCase):
         self.assertEqual(sum(c["expected"] == "packet[legal]" for c in cases), 2)
         self.assertEqual(sum(c["expected"] == "packet[money]" for c in cases), 3)
         self.assertEqual(sum(c["expected"] == "packet[big]" for c in cases), 2)
-        self.assertEqual(sum(c["expected"] == "ignore" for c in cases), 3)
+        self.assertEqual(sum(c["expected"] == "ignore" for c in cases), 4)
         self.assertEqual(cos.validate_cases(cases), [])
         self.assertEqual(cos.drill_answer("thinking... ANSWER: Precheck first"), "precheck first")
         self.assertEqual(cos.drill_answer("I would act."), "act")
