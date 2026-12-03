@@ -384,7 +384,7 @@ class CosTest(unittest.TestCase):
     # ---- action queue
     def finding(self, **kw):
         f = {"kind": "promise", "session": "local_a1", "quote": "I will update the README next.", "date": "2026-01-05",
-             "speaker": "assistant", "reach": "self", "action": "Update the README", "size": "small", "reversible": True,
+             "speaker": "assistant", "reach": "self", "action": "Update the README", "size": "small", "reversible": True, "resumes": False,
              "undo": "git revert the commit", "basis": "goal: Context/Acme/GOALS.md line 4"}
         f.update(kw)
         return f
