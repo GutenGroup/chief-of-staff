@@ -76,17 +76,43 @@ def finding_date(session):
     return m.group(1) if m else ""
 
 
+NUM_ITEM_RX = re.compile(r"^\d+\.\s+(\S.*)$")
+INLINE_STATUS_RX = re.compile(r"^(.*?)[\s,;|\-\u2013\u2014]*\bstatus\s*:(.*)$", re.I)
+
+
 def fresh_goals(text, today, days=GOAL_STATUS_DAYS):
-    """Goal headings whose Status line carries a date no older than `days`; undated or older are skipped."""
-    out, name = [], None
+    """Goal names whose Status carries a date no older than `days`; undated or older are skipped.
+    Goals are "## <goal>" blocks with an indented "- Status:" line, or top-level numbered items ("N. goal")
+    with either an indented "- Status:" line below or "Status: ... (date)" on the same line."""
+    def fresh(line):
+        m = DATE_RX.search(line)
+        return bool(m) and 0 <= (today - datetime.date.fromisoformat(m.group(1))).days <= days
+
+    out, name, item, in_block = [], None, None, False
     for line in text.splitlines():
         if line.startswith("## "):
-            name = line[3:].strip()
-        elif name and re.match(r"\s*-\s*status\s*:", line, re.I):
-            m = DATE_RX.search(line)
-            if m and 0 <= (today - datetime.date.fromisoformat(m.group(1))).days <= days:
-                out.append(name)
-            name = None
+            name, item, in_block = line[3:].strip(), None, True
+        elif line.startswith("#"):
+            if not line.startswith("###"):
+                in_block = False
+            name, item = (name if in_block else None), None
+        elif re.match(r"\s*-\s*status\s*:", line, re.I):
+            if name:
+                if fresh(line):
+                    out.append(name)
+                name = None
+            elif item:
+                if fresh(line):
+                    out.append(item)
+                item = None
+        elif not in_block and (m := NUM_ITEM_RX.match(line)):
+            item = None
+            inline = INLINE_STATUS_RX.match(m.group(1))
+            if inline:
+                if inline.group(1).strip() and fresh(inline.group(2)):
+                    out.append(inline.group(1).strip())
+            else:
+                item = m.group(1).strip()
     return out
 
 

@@ -310,6 +310,7 @@ def cmd_learn_due(force=False):
     st = os.path.join(C.FLEET, "status")
     os.makedirs(st, exist_ok=True)
     did = []
+    failed = False
     y, w, wd = today.isocalendar()
     week = "%d-W%02d" % (y, w)
     ly, lw, _ = (today - datetime.timedelta(days=7)).isocalendar()
@@ -320,7 +321,12 @@ def cmd_learn_due(force=False):
     if target and not os.path.exists(tr(target)):
         r = subprocess.run([sys.executable, os.path.join(here, "coo_weekly_review.py"), "--week", target],
                            capture_output=True, text=True)
-        did.append("weekly review %s: written to coo-reports/_coo-training-%s.md (rc %d)" % (target, target, r.returncode))
+        if r.returncode in (0, 1) and os.path.exists(tr(target)):
+            did.append("weekly review %s: written to coo-reports/_coo-training-%s.md (rc %d)" % (target, target, r.returncode))
+        else:
+            err = [l for l in (r.stderr or "").strip().splitlines() if l.strip()]
+            did.append("weekly review %s: FAILED (rc %d): %s" % (target, r.returncode, err[-1] if err else "no file written, no error output"))
+            failed = True
     period = today.strftime("%Y-%m")
     stamp = os.path.join(st, "knowledge-test-%s.started" % period)
     if not os.path.exists(stamp) and os.environ.get("COS_NO_KNOWLEDGE_TEST") != "1":
@@ -335,7 +341,7 @@ def cmd_learn_due(force=False):
           "started" if os.path.exists(stamp) else "not started")
     print("\n".join(did) if did else "nothing due (weekly review %s %s; knowledge test %s %s)" % (
         week, "done" if os.path.exists(tr(week)) else "due on Sunday", period, kt))
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_savings(rest):
