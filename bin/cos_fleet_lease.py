@@ -232,6 +232,20 @@ def take(job, interactive=False, every=None):
     return 0
 
 
+def _put_back(folder, device, before):
+    """This device's claim as it was before a failed take: the old bytes, or no claim."""
+    if before is None:
+        _drop(folder, device)
+        return
+    tmp = os.path.join(os.path.dirname(folder), ".%s.%d.tmp" % (device, os.getpid()))
+    try:
+        with open(tmp, "wb") as f:
+            f.write(before)
+        os.replace(tmp, os.path.join(folder, device + ".json"))
+    except OSError:
+        _drop(folder, device)  # better no claim than a fresh one nobody is acting on
+
+
 def _drop(folder, device):
     try:
         os.remove(os.path.join(folder, device + ".json"))
@@ -311,12 +325,16 @@ def main(argv):
     if cmd != "take":
         return release(job, device)
     folder, mine = os.path.join(lease_root(), job), os.path.join(lease_root(), job, C.MACHINE + ".json")
-    had = os.path.exists(mine)
+    before = None
+    try:
+        with open(mine, "rb") as f:
+            before = f.read()
+    except OSError:
+        pass
     try:
         return take(job, interactive, every)
-    except Exception as e:  # a crash must never read as a normal SKIP, nor leave a new claim behind
-        if not had:
-            _drop(folder, C.MACHINE)
+    except Exception as e:  # a crash must never read as a normal SKIP, nor leave a fresh claim behind
+        _put_back(folder, C.MACHINE, before)
         print("CONTESTED: %s: the lease could not be judged (%s: %s). Skip this run." % (job, e.__class__.__name__,
                                                                                       str(e)[:200]))
         return 3
