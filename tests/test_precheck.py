@@ -100,6 +100,18 @@ class PrecheckTest(unittest.TestCase):
         lines = [l for l in r.stdout.splitlines() if l.startswith("- ")]
         self.assertIn("2026-01-01", lines[0])
 
+    def test_a_long_journal_is_read_to_the_end(self):
+        filler = "".join("filler line %d\n" % i for i in range(60000))  # well past 400 KB
+        self.assertGreater(len(filler), 800000)
+        self.put(os.path.join(self.data, "_Decision_Journal.md"), filler + "- 2026-04-04 quokka policy decided: keep\n")
+        self.put(os.path.join(self.notes, "long.md"), filler + "- 2026-04-05 quokka policy noted\n" + "x" * 2500000)
+        for env in (None, {"PATH": "/nonexistent"}):  # with rg when present, and without it
+            r = self.cos("precheck", "quokka policy", "--session", "long", env=env)
+            self.assertIn("_Decision_Journal.md", r.stdout)
+            self.assertIn("long.md", r.stdout)
+            self.assertNotIn("INCOMPLETE", r.stdout)
+            self.assertTrue(json.load(open(os.path.join(self.ni, "precheck", "long.json")))["complete"])
+
     def test_truncated_search_is_incomplete(self):
         sys.path.insert(0, os.path.join(HERE, "bin"))
         env = dict(os.environ)
@@ -118,6 +130,12 @@ class PrecheckTest(unittest.TestCase):
             self.put(big, "quokka policy\n" + "x" * (cos.MAX_BYTES + 10))
             st = {}
             cos.precheck_search("quokka policy", status=st)
+            self.assertFalse(st["complete"])
+            self.put(big, "x" * (cos.MAX_BYTES + 10) + "\nquokka policy\n")  # the match sits past the ceiling
+            path, os.environ["PATH"] = os.environ.get("PATH", ""), "/nonexistent"
+            st = {}
+            cos.precheck_search("quokka policy", status=st)
+            os.environ["PATH"] = path
             self.assertFalse(st["complete"])
         finally:
             os.environ.clear()

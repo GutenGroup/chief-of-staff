@@ -81,7 +81,7 @@ No agent types a password or a one-time code. If neither route works, the sign-i
 About a quarter of the corrections owners give are the system acting on a stale or secondhand view. Asking less
 without looking first makes that worse. So:
 
-- `cos precheck` searches decisions, the journal, the overlay and reports first and `knowledge_sources` last, matching before any cap (rg when present). A cut-short search prints INCOMPLETE, is written as `complete:false`, and the ask gate does not pass it.
+- `cos precheck` searches decisions, the journal, the overlay and reports first and `knowledge_sources` last, matching before any cap (rg when present; a large knowledge base needs it to finish in time). Files are read to the end, up to 20 MB each. A cut-short search prints INCOMPLETE, is written as `complete:false`, and the ask gate does not pass it.
 - `cos precheck "<topic>"` is a script with no model call. It searches `DECISIONS.md`, every charter and closed
   decision, every `COO_LESSONS.md`, the overlay, the `knowledge_sources`, and the last 14 days of reports and the
   comms log. It prints dated hits and writes `~/.claude/needs-input/precheck/<session>.json`.
