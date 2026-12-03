@@ -569,6 +569,20 @@ def _state_path():
     return os.path.join(FLAGS, "cos-pass.json")
 
 
+def not_holder():
+    """Why this computer must not run an instance's loop or jobs; "" for a personal install, for an instance
+    without a store, and for the holder of the loop lease (taken or renewed here)."""
+    if not (C.WHERE["instance"] and C.CONFIG.get("store_remote")):
+        return ""
+    try:
+        import cos_lease
+        if cos_lease.from_config(C.CONFIG, FLAGS).take():
+            return ""
+        return "another computer holds the instance's loop lease; this one only reads and records"
+    except Exception as e:  # unreachable, rewritten or misconfigured: nothing runs
+        return "the instance store cannot be used: %s" % str(e)[:200]
+
+
 def recent_skip(ts=None):
     """True inside the 5-minute window when nothing changed. Report-only edits wait for the window to end;
     a new inbox file or a flag change runs at once."""
@@ -596,6 +610,10 @@ def cmd_tick(mode):
         atomic_write(state, json.dumps({"completed": time.time(), "inputs": snap["inputs"], "core": snap.get("core")}))
         os.remove(pending)
         print("COMPLETE: full Chief of Staff pass recorded")
+        return 0
+    refusal = not_holder()
+    if refusal:
+        print("SKIP: %s" % refusal)
         return 0
     if recent_skip():
         print("SKIP: full pass within 5 minutes; no new inbox file or flag change")
@@ -749,6 +767,10 @@ def cmd_run_jobs(once=True):
     switch = C.costate.jobs_off_switch(C.WHERE)
     if os.path.exists(switch):
         print("run-jobs: kill switch %s is set" % switch.replace(HOME, "~", 1))
+        return 0
+    refusal = not_holder()
+    if refusal:
+        print("run-jobs: %s" % refusal)
         return 0
     # Anything that can write this folder can queue work here: only share fleet_dir with machines you trust.
     inbox = os.path.join(C.FLEET, "inbox", safe_name(C.MACHINE))

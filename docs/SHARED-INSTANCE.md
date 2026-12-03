@@ -1,8 +1,8 @@
 # Design: a shared Chief of Staff
 
-**Status: being built. Of section 9, step 0 (one state root), step 1 (the store library, `bin/cos_shared.py`) and
-step 2 (authority proposals, orders and approvals, `bin/cos_orders.py`) exist as libraries with automated tests;
-nothing else on this page is built, and no command or skill uses them yet.** Until the build amends the
+**Status: being built. Of section 9, steps 0 to 3 exist with automated tests (state root; store;
+authority, orders and approvals; leases and outbox, with `tick-check` and `run-jobs` asking the lease). The skill, setup
+and the account connector are not built.** Until the build amends the
 [autonomy contract](AUTONOMY.md) as listed in section 9, that contract is unchanged.
 
 ## 1. What it is
@@ -204,11 +204,16 @@ outbox/<id>/...                                    intent, claim, result
   lease go unrenewed for 15 minutes on its own elapsed-time clock, so computers' wall clocks are never compared.
 - Each new holder gets a higher number. A write under a lease includes the lease file in the same commit, so a holder
   that was replaced has its push refused.
-- Limit: ordinary git hosts cannot run a custom check on their side, so a modified client could skip this.
+- Only a listed computer's own change, in order, moves a lease; anything else written to its file is ignored. The
+  holder renews every few minutes; the loop and the job runner ask the lease first.
+- Limit: ordinary git hosts cannot run a custom check on their side, so a modified client could skip this. Nor can
+  another computer check that a takeover really waited.
 
 ### Outward actions
 
-An action is claimed in the outbox and the claim pushed before it runs; the result is recorded after. A claim with no
+An action is claimed in the outbox and the claim pushed before it runs; the result is recorded after. A step is claimed
+only under the lease, with an open order that allows it or an approved item, and the same step is not claimed twice
+unless it is recorded failed, not sent, or to be sent again. A claim with no
 result after 30 minutes is **unknown**: it is raised to all principals, again each day, and is never repeated until a
 principal signs what happened (sent, not sent, or send again). The instance checks the source first and shows what it
 found.

@@ -32,6 +32,7 @@ KEY_FIELDS = ("ordinary", "presence", "key")
 RETRIES = 8
 PROPOSALS = "approvals/authority/"      # proposals to change authority files
 CONFIRMS = "approvals/confirm/"         # presence-signed confirmations of one proposal
+LEASE_RX = re.compile(r"^leases/([a-z0-9][a-z0-9_-]{0,63})\.json$")
 PRINCIPAL_RX = re.compile(r"^principals/([a-z0-9][a-z0-9_-]{0,63})\.yaml$")
 
 SECRET_RX = [
@@ -272,7 +273,8 @@ class Store:
                 raise StoreError("the pinned commit is not a first commit")
             files = {p: self.blob(s) for p, s in self.tree(self.pinned).items() if is_authority(p)}
             state = {"pinned": self.pinned, "head": self.pinned, "keys": self.keys_in(files), "authority": files,
-                     "added": {}, "touched": [], "seq": {}, "count": 0, "proposals": {}, "first": {}}
+                     "added": {}, "touched": [], "seq": {}, "count": 0, "proposals": {}, "first": {},
+                     "leases": {}}
             if self.shared_keys(state["keys"]):
                 raise StoreError("the first commit lists one key under two names")
         if self.git("merge-base", "--is-ancestor", state["head"], head, check=False).returncode != 0:
@@ -290,6 +292,9 @@ class Store:
             signer = self.signer_of(commit, state["keys"])
             fresh = []
             for status, path in self._changes(commit):
+                lease = LEASE_RX.match(path)
+                if lease and status != "D":
+                    self._lease_change(state, commit, path, lease.group(1), signer)
                 if not path.startswith(RECORD_DIRS):
                     continue
                 if status == "A" and path not in state["added"] and path not in state["touched"]:
@@ -390,6 +395,31 @@ class Store:
         for other in state["proposals"].values():
             if not other["applied"]:
                 other["confirmed"] = []  # given under the old authority: confirm again
+
+    def _lease_change(self, state, commit, path, name, signer):
+        """Move a verified lease only by a listed computer's own, well-ordered change; anything else is ignored."""
+        if not signer.startswith("computers/"):
+            return
+        blob = self.tree(commit, path).get(path)
+        try:
+            d = json.loads(self.blob(blob)) if blob else None
+        except ValueError:
+            return
+        if not (isinstance(d, dict) and d.get("by") == signer and type(d.get("number")) is int
+                and type(d.get("renewal")) is int and isinstance(d.get("holder"), str)):
+            return
+        old = state["leases"].get(name)
+        new = {"holder": d["holder"], "number": d["number"], "renewal": d["renewal"]}
+        if new["holder"] == "":  # a release, by the holder only
+            ok = bool(old) and old["holder"] == signer and new["number"] == old["number"]
+        elif new["holder"] != signer:
+            ok = False
+        elif old and old["holder"] == signer:
+            ok = new["number"] == old["number"] and new["renewal"] == old["renewal"] + 1
+        else:  # first holder, or a takeover: a higher number every time
+            ok = new["number"] == (old["number"] + 1 if old else 1) and new["renewal"] == 0
+        if ok:
+            state["leases"][name] = new
 
     def read(self, path):
         """(content, version) of a document or authority file; (None, None) when absent. Refreshes first.
