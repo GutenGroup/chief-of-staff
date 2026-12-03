@@ -78,10 +78,14 @@ class SharedInstance(unittest.TestCase):
                        *self.keyargs("bob", "pc-bob"))
         self.assertIn("Listed as principal: pending", out)
         self.cos("bob", "shared", "order", "too early", "--scope", "x", rc=1)
-        for path in ("principals/bob.yaml", "computers/pc-bob.yaml"):
+        for path, others in (("principals/bob.yaml", ()), ("computers/pc-bob.yaml", ("bob",))):
             proposal = self.cos("ann", "shared", "propose", path, self.entry(out, path)).strip()
             self.cos("ann", "shared", "confirm", proposal, rc=1, person=False)
-            self.assertIn("in effect", self.cos("ann", "shared", "confirm", proposal))
+            done = self.cos("ann", "shared", "confirm", proposal)
+            for other in others:  # once listed, every principal confirms
+                self.assertIn("waiting", done)
+                done = self.cos(other, "shared", "confirm", proposal)
+            self.assertIn("in effect", done)
         order = self.cos("bob", "shared", "order", "draft the plan", "--scope", "plans").strip()
         self.assertIn("by bob", self.cos("ann", "shared", "orders"))
         self.cos("bob", "shared", "order", "add Sam", "--scope", "team", "--access", "add Sam", rc=1, person=False)
@@ -95,8 +99,8 @@ class SharedInstance(unittest.TestCase):
         claim = self.cos("ann", "shared", "claim", "ordinary", "draft the plan", "--order", order).strip()
         self.cos("ann", "shared", "claim", "ordinary", "draft the plan", "--order", order, rc=1)
         self.cos("ann", "shared", "result", claim, "sent")
-        self.assertIn("another computer holds", self.cos("bob", "tick-check", session="local_bobsession")
-                      if self.cos("bob", "shared", "session", "add", "local_bobsession") else "")
+        self.cos("bob", "shared", "session", "add", "local_bobsession")
+        self.assertIn("another computer holds", self.cos("bob", "tick-check", session="local_bobsession"))
         out = self.path("export")
         self.assertIn("exported", self.cos("bob", "shared", "dissolve", "--export", out))
         self.assertTrue(os.path.isfile(os.path.join(out, "instance.yaml")))
