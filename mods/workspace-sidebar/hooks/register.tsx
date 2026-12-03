@@ -239,6 +239,7 @@ async function exportSessions($: any, rows: Row[], waiting: Waiting[]) {
       generatedAt: new Date().toISOString(),
       ...((await relayOn($)) ? { howToReply: `Write ${flagDir($)}/relay/<unique>.json as {"to":"<session id>","text":"<message>"}; delivered within ~60s, result lands in relay/sent/.` } : {}),
       needsInput: (waiting || []).map(w => ({ ...(byId.get(w.id) ? pick(byId.get(w.id)!) : { id: w.id }), asks: w.reason, since: w.at })),
+      all: rows.map(r => ({ id: r.id, title: r.title })),
       recent: top.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, EXPORT_COUNT).map(pick),
     }
     await $.fs.write(`${flagDir($)}/sessions.json`, JSON.stringify(out, null, 1))

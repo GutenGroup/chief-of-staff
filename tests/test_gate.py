@@ -43,10 +43,30 @@ class GateTest(unittest.TestCase):
         with open(state, "w") as fh:
             fh.write('{"pauses": {"Chief of Staff": {"reason": "owner pause"}}}')
         self.assertEqual(cos.finding_error(ok), "")
+        sessions = os.path.join(cos.FLAGS, "sessions.json")
+        os.remove(state)
+        with open(state, "w") as fh:
+            fh.write('{"pauses": {"Chief of Staff": {"reason": "owner pause"}}}')
+        self.assertIn("cannot be resolved", cos.finding_error(ok))  # no session list: refused
+        with open(sessions, "w") as fh:
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Chief of Staff"},
+                               {"id": "local_gg-3", "title": "Acme Chief of Staff"}], "recent": [],
+                       "needsInput": [{"id": "local_nn-4"}]}, fh)
+        for unknown in ("Nobody", "local_zz-9", "local_nn-4", "Staff"):
+            self.assertIn("cannot be resolved", cos.finding_error(dict(ok, target=unknown)), unknown)
+        for paused, targets in (("Chief of Staff", ("local_cc-2", "cc-2", "Chief of Staff")),
+                                ("local_cc-2", ("Chief of Staff", "local_cc-2"))):
+            with open(state, "w") as fh:
+                json.dump({"pauses": {paused: {}}}, fh)
+            for target in targets:
+                self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target=target)), (paused, target))
+            self.assertEqual(cos.finding_error(ok), "", paused)
+        with open(state, "w") as fh:
+            fh.write('{"pauses": {"Chief of Staff": {}}}')
         styled = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 OF STAFF \u2b50"
         self.assertIn("resume refused", cos.finding_error(dict(ok, target=styled)))
-        for other in ("Acme Chief of Staff", "Staff"):  # full names only, never part of one or the action text
-            self.assertEqual(cos.finding_error(dict(ok, target=other, action="Resume the Chief of Staff")), "", other)
+        # full names only, never part of one or the action text
+        self.assertEqual(cos.finding_error(dict(ok, target="Acme Chief of Staff", action="Resume the Chief of Staff")), "")
         for generic in ("COO", "the", " ", "Session"):
             with open(state, "w") as fh:
                 json.dump({"pauses": {generic: {}}}, fh)
@@ -77,6 +97,8 @@ class GateTest(unittest.TestCase):
         with open(os.path.join(home, ".claude", "needs-input", "cos-state.json"), "w") as fh:
             fh.write('{"pauses": {"Acme COO": {"reason": "parked"}}}')
         cos_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "cos.py")
+        with open(os.path.join(home, ".claude", "needs-input", "sessions.json"), "w") as fh:
+            fh.write('{"all": [{"id": "local_a", "title": "Acme COO"}, {"id": "local_b", "title": "Other COO"}]}')
         env = {"HOME": home, "PATH": os.environ.get("PATH", "")}
         for target, code in (("Acme COO", 1), ("Other COO", 0)):
             r = subprocess.run([sys.executable, cos_py, "gate", "resume", "--weekly-pct", "40", "--target", target],

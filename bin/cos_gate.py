@@ -43,10 +43,34 @@ def _words(text):
     return " %s " % " ".join(re.findall(r"[^\W_]+", t))
 
 
+def _name(text):
+    """A title or id as compared: the words, with an id's "local" prefix dropped."""
+    w = _words(text)
+    return " " + w[7:] if w.startswith(" local ") else w
+
+
+def session_names(sessions_path, target):
+    """Every title and id sessions.json (beside cos-state.json) gives for the session `target` names by title or id.
+    Raises ValueError when the file cannot be read or does not give both."""
+    try:
+        with open(sessions_path, encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [r for key in ("all", "recent", "needsInput") for r in data.get(key) or []]
+        pairs = [(str(r["id"]), str(r["title"])) for r in rows if isinstance(r, dict) and r.get("id") and r.get("title")]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise ValueError("sessions.json cannot be read (%s)" % e)
+    wanted = _name(target)
+    ids = {i for i, t in pairs if wanted in (_name(i), _name(t))}
+    if not ids:
+        raise ValueError("sessions.json lists no session with that title or id")
+    return {_name(x) for i, t in pairs if i in ids for x in (i, t)}
+
+
 def recorded_pause(state_path, target):
     """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
-    A pause matches only when its name is the target's full title or id (styled letters, case and punctuation
-    ignored); "all" or "*" pauses everything. No state file means nothing is recorded: allowed. A state file that
+    A pause matches only when its name is a full title or id of the target's session, resolved through sessions.json
+    (styled letters, case and punctuation ignored); "all" or "*" pauses everything. While any pause is recorded, a
+    target that cannot be resolved refuses. No state file means nothing is recorded: allowed. A state file that
     exists and cannot be read as expected, or a pause named with one generic word, refuses."""
     if not os.path.lexists(state_path):
         return ""
@@ -60,14 +84,26 @@ def recorded_pause(state_path, target):
             raise ValueError("pauses is not an object")
     except (OSError, ValueError) as e:
         return "cos-state.json cannot be read for recorded pauses (%s)" % e
-    wanted = _words(target)
-    for name, row in pauses.items():
+    if not pauses:
+        return ""
+
+    def refusal(name):
+        row = pauses[name]
         reason = row.get("reason") if isinstance(row, dict) else row
-        words = _words(name)
-        if name.strip().lower() in ("all", "*") or words == wanted:
-            return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
-        if not words.strip() or words.strip() in GENERIC_NAMES:
+        return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
+
+    for name in pauses:
+        if name.strip().lower() in ("all", "*") or _name(name) == _name(target):
+            return refusal(name)
+        if _words(name).strip() in GENERIC_NAMES + ("",):
             return "the pause named %r is too generic to match: rename it to the full title or id, or \"all\"" % name
+    try:
+        names = session_names(os.path.join(os.path.dirname(state_path), "sessions.json"), target)
+    except ValueError as e:
+        return "pauses are recorded and the target cannot be resolved to its title and id: %s" % e
+    for name in pauses:
+        if _name(name) in names:
+            return refusal(name)
     return ""
 
 

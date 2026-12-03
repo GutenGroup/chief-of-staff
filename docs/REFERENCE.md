@@ -19,7 +19,7 @@ Fill in the charter and goals, run `coo_onboard.py New_Thing`, then ask the Chie
 | Path | What |
 |---|---|
 | `~/.claude/cos-config.yaml` | your name, projects, data folder, fleet mode |
-| `~/.claude/needs-input/` | `index.json` (input flags), `cos-brief.json` (the brief), `cos-state.json` (Chief of Staff memory; its `pauses` stop resumes by exact title or id, or `all`; no file means no recorded pause), `sidebar.json` (panel tiers) |
+| `~/.claude/needs-input/` | `index.json` (input flags), `cos-brief.json` (the brief), `cos-state.json` (Chief of Staff memory; its `pauses` stop resumes of the session named by exact title or id, resolved through `sessions.json`, or `all`; no file means no recorded pause), `sidebar.json` (panel tiers) |
 | `<data>/Context/<Project>/` | charter, goals, `_COO_STATE.md`, `COO_LESSONS.md`, `coo/` (the five training files) |
 | `<data>/fleet/coo-reports/<Project>.md` | each COO's report, newest line first; the Chief of Staff reads these every pass |
 | `<data>/DECISIONS.md` | your decisions, so nobody asks twice |
