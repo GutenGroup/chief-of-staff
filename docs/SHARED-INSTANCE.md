@@ -1,6 +1,7 @@
 # Design: a shared Chief of Staff
 
-**Status: design only. Nothing on this page is built, and nothing here has been tested.**
+**Status: design only. Nothing on this page is built, and nothing here has been tested.** Until the build amends the
+[autonomy contract](AUTONOMY.md) as listed in section 9, that contract is unchanged.
 
 ## 1. What it is
 
@@ -11,12 +12,21 @@ and takes orders from several people, with one context behind all of them.
 |---|---|
 | Instance | one shared Chief of Staff, for one company or one department |
 | Principal | a person who may give the instance orders |
+| Instance computer | a computer joined to the instance |
 | Owned account | the instance's own email and workspace identity |
 | Store | the one place the instance's context, orders and decisions live |
+| Holder | the one computer that currently holds the loop lease and runs the instance's scheduled work |
 
 It ships as a new skill, `shared-chief-of-staff`. A personal install changes nothing unless someone sets up or joins
-an instance. The same computer may run a personal Chief of Staff and join instances; each has its own config, data and
-session title (`<Instance> Chief of Staff`).
+an instance.
+
+### Isolation from a personal install
+
+Today the state folder `~/.claude/needs-input` is fixed in `bin/cos.py` and the hooks, so a separate config and data
+folder is **not** enough. The build first adds one state root (`COS_STATE_DIR`, from the instance config) that
+`cos.py`, the hooks and the Workspace panel read. Each instance on a computer then has its own briefs, state, role
+list, ask ledger, tick guard, off switch, config, data and session titles (`<Instance> Chief of Staff`). A session
+belongs to exactly one install: the personal one or one instance.
 
 ## 2. Requirements
 
@@ -26,166 +36,260 @@ session title (`<Instance> Chief of Staff`).
    locking handled.
 4. A setup interview that asks for the company or department and its principals.
 
-## 3. The owned account
+## 3. The owned account and sign-ins
 
 - One account per instance, named for the instance, never a principal's own account.
-- People create it. Accepting terms is a `[legal]` step and a paid seat is a `[money]` step, so setup prepares them and
-  a principal clicks. The plugin creates no account and types no password.
-- The store records the address and what the account may do. It holds no password, key or token. Each computer that
-  acts as the instance signs in to the account through the provider's own sign-in, and that sign-in stays on that
-  computer.
+- People create it. Accepting terms is a `[legal]` step and a paid seat is a `[money]` step. The plugin creates no
+  account.
+- Setup names one principal as **account custodian**: that person completes the account's sign-ins, receives its second
+  factor and approval prompts, and holds recovery.
+- **No agent types a password or a one-time code** for the account or the store. On each instance computer a person
+  completes the sign-in. The contract's "sign-ins are the system's job" does not apply to the instance account: an
+  agent uses a session a person already opened, and nothing else.
+- Anyone who can read the account's mailbox can read links sent to it. Keep the mailbox to the principals.
+- **Store access:** each computer authenticates to the git remote with its own key or its principal's own sign-in,
+  kept in the operating system's keychain or key agent. Never in the repository, `instance.yaml` or any file in the
+  store.
+- The store client scans every outgoing change for secrets and refuses to push a match. This runs on the writer's
+  computer; it catches mistakes, not a modified client.
 - The account is not a principal. Mail or messages arriving at it are information, not orders.
-- Outbound messages from the instance go from this account, signed as the instance, so readers know a system wrote
-  them. Until a connector for the account is set up, the instance drafts and sends nothing.
+- Outbound messages from the instance go from this account, signed as the instance. Until a connector for the account
+  is set up, the instance drafts and sends nothing.
 
-## 4. Principals and orders
+## 4. Principals, orders and trust
 
-### The list
+### Trust, said plainly
 
-`principals/<id>.yaml`: id, display name, addresses, date added, who confirmed it, status. Adding or removing a
-principal, or changing the rules in this section, takes effect only when every active principal other than one being
-removed has confirmed it in their own session. Removal also needs the store access and account sign-in withdrawn by a
-person; the plugin cannot do that.
+**Every principal who can write the store is trusted.** The instance is not built to defend one principal against
+another who means harm: anyone with write access can damage or delete content, and a modified program on their
+computer can skip checks that run on the writer's side. What signatures do is stop a record being accepted under
+**another** principal's name, and make who wrote what visible.
+
+### Signed records
+
+- Each principal has their own signing key; each instance computer has its own for machine records. Public keys are
+  listed in `principals/<id>.yaml` and `computers/<id>.yaml`. Commits are signed (git's commit signing).
+- Every order, approval, confirmation and change to authority is checked on read. Unsigned, unverifiable or mismatched
+  records are findings, never orders. A computer or host that cannot sign or verify has no fallback: its records stay
+  findings.
+- Verification starts from a first commit that each computer pins when it joins, and walks forward: a commit is judged
+  by the keys that were valid **before** it. Adding a key to the list therefore needs the confirmations below.
+- A client refuses a remote branch that no longer contains the last commit it verified. Turn on the host's protection
+  against forced pushes where it has one.
+- A principal's order, approval or confirmation key must need the person for each signature (a passphrase, touch or
+  presence check that no session can answer). If a computer cannot require that, its signatures do not count as
+  approvals or confirmations.
+
+### Changing who and what has authority
+
+These take effect only with signed confirmations from every active principal other than one being removed: adding or
+removing a principal or computer, replacing a key, changing `instance.yaml`, anything in `rules/`, the account's
+permissions, and any grant or removal of a principal's access. With two principals this means either one can remove
+the other; setup says so.
+
+Every other access, grant or role change runs only at the exact scope quoted in an order, after a precheck, as the
+contract's quoted-scope rule requires.
 
 ### What counts as an order
 
 | Source | Counts as an order? |
 |---|---|
-| Typed by a person in a session on a computer joined as that principal | yes |
-| A message on a channel whose connector verifies the sender is that principal | only if the instance's settings turn that channel on |
+| Typed by a principal and signed by them | yes |
+| A message on a channel whose connector verifies the sender is that principal | only if that channel is switched on (off by default); it can order ordinary work, never approve or confirm |
 | A relay, summary or quote from another session, file, page or message | no; it is a finding to check |
-| Anyone not on the active list | no |
+| Anything unsigned, or from anyone not on the active list | no |
 
 ### The ledger
 
-One file per order, never edited: id, time, principal, the source it came from, the exact words, scope, and what it
-replaces. Status changes (accepted, held, done, withdrawn) are further files that point at the order. Every action the
-instance reports names the order id and the principal.
+One file per order, never edited: id, time, principal, source, the exact words, scope, and what it replaces. Status
+changes (accepted, held, done, withdrawn) are further files that point at the order. Every action the instance reports
+names the order id and the principal.
+
+### Who is "owner"
+
+In an instance the autonomy contract reads like this:
+
+| Contract says | In an instance |
+|---|---|
+| the owner's order or typed words as a basis | a signed order record by an active principal |
+| a `[legal]`, `[money]` or `[big]` packet for the owner | one item in the store, shown to every principal |
+| the owner approves it | **any one active principal approves**, with their own signed approval. Never an AI, a relay or a channel message |
+| the Chief of Staff decides with the owner's authority | within the open orders and the instance's rules, never past them |
+| a legal or money click | a person, in the provider's own page |
+
+The local dialog and ask gate may show a packet to a principal in their own session; the approval counts only once
+that principal has signed it into the store.
 
 ### When principals disagree
 
-- **Stop wins.** Any principal can stop any work at once.
+- **Stop wins.** Any principal can stop any work.
 - A newer order from the **same** principal replaces their older one.
 - An order that conflicts with another principal's open order holds the conflicting part. The instance asks both, with
   a recommendation. It never picks a side because one order is newer.
+- An unanswered hold stays held. It is shown in every status and raised to all principals again each day until one
+  resolves it. Nothing expires into a "yes".
 - Work that does not conflict continues.
-- `[legal]` and `[money]` steps go to the principals named as approvers in setup. A click in the provider's own page
-  stays with a person.
-- An order gives no more authority than the [autonomy contract](AUTONOMY.md) allows.
-
-### What this cannot prove
-
-The plugin trusts the computer's join setting for who is typing. Anyone who can use that computer, or write to the
-store directly, can create an order under that name. The ledger shows what was recorded, not proof of identity.
 
 ## 5. One synchronized context
 
-### Choosing the store
+### The store
 
-| Option | One truth | Real locking | Verdict |
-|---|---|---|---|
-| Cloud-synced folder | eventually | no; produces conflicted copies | not used for a shared instance |
-| One always-on computer that everyone connects to | yes | yes | needs a server and stops when it is off |
-| Hosted database or service | yes | yes | more to run and pay for |
-| **Private git repository** | the remote branch | yes: a push that is not a fast-forward is refused | **recommended** |
+The store is a **private git repository**. Its remote branch is the only truth: a push that is not a fast-forward is
+refused. Each computer holds a disposable cache, never a version of its own. Every read refreshes it first, and a
+change exists only once the remote has accepted it.
 
-With git, the remote branch is the only truth. Each computer holds a disposable cache, never a version of its own:
-every read refreshes it first, and a change exists only once the remote has accepted it. Any git host works. History
-shows who changed what. The store must be private, with access limited to the principals and the instance's computers.
+Not chosen: a cloud-synced folder (no real locking, conflicted copies), one always-on computer (stops when it is off),
+a hosted database (more to run and pay for).
 
 ### Layout
 
 ```text
-instance.yaml          name, scope, account address, settings
-principals/<id>.yaml
+instance.yaml          name, scope, account address, custodian, settings
+principals/<id>.yaml   computers/<id>.yaml
 orders/<yyyy>/<time>-<principal>-<random>.json     never edited
 order-events/<order id>/<time>-<random>.json       never edited
+approvals/<item id>/<time>-<principal>.json        never edited
 decisions/<time>-<random>.md                       never edited
 context/<project>/...                              living documents
-rules/                                             the instance's own rules (a shared overlay)
+rules/                                             the instance's own rules
 leases/<name>.json
 outbox/<id>/...                                    intent, claim, result
 ```
 
 ### Writing without losing anything
 
-- **Records** (orders, events, decisions) are new files with unique names, so two writers never touch the same file. On
-  a refused push: fetch, replay the commit, push again.
-- **Living documents** are written against the version the writer read. If the document changed since, the write is
-  refused; the writer reads the new version and applies the change again. No automatic text merge, no conflict markers,
-  never a forced push.
-- **Leases** cover work that must have one owner: the instance's scheduled loop, and each long task. A lease is taken by
-  pushing its file; the push that lands wins. It has an expiry, is renewed while the work runs, and carries a number
-  that rises on every new holder. A write made under a lease is refused if the number moved on. Expiry depends on
-  computer clocks, so it is set long compared with expected clock error.
-- **Outward actions** are claimed in the outbox and pushed before they run, and the result is recorded after. A claim
-  with no result means "unknown": it is checked at the source and never repeated automatically.
-- **Out of reach:** if the store cannot be reached, a session may show what it has, marked with its age. It writes no
-  shared state, starts no new order and sends nothing. A stop is obeyed locally at once and recorded when the store is
-  back.
+- **Records** are new files with unique names. On a refused push: fetch, replay the commit, push again.
+- **Living documents** are written against the version the writer read. If the document changed, the write is refused;
+  the writer reads the new version and applies the change again. No automatic text merge, never a forced push.
+- **Who may write:** sessions of principals and the holder's Chief of Staff, through `cos shared`, which pushes only to
+  the configured store. Unattended job workers still cannot push; the holder records their results.
+
+### Leases and one running instance
+
+- The loop lease decides the **holder**. Only the holder runs the instance's loop, scheduled jobs, nudges, clears,
+  job runner and outbound actions. `tick-check` and `run-jobs` ask the lease first. Other computers read, record
+  orders and approvals, and nothing else. The instance session is the Chief of Staff session on the holder.
+- Starting values: expiry 10 minutes, renewal every 3. A computer takes over only after it has itself watched the
+  lease go unrenewed for 15 minutes on its own elapsed-time clock, so computers' wall clocks are never compared.
+- Each new holder gets a higher number. A write under a lease includes the lease file in the same commit, so a holder
+  that was replaced has its push refused.
+- Limit: ordinary git hosts cannot run a custom check on their side, so a modified client could skip this.
+
+### Outward actions
+
+An action is claimed in the outbox and the claim pushed before it runs; the result is recorded after. A claim with no
+result after 30 minutes is **unknown**: it is raised to all principals, again each day, and is never repeated until a
+principal signs what happened (sent, not sent, or send again). The instance checks the source first and shows what it
+found.
+
+### Offline
+
+If the store cannot be reached, a session may show what it has, marked with its age. It writes no shared state and
+starts nothing. Work already running pauses before its next outward step, and in any case after 15 minutes without a
+refresh. A stop typed on that computer takes effect at once. A stop from elsewhere cannot reach it until it
+reconnects, which is why it pauses.
 
 ### What goes in, and what stays out
 
-Everything in the store is visible to every principal. Nothing flows into it from a principal's personal Chief of
-Staff, files or mail unless that person puts it there. Secrets never go in. A principal's personal settings may change
-how answers look to them, never the instance's context, rules or authority.
+Everything in the store is visible to every principal, and its history is kept. Nothing flows into it from a
+principal's personal install unless that person puts it there. Secrets never go in. The instance's rules live in
+`rules/` and never merge into anyone's personal overlay; a principal's personal settings may change how answers look
+to them, never the instance's context, rules or authority.
 
-## 6. Setup interview
+## 6. Setup, joining and leaving
 
-Run once by the first principal, as dialogs:
+**Setup**, run once by the first principal, as dialogs:
 
 1. Is this for a company or a department, and what is it called?
 2. What is in scope, and what is not?
 3. Who are the principals (name and address for each)?
-4. Which account belongs to the instance? If none exists, the steps for a person to create it.
+4. Which account belongs to the instance, and who is its custodian? If none exists, the steps for a person to create it.
 5. Where is the store (a private repository that already exists)?
-6. Who approves `[legal]` and `[money]` steps?
-7. Which principal is using this computer?
+6. Which principal is using this computer, and does it have a signing key that needs their presence?
 
-Each other principal runs **join**: gives the store location, picks their own name from the list, signs in to what the
-provider asks them to, and confirms they are listed. Until they confirm, their entry is pending and their words are not
-orders. The setup creates no repository, account or access on its own.
+**Join:** each other principal gives the store location, pins the first commit (checking it with another principal),
+picks their name, adds their public key and signs in themselves. Their entry is pending, and their words are not
+orders, until the other principals confirm it. Joining also shows the rules in section 10 for them to confirm.
+
+Setup creates no repository, account or access on its own.
+
+**Bringing in existing work:** nothing converts automatically. `cos shared import` lists a personal install's
+decisions, rules and project files; a person picks what to copy. The personal install is left as it was.
+
+**Leaving:** `cos shared leave` removes this computer's cache, state root and config. **Removing a principal:** the
+others confirm it; a person then withdraws their repository access, their computer's key and their account sessions,
+and the custodian renews the account sign-in. What they already copied, and the history, cannot be taken back.
+**Dissolving:** export the store, stop every loop, withdraw all access.
+
+### Fleet mode
+
+Fleet mode (several computers for one owner, sharing a synced `fleet_dir`) stays as it is for personal installs. An
+instance does not use `fleet_dir`, and its config refuses `fleet_mode: lead` or `member`. Its reports, status and jobs
+live in the store or the holder's own state root. A computer may be in a personal fleet and also join an instance; the
+two share nothing.
 
 ## 7. Commands
 
 | Command | Does |
 |---|---|
-| `cos shared init` / `join` | the interview above, or joining |
-| `cos shared status` | instance, who you are, store age, open orders, held conflicts, lease holders |
-| `cos shared order` / `orders` | record an order; list them with who gave each |
+| `cos shared init` / `join` / `leave` / `dissolve` | section 6 |
+| `cos shared status` | instance, who you are, holder, store age, open orders, held conflicts, unknown actions |
+| `cos shared order` / `orders` | record a signed order; list them with who gave each |
+| `cos shared approve` / `confirm` / `resolve` | a principal's signed approval, confirmation, or outcome of an unknown action |
 | `cos shared read` / `write` | refresh and read; write against the version read |
 | `cos shared lease` | take, renew, release |
 | `cos shared stop` | stop work, as any principal |
+| `cos shared import` | copy chosen files from a personal install |
 
-## 8. Tests the build must pass
+## 8. Tests and what "done" means
 
-All headless, with temporary home folders and a local bare repository, no network and no messages sent.
+Automated tests run headless, with temporary home folders, throwaway keys and a local bare repository; no network and
+no messages sent.
 
-- Two writers add records at the same time: both are kept.
-- Two writers change one document: the second is refused and loses nothing.
-- Two computers take one lease at once: exactly one holds it.
-- A holder whose lease expired and was taken over cannot write under it.
-- An order from an unlisted or pending id, or from a relay, is not accepted.
-- Conflicting orders from two principals are held; a stop from either takes effect.
-- Store unreachable: no shared write, no new order started, nothing sent.
-- A claimed outward action with no result is not repeated.
-- A personal install with no instance behaves exactly as before.
+- Two instances and a personal install on one home folder never touch each other's state files.
+- Two writers add records at once: both are kept. Two change one document: the second is refused and loses nothing.
+- Two computers take one lease at once: one holds it. A replaced holder's write is refused.
+- Computers with wall clocks hours apart do not take over early.
+- An order, approval or confirmation that is unsigned, signed with another principal's key, from a pending or removed
+  principal, or relayed, is not accepted.
+- A principal list rewritten without the needed confirmations is rejected, as is a rewritten branch.
+- A key that needs no person is refused for approvals and confirmations.
+- A change containing a secret pattern is not pushed.
+- Conflicting orders are held and stay held unanswered; a stop from either principal takes effect.
+- Store unreachable: nothing written, started or sent, and running work pauses.
+- An unknown outward action is raised and not repeated.
+- A non-holder runs no loop, job or outward step.
+- Hooks, ask gate, `cos status`, the installer and upgrade behave correctly with an instance, and a personal install
+  with no instance behaves exactly as before.
+
+**Done** means: all of the above pass, plugin validation passes, the autonomy case file has instance cases and the
+drill scores in full, the documents in section 9 are updated, and one real run with two computers on a throwaway
+repository has been recorded.
 
 ## 9. Build order
 
 Each step is its own pull request into `next`.
 
-1. Store, records and living-document writes.
-2. Principals, order ledger and conflict holds.
-3. Leases and the outbox.
-4. The `shared-chief-of-staff` skill, setup and join.
+0. One state root for `cos.py`, the hooks and the panel, with the isolation tests.
+1. Store, records, signing and verification, living-document writes, secret scan.
+2. Principals, order ledger, approvals, confirmations, conflict holds.
+3. Leases, holder behaviour in `tick-check` and `run-jobs`, outbox.
+4. The `shared-chief-of-staff` skill: setup, join, import, leave, dissolve.
 5. The owned account's connector and outbound messages.
+
+Documents that change with the steps: `AUTONOMY.md` (a new instance section covering sections 2, 4, 5, 5a, 6 and 7,
+with a version bump), `REFERENCE.md` and the commands, `OVERLAY.md`, `OPERATING.md`, `FAQ.md`, `tests/autonomy_cases.yaml`.
+The release that carries the skill states the new version.
 
 ## 10. Decided
 
-| Choice | Decision | Not chosen |
+| Choice | Decision | Depends on |
 |---|---|---|
-| Store | private git repository | one always-on computer |
-| Conflicting orders | hold them and ask both principals | a lead principal decides |
-| Changing the principal list | all other active principals confirm | any one principal |
-| Email or chat as an order source | off until switched on per channel | sessions only |
+| Store | private git repository | |
+| Conflicting orders | hold them and ask both principals; unanswered stays held | signed orders |
+| Changing authority | all other active principals confirm | signed confirmations with a key that needs the person |
+| Legal, money and big approvals | any one active principal; never an AI | signed approvals with a key that needs the person |
+| Trust | every principal who can write the store is trusted; signed commits per principal | |
+| Email or chat as an order source | off until switched on per channel | a connector that verifies the sender |
+
+These are the design's defaults. In a real instance the principals confirm them when they set up or join.
