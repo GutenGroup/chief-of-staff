@@ -196,9 +196,9 @@ class LeaseTest(unittest.TestCase):
 
     def test_default_settle_is_30_seconds(self):
         sys.path.insert(0, os.path.join(HERE, "bin"))
-        import cos_lease
+        import cos_fleet_lease
         os.environ.pop("COS_LEASE_SETTLE", None)
-        self.assertEqual(cos_lease.settle_s(), 30.0)
+        self.assertEqual(cos_fleet_lease.settle_s(), 30.0)
 
     def test_usage_and_status(self):
         self.assertEqual(self.run_lease("alpha", "take").returncode, 2)

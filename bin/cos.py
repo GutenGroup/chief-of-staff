@@ -74,8 +74,9 @@ Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folde
   cos.py lease take <job> [--every <min>] [--interactive]   leases (docs/LEASES.md): every recurring run takes or renews its job's lease first.
                                     exit 0 RUN, 1 SKIP (another device holds it), 3 CONTESTED (skip); single mode: always RUN
   cos.py lease release <job> [--device M] | status [<job>]
+  cos.py shared ...                 a shared Chief of Staff with several principals (cos shared --help)
 
-Kill switch for run-jobs: touch ~/.claude/cos-jobs-off
+Kill switch for run-jobs: touch ~/.claude/cos-jobs-off (an instance: <its state folder>/cos-jobs-off)
 """
 import datetime
 import glob
@@ -95,7 +96,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cosconfig as C  # noqa: E402
 
 HOME = os.path.expanduser("~")
-FLAGS = os.path.join(HOME, ".claude", "needs-input")
+FLAGS = C.STATE
 WINDOW_S = 300
 LIFECYCLE = frozenset(("running", "done", "failed", "rejected"))
 
@@ -507,9 +508,10 @@ def cmd_status():
         print("permission mode, newest for this session: %s at %s" % (entry["mode"], entry["at"]))
     if mode != "bypassPermissions":
         print(PROMPTS_LINE)
-    off = os.path.exists(os.path.join(HOME, ".claude", "cos-autonomy-off"))
-    print("autonomy: %s (kill switch ~/.claude/cos-autonomy-off)\nautonomy scope: %s" % (
-        "off" if off else "on", C.CONFIG.get("autonomy_scope") or "roles"))
+    switch = C.costate.off_switch(C.WHERE)
+    print("autonomy: %s (kill switch %s)\nautonomy scope: %s" % (
+        "off" if os.path.exists(switch) else "on", switch.replace(HOME, "~", 1),
+        C.CONFIG.get("autonomy_scope") or "roles"))
     try:
         ver = open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "VERSION")).read().strip()
         print("version: %s" % ver)
@@ -572,6 +574,20 @@ def _state_path():
     return os.path.join(FLAGS, "cos-pass.json")
 
 
+def not_holder():
+    """Why this computer must not run an instance's loop or jobs; "" for a personal install, for an instance
+    without a store, and for the holder of the loop lease (taken or renewed here)."""
+    if not (C.WHERE["instance"] and C.CONFIG.get("store_remote")):
+        return ""
+    try:
+        import cos_lease
+        if cos_lease.from_config(C.CONFIG, FLAGS).take():
+            return ""
+        return "another computer holds the instance's loop lease; this one only reads and records"
+    except Exception as e:  # unreachable, rewritten or misconfigured: nothing runs
+        return "the instance store cannot be used: %s" % str(e)[:200]
+
+
 def recent_skip(ts=None):
     """True inside the 5-minute window when nothing changed. Report-only edits wait for the window to end;
     a new inbox file or a flag change runs at once."""
@@ -590,6 +606,10 @@ def recent_skip(ts=None):
 def cmd_tick(mode):
     state = _state_path()
     pending = state + ".pending"
+    refusal = not_holder()
+    if refusal:
+        print("SKIP: %s" % refusal)
+        return 0
     if mode == "complete":
         try:
             snap = json.load(open(pending))
@@ -749,8 +769,13 @@ def is_job_file(path):
 
 
 def cmd_run_jobs(once=True):
-    if os.path.exists(os.path.join(HOME, ".claude", "cos-jobs-off")):
-        print("run-jobs: kill switch ~/.claude/cos-jobs-off is set")
+    switch = C.costate.jobs_off_switch(C.WHERE)
+    if os.path.exists(switch):
+        print("run-jobs: kill switch %s is set" % switch.replace(HOME, "~", 1))
+        return 0
+    refusal = not_holder()
+    if refusal:
+        print("run-jobs: %s" % refusal)
         return 0
     # Anything that can write this folder can queue work here: only share fleet_dir with machines you trust.
     inbox = os.path.join(C.FLEET, "inbox", safe_name(C.MACHINE))
@@ -1522,6 +1547,9 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     if cmd == "init":
         return cmd_init()
+    if cmd == "shared":
+        import cos_instance
+        return cos_instance.main(rest)
     if cmd == "add-project":
         rt = "vp"
         if "--reports-to" in rest:
@@ -1590,8 +1618,8 @@ def main(argv):
             return 2
         return cmd_submit(rest[0], to)
     if cmd == "lease":
-        import cos_lease
-        return cos_lease.main(rest)
+        import cos_fleet_lease
+        return cos_fleet_lease.main(rest)
     if cmd == "run-jobs":
         return cmd_run_jobs(once="--all" not in rest)
     if cmd == "merge-briefs":
