@@ -40,11 +40,7 @@ class GateTest(unittest.TestCase):
             with open(state, "w") as fh:
                 fh.write(body)
             self.assertIn("resume refused", cos.finding_error(ok), body)
-        with open(state, "w") as fh:
-            fh.write('{"pauses": {"Chief of Staff": {"reason": "owner pause"}}}')
-        self.assertEqual(cos.finding_error(ok), "")
         sessions = os.path.join(cos.FLAGS, "sessions.json")
-        os.remove(state)
         with open(state, "w") as fh:
             fh.write('{"pauses": {"Chief of Staff": {"reason": "owner pause"}}}')
         self.assertIn("cannot be resolved", cos.finding_error(ok))  # no session list: refused
