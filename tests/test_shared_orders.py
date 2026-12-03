@@ -11,22 +11,22 @@ sys.path.insert(0, os.path.join(ROOT, "bin"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import cos_orders as O  # noqa: E402
 import cos_shared as S  # noqa: E402
-from test_shared_store import SharedStore  # noqa: E402
+import test_shared_store as base  # noqa: E402  (the module, so its tests are not collected twice)
 
 PHRASE = "only-a-test-phrase"
 
 
 class SharedOrders(unittest.TestCase):
-    path = SharedStore.path
-    run_git = SharedStore.run_git
-    plain_commit = SharedStore.plain_commit
-    clone = SharedStore.clone
-    keygen = SharedStore.keygen
-    pub = SharedStore.pub
-    head = SharedStore.head
+    path = base.SharedStore.path
+    run_git = base.SharedStore.run_git
+    plain_commit = base.SharedStore.plain_commit
+    clone = base.SharedStore.clone
+    keygen = base.SharedStore.keygen
+    pub = base.SharedStore.pub
+    head = base.SharedStore.head
 
     def setUp(self):
-        SharedStore.setUp(self)
+        base.SharedStore.setUp(self)
         askpass = self.path("askpass")
         with open(askpass, "w") as f:
             f.write("#!/bin/sh\necho %s\n" % PHRASE)

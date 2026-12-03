@@ -286,7 +286,8 @@ class SharedStore(unittest.TestCase):
         self.run_git(raw, "-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "--quiet",
                      "--no-gpg-sign", "-m", "link")
         self.run_git(raw, "push", "--quiet", "origin", "HEAD:main")
-        self.assertEqual(a.records("orders/"), [])
+        (r,) = a.records("orders/")
+        self.assertEqual((r["signer"], r["finding"]), ("", "deleted after it was written"))
         self.assertIn(path, a.refresh()["touched"])
         os.remove(os.path.join(raw, path))
         self.plain_commit(raw, {path: json.dumps({"by": "principals/bob/ordinary"})}, key="bob")
