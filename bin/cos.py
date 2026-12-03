@@ -603,6 +603,10 @@ def recent_skip(ts=None):
 def cmd_tick(mode):
     state = _state_path()
     pending = state + ".pending"
+    refusal = not_holder()
+    if refusal:
+        print("SKIP: %s" % refusal)
+        return 0
     if mode == "complete":
         try:
             snap = json.load(open(pending))
@@ -612,10 +616,6 @@ def cmd_tick(mode):
         atomic_write(state, json.dumps({"completed": time.time(), "inputs": snap["inputs"], "core": snap.get("core")}))
         os.remove(pending)
         print("COMPLETE: full Chief of Staff pass recorded")
-        return 0
-    refusal = not_holder()
-    if refusal:
-        print("SKIP: %s" % refusal)
         return 0
     if recent_skip():
         print("SKIP: full pass within 5 minutes; no new inbox file or flag change")

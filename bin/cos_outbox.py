@@ -66,16 +66,19 @@ def claim(lease, kind, what, order=None, item=None):
     number = lease.held()
     if not number:
         raise S.StoreError("this computer does not hold the loop lease; nothing runs")
-    if kind in O.APPROVAL_CLASSES:
-        data = O._item(store, item) if item else None
-        if not (data and data["class"] == kind and data["packet"] == what and O.approved(store, item)):
-            raise S.StoreError("a [%s] step needs an approved item with exactly this packet" % kind)
-        ref = item
-    else:
-        allowed, why = O.authorize(store, order, kind, what) if order else (False, "no order named")
-        if not allowed:
+    def allowed():
+        """Raises unless the step may run now, as the store stands."""
+        if kind in O.APPROVAL_CLASSES:
+            data = O._item(store, item) if item else None
+            if not (data and data["class"] == kind and data["packet"] == what and O.approved(store, item)):
+                raise S.StoreError("a [%s] step needs an approved item with exactly this packet" % kind)
+            return item
+        ok, why = O.authorize(store, order, kind, what) if order else (False, "no order named")
+        if not ok:
             raise S.StoreError("not claimed: %s" % why)
-        ref = order
+        return order
+
+    ref = allowed()
     key = action_key(kind, what, ref)
     taken = _blocking(store, key)
     if taken:
@@ -90,6 +93,7 @@ def claim(lease, kind, what, order=None, item=None):
     def unused(state):
         if path in store.tree(state["head"], path):
             raise S.Conflict("this step was just claimed")
+        allowed()  # again on every head the claim is pushed onto: a stop that just landed wins
 
     lease.publish(current, lease._next(current, store.signer), {path: body}, "claim %s" % key, unused)
     return path
