@@ -881,7 +881,8 @@ STOP_WORDS = frozenset("the and for with from that this what when where which sh
                        "have has had are was were not you your our any can will".split())
 TEXT_EXT = (".md", ".txt", ".yaml", ".yml")
 DATE_RX = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
-MAX_BYTES, BUDGET_S, PER_SOURCE = 400000, 20.0, 60
+MAX_BYTES, BUDGET_S, PER_SOURCE = 20000000, 20.0, 60  # MAX_BYTES: a larger file is not read to the end
+LINE_CHARS = 20000  # a longer line is read in pieces
 
 
 def _walk(path):
@@ -930,7 +931,7 @@ def _matching_files(paths, words, deadline_at):
             continue
         left = deadline_at - time.time()
         if shutil.which("rg") and left > 0:
-            cmd = ["rg", "-l", "-i", "-F", "--no-messages", "--max-filesize", str(MAX_BYTES * 5),
+            cmd = ["rg", "-l", "-i", "-F", "--no-messages",  # no size cap: rg would skip a big file silently
                    "-g", "*.md", "-g", "*.txt", "-g", "*.yaml", "-g", "*.yml"]
             for w in words:
                 cmd += ["-e", w]
@@ -947,10 +948,12 @@ def _matching_files(paths, words, deadline_at):
                 break
             try:
                 with open(f, encoding="utf-8", errors="replace") as fh:
-                    low = fh.read(MAX_BYTES).lower()
+                    low = fh.read(MAX_BYTES + 1).lower()
             except OSError:
                 continue
-            if any(w in low for w in words):
+            if len(low) > MAX_BYTES:
+                files.append(f)  # too big to rule out here: the reader marks the search incomplete
+            elif any(w in low for w in words):
                 files.append(f)
     return files, complete
 
@@ -979,28 +982,28 @@ def precheck_search(topic, days=14, deadline=BUDGET_S, status=None):
             if time.time() > deadline_at:
                 status["complete"] = False
                 break
+            last, read, i = None, 0, 0
             try:
                 with open(f, encoding="utf-8", errors="replace") as fh:
-                    text = fh.read(MAX_BYTES + 1)
+                    for line in iter(lambda: fh.readline(LINE_CHARS), ""):
+                        read, i = read + len(line), i + 1
+                        if read > MAX_BYTES or (i % 2000 == 0 and time.time() > deadline_at):
+                            status["complete"] = False  # the rest of this file went unread
+                            break
+                        m = DATE_RX.search(line)
+                        if m:
+                            last = m.group(1)
+                        low = line.lower()
+                        score = sum(1 for w in words if w in low)
+                        if score < need:
+                            continue
+                        date = m.group(1) if m else last
+                        if recent and date and date < cutoff:
+                            continue
+                        mine.append({"file": f, "line": i, "date": date if date and date <= today else "",
+                                     "score": score, "source": name, "snippet": " ".join(line.split())[:160]})
             except OSError:
                 continue
-            if len(text) > MAX_BYTES:
-                text = text[:MAX_BYTES]
-                status["complete"] = False  # the rest of this file went unread
-            last = None
-            for i, line in enumerate(text.splitlines(), 1):
-                m = DATE_RX.search(line)
-                if m:
-                    last = m.group(1)
-                low = line.lower()
-                score = sum(1 for w in words if w in low)
-                if score < need:
-                    continue
-                date = m.group(1) if m else last
-                if recent and date and date < cutoff:
-                    continue
-                mine.append({"file": f, "line": i, "date": date if date and date <= today else "", "score": score,
-                             "source": name, "snippet": " ".join(line.split())[:160]})
         mine.sort(key=lambda h: (h["score"], h["date"]), reverse=True)
         status["sources"][name] = len(mine)
         hits += mine[:PER_SOURCE]
@@ -1030,7 +1033,8 @@ def cmd_precheck(rest):
     hits = precheck_search(topic, days, status=status)
     print("precheck: %s -> %d hit(s)" % (topic, len(hits)))
     if not status["complete"]:
-        print("INCOMPLETE: the search was cut short (time or an unread file); it is not proof and the ask gate will not pass it. Narrow the topic and rerun.")
+        print("INCOMPLETE: the search was cut short (time or an unread file); it is not proof and the ask gate will not pass it. Narrow the topic and rerun."
+              + ("" if shutil.which("rg") else " Installing ripgrep (rg) makes the search much faster."))
     for h in hits[:40]:
         print("- %s:%d [%s] %s" % (h["file"], h["line"], h["date"] or "undated", h["snippet"]))
     if len(hits) > 40:
