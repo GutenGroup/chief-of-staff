@@ -159,8 +159,9 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
    `before_uuid` until the message you stopped at (`transcripts` in `cos-state.json`: session id -> `lastActivityAt` at
    the last read). `list_events` has no ids or timestamps: the cursor is `lastActivityAt`, and every finding's `date` is
    that session's `lastActivityAt` date. Skip a session whose `lastActivityAt` has not moved; the first time, read its
-   last 40 messages. At most 20 sessions per pass, running sessions first, then longest unread (`cos gate pass`); cap
-   what you read at 20000 characters per pass. For each open ask, `search_session_transcripts` for its key
+   newest messages, up to 40. At most 20 sessions per pass, running sessions first, then longest unread, and among
+   never-read ones the most recently active (`cos gate pass`); cap what you read at 20000 characters per pass, shared
+   across the chosen sessions. A session you did not get to keeps its old cursor and is read in a later pass. For each open ask, `search_session_transcripts` for its key
    words: the same ask in two places is a repeat. Collect findings of these kinds: `promise` (said it would, nothing
    shows it did), `question` (unanswered), `stall` (stopped with work unfinished), `repeat` (asked again). Each finding
    carries `session`, `quote` (verbatim, short), `date`, and `speaker` (who wrote the quote: `owner` only for text the
@@ -193,6 +194,7 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
 5a. **Action queue.** Turn each finding into one action and write them to `$FLAGS/findings.json`:
    `{"findings":[{"kind":"promise","session":"local_...","quote":"...","date":"YYYY-MM-DD","speaker":"assistant",
    "action":"...","size":"small","reach":"self","reversible":true,"undo":"...","basis":"goal: <file and line>","recommend":"..."}]}`.
+   An action that starts a stopped session again, in any words (resume, restart, re-arm, wake, unpause, reactivate, revive, continue), carries `resumes: true`, `weekly_pct` (read this pass) and `paused: false` (you checked: no recorded pause, hold or limit, not parked on purpose). A finding whose `cos precheck` stays INCOMPLETE after narrowing the topic is not turned into an action; keep it for the next pass.
    `reach` is where the step lands: `self`, `team`, `public`, `prod`, `money` or `access`; the last four are held unless `basis` names that exact step. After you run a step, `cos.py actions done <key>` so it is never run twice. `basis` starts with `goal:`, `decision:`, `charter:` or `owner:`. `size` is `big` when the action cannot be undone
    with what the system holds, or reaches production data or many people, or would take over a day to reverse
    (`$COS/docs/AUTONOMY.md` section 5a). Add `"tag":"legal"` or `"money"` for those two. Then run
@@ -347,11 +349,11 @@ Clearing keeps the session id, group, title and worker links. Every hour, for ea
    screen, has no queued message and no live cron (have it delete its crons first). A pinned COO or VP: clearing keeps the pin, title and group; check them after the clear and re-pin if lost.
 3. After the clear send: "You were cleared. Re-read your skill and `_COO_STATE.md`, re-arm `/loop 3h /project-coo`,
    then report one line." Log `clears` in `cos-state.json`.
-A COO that died is first resumed in place with a full brief (`cos gate resume --weekly-pct <N> [--paused]` must exit 0: never resume at 100% weekly usage or with a recorded pause, and never resume a COO parked on purpose). Replace one only when it cannot be resumed; never run two
+A COO that died is first resumed in place with a full brief (`cos gate resume --weekly-pct <N> [--paused]` must exit 0; read the figure with `get_usage` and search decisions and state files for a pause, hold or job limit first. Unknown usage, 100% weekly usage or a recorded pause means no resume, and never resume a COO parked on purpose). Replace one only when it cannot be resumed; never run two
 active COOs for one project.
 
 **Control plane = files and messages.** COOs write `$REPORTS/<Project>.md` every pass that changed something and message
-you only for an urgent blocker. Backstop: a COO silent over 4 h (its loop is every 3 h) gets resumed with a full brief;
+you only for an urgent blocker. Backstop: a COO silent over 4 h (its loop is every 3 h) gets resumed with a full brief, under the same resume checks;
 tell the owner only if it stays down after one resume.
 
 ## Your own context
