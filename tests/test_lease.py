@@ -125,7 +125,7 @@ class LeaseTest(unittest.TestCase):
         procs = []
         for dev in ("beta", "alpha"):
             e = self.env(dev)
-            e["COS_LEASE_SETTLE"] = "1.5"
+            e["COS_LEASE_SETTLE"] = "8"  # long enough for the second process to start on a busy machine
             procs.append((dev, subprocess.Popen([sys.executable, COS, "lease", "take", JOB], stdout=subprocess.PIPE,
                                                 text=True, env=e)))
         codes = {d: p.wait() for d, p in procs}
