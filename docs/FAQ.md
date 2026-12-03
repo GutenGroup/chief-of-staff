@@ -141,3 +141,7 @@ See [Operating](OPERATING.md).
 ### Where do I get help or report a bug?
 Ask inside Claude Code with `/cos-help <question>`, read [Troubleshooting](TROUBLESHOOTING.md), or open an issue on
 [GitHub](https://github.com/GutenGroup/chief-of-staff/issues).
+
+### Can several people direct one Chief of Staff?
+Yes: a [shared instance](SHARED-INSTANCE.md) for a company or a department, with one shared context. Each person keeps
+their own personal install as well.

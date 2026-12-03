@@ -98,6 +98,13 @@ may not contain `..`, pass through a symlink or overlap another install's folder
 never moved to the personal install. The Workspace panel follows
 `COS_STATE_DIR` only; it does not read the registry yet. A personal install behaves as before.
 
+## Shared instance commands
+
+`cos shared --help` lists them: `init`, `join`, `status`, `orders`, `order`, `stop`, `item`, `approve`, `propose`,
+`confirm`, `claim`, `result`, `resolve`, `read`, `write`, `lease`, `runner`, `session add`, `import`, `leave`,
+`dissolve`. An instance's config adds `instance`, `store_remote`, `store_pinned`, `principal`, `ordinary_key`,
+`presence_key`, `computer` and `computer_key` (paths to keys, never their contents).
+
 ## Several computers (optional)
 
 `fleet_mode: single` is the default and needs nothing else. To spread work over more machines, give every machine the

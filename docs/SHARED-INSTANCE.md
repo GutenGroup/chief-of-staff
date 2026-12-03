@@ -1,8 +1,9 @@
 # Design: a shared Chief of Staff
 
-**Status: being built. Of section 9, steps 0 to 3 exist with automated tests (state root; store;
-authority, orders and approvals; leases and outbox, with `tick-check` and `run-jobs` asking the lease). The skill, setup
-and the account connector are not built.** Until the build amends the
+**Status: being built. Of section 9, steps 0 to 4 exist with automated tests (state root; store;
+authority, orders and approvals; leases and outbox; the skill with `cos shared` setup, join and daily commands). The
+owned account's connector (step 5) is not built, so an instance sends nothing, and no real two-computer run has been
+recorded yet.** Until the build amends the
 [autonomy contract](AUTONOMY.md) as listed in section 9, that contract is unchanged.
 
 ## 1. What it is
@@ -13,7 +14,7 @@ and takes orders from several people, with one context behind all of them.
 | Term | Meaning |
 |---|---|
 | Instance | one shared Chief of Staff, for one company or one department |
-| Principal | a person who may give the instance orders |
+| Principal | a person who may give the instance orders, usually through their own Chief of Staff |
 | Instance computer | a computer joined to the instance |
 | Owned account | the instance's own email and workspace identity |
 | Store | the one place the instance's context, orders and decisions live |
@@ -77,8 +78,9 @@ computer can skip checks that run on the writer's side. What signatures do is st
   findings.
 - Verification starts from a first commit that each computer pins when it joins, and walks forward: a commit is judged
   by the keys that were valid **before** it. Adding a key to the list therefore needs the confirmations below.
-- A client refuses a remote branch that no longer contains the last commit it verified. Turn on the host's protection
-  against forced pushes where it has one.
+- A client refuses a remote branch that no longer contains the last commit it verified. A computer that joins after a
+  rewrite cannot see what was dropped, so the store's host must protect the branch against forced pushes and
+  deletion. Setup requires a person to confirm it; the software cannot check it on every host.
 - **Ordinary key:** signs ordinary orders, ordinary confirmations and outcomes, with no prompt each time. An order that
   grants, changes or removes access, accounts, permissions or keys is **not** ordinary.
 - **Presence key:** needs the person for each signature (a passphrase, touch or presence check that no session can
@@ -90,6 +92,23 @@ computer can skip checks that run on the writer's side. What signatures do is st
   only as trustworthy as control of that computer. There are no ordinary access orders. Telling whether an order is an
   access order happens in the software, so a wrongly labelled one could slip through; the instance checks again when an
   access, account, permission or key step is about to run, and runs it only under a presence-signed order.
+
+### Principals through their own Chief of Staff
+
+A principal who runs a personal Chief of Staff directs the instance through it. The instance **reports to those Chiefs
+of Staff**, not to the people directly: each reads the instance's reports and items and brings its own owner what needs
+them.
+
+- A principal's own Chief of Staff, on that principal's computer and signing with their ordinary key, carries its
+  owner's orders. It records the owner's words as they were said. This is the one relay that counts; a relay by
+  anyone or anything else is still a finding.
+- It acts on the instance with `cos shared ... --instance <name>`. Its personal files, state and mail do not move into
+  the store unless its owner asks.
+- `[legal]`, `[money]` and `[big]` approvals, access, account, permission and key orders, and authority changes still
+  need the **human's** presence key. Their own Chief of Staff hands them the item and the exact command; the person runs
+  it. An AI never approves.
+- Because that Chief of Staff can sign with the ordinary key, an ordinary order is only as trustworthy as it and the
+  computer it runs on: the same limit as above, said again on purpose.
 
 ### What the two keys sign
 
@@ -126,7 +145,8 @@ precheck, as the contract's quoted-scope rule requires.
 | Typed by a principal and signed with their ordinary key | yes, except access, account, permission and key orders |
 | Typed by a principal and signed with their presence key | yes, including those |
 | A message on a channel whose connector verifies the sender is that principal | only if that channel is switched on (off by default); it can order ordinary work, never approve, confirm or order an access change |
-| A relay, summary or quote from another session, file, page or message | no; it is a finding to check |
+| A principal's own Chief of Staff carrying that owner's words, signed with their ordinary key | yes, ordinary orders only |
+| A relay, summary or quote from any other session, file, page or message | no; it is a finding to check |
 | Anything unsigned, or from anyone not on the active list | no |
 
 ### The ledger
