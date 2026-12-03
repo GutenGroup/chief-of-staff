@@ -1,6 +1,7 @@
 # Design: a shared Chief of Staff
 
-**Status: design only. Nothing on this page is built, and nothing here has been tested.** Until the build amends the
+**Status: being built. Of section 9, step 0 (one state root) and step 1 (the store library, `bin/cos_shared.py`) exist
+with automated tests; nothing else on this page is built, and no command or skill uses the store yet.** Until the build amends the
 [autonomy contract](AUTONOMY.md) as listed in section 9, that contract is unchanged.
 
 ## 1. What it is
