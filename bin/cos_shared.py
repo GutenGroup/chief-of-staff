@@ -1,4 +1,4 @@
-"""cos_shared.py - the store of a shared Chief of Staff (docs/SHARED-INSTANCE.md, build step 1). Standard library only.
+"""cos_shared.py - the store of a shared Chief of Staff (docs/SHARED-INSTANCE.md, build steps 1 and 2). Standard library only.
 
 The remote branch of a private git repository is the only truth. This keeps a bare cache of it: there is no work tree,
 nothing is read from or written to files in the repository, and every change exists only once the remote accepted it.
@@ -11,9 +11,10 @@ nothing is read from or written to files in the repository, and every change exi
 
 Trust (design section 4): everyone who can write the store is trusted not to destroy it. Signatures stop a record
 being accepted under another name. A commit is judged by the keys that were valid before it, starting from a first
-commit each computer pins. Changing who has authority needs confirmations, which arrive in build step 2; until then
-every later change to an authority file is ignored.
+commit each computer pins. Authority files are never taken from the branch after that commit: they change only
+through a proposal that every other active principal confirms with their presence key.
 """
+import hashlib
 import json
 import os
 import re
@@ -29,6 +30,9 @@ AUTHORITY_FILES = ("instance.yaml",)
 AUTHORITY_DIRS = ("principals/", "computers/", "rules/")
 KEY_FIELDS = ("ordinary", "presence", "key")
 RETRIES = 8
+PROPOSALS = "approvals/authority/"      # proposals to change authority files
+CONFIRMS = "approvals/confirm/"         # presence-signed confirmations of one proposal
+PRINCIPAL_RX = re.compile(r"^principals/([a-z0-9][a-z0-9_-]{0,63})\.yaml$")
 
 SECRET_RX = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -72,6 +76,36 @@ def is_authority(path):
     return path in AUTHORITY_FILES or path.startswith(AUTHORITY_DIRS)
 
 
+def digest(changes, base):
+    """What a confirmation confirms: exactly these new contents on exactly these old ones."""
+    body = json.dumps({"changes": changes, "base": base}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def needs_person(key):
+    """True when this computer can only sign with `key` with a person present: a security key, or a private key
+    file that does not open without a passphrase. A public key (agent-held) or an open private key is not. This
+    checks the signing computer only; others cannot tell how a signature was made."""
+    path = os.path.expanduser(str(key))
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            body = f.read(20000)
+    except OSError:
+        return False
+    if "PRIVATE KEY" not in body:
+        return False
+    try:
+        with open(path + ".pub", encoding="utf-8") as f:
+            if f.read(40).startswith("sk-"):
+                return True
+    except OSError:
+        pass
+    r = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True,
+                       env=dict(os.environ, SSH_AUTH_SOCK="", SSH_ASKPASS_REQUIRE="never"),
+                       stdin=subprocess.DEVNULL, timeout=30)
+    return r.returncode != 0
+
+
 def find_secret(text):
     for name, rx in SECRET_RX:
         if rx.search(text):
@@ -87,10 +121,11 @@ def _name(raw):
 
 
 class Store:
-    def __init__(self, cache, remote, pinned, key=None, signer=None):
+    def __init__(self, cache, remote, pinned, key=None, signer=None, presence_key=None):
         """cache: folder for the bare cache. pinned: the first commit, checked by a person when joining.
         key + signer: the private (or agent-held public) key file this computer signs with, and its name in the
-        store, e.g. "principals/ann/ordinary" or "computers/office/key"."""
+        store, e.g. "principals/ann/ordinary" or "computers/office/key". presence_key: this principal's key that
+        needs the person, used only by with_presence()."""
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(pinned)):
             raise StoreError("the pinned first commit must be a full commit id")
         if not remote or str(remote).startswith("-"):
@@ -100,10 +135,22 @@ class Store:
         self.pinned = pinned
         self.key = key
         self.signer = signer
+        self.presence_key = presence_key
+
+    def with_presence(self):
+        """This store signing as the same principal with the presence key. Refused when that key needs no person."""
+        m = re.match(r"^principals/([^/]+)/", self.signer or "")
+        if not (m and self.presence_key):
+            raise StoreError("this computer has no presence key")
+        if not needs_person(self.presence_key):
+            raise StoreError("this key signs without a person, so it cannot be a presence key: %s" % self.presence_key)
+        return Store(self.cache, self.remote, self.pinned, key=self.presence_key,
+                     signer="principals/%s/presence" % m.group(1))
 
     # ---------------------------------------------------------------- git
     def git(self, *args, data=None, env=None, check=True):
         cmd = ["git", "--git-dir", self.cache, "-c", "core.hooksPath=/dev/null", "-c", "gpg.format=ssh",
+               "-c", "gc.auto=0", "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false",
                "-c", "gpg.openpgp.program=false", "-c", "gpg.x509.program=false",
                "-c", "transfer.fsckObjects=true", "-c", "log.showSignature=false"] + list(args)
         full = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
@@ -166,20 +213,23 @@ class Store:
         return self.git("cat-file", "blob", sha).stdout.decode("utf-8", "replace")
 
     # ---------------------------------------------------------------- keys and verification
+    @staticmethod
+    def shared_keys(keys):
+        """True when one public key is listed under two names: signatures could not tell them apart."""
+        return len(set(keys.values())) != len(keys)
+
     def keys_in(self, files):
-        """{signer name: public key line} from the authority files of one verified tree."""
+        """{signer name: public key line} from verified authority contents {path: text}."""
         keys = {}
-        for path, sha in files.items():
+        for path, body in sorted(files.items()):
             m = re.match(r"^(principals|computers)/([a-z0-9][a-z0-9_-]{0,63})\.yaml$", path)
             if not m:
                 continue
-            for line in self.blob(sha).splitlines():
-                k = re.match(r"^(%s)_key\s*:\s*[\"']?((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+ [A-Za-z0-9+/=]+)" % "|".join(KEY_FIELDS),
-                             line)
-                if not k:
-                    k = re.match(r"^(key)\s*:\s*[\"']?((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+ [A-Za-z0-9+/=]+)", line)
+            fields = ("ordinary_key", "presence_key") if m.group(1) == "principals" else ("key",)
+            for line in body.splitlines():
+                k = re.match(r"^(%s)\s*:\s*[\"']?((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+ [A-Za-z0-9+/=]+)" % "|".join(fields), line)
                 if k:
-                    keys["%s/%s/%s" % (m.group(1), m.group(2), k.group(1))] = k.group(2)
+                    keys["%s/%s/%s" % (m.group(1), m.group(2), k.group(1).replace("_key", ""))] = k.group(2)
         return keys
 
     def signer_of(self, commit, keys):
@@ -220,9 +270,11 @@ class Store:
                 raise Rewritten("the pinned first commit is not in the store")
             if self.text("rev-list", "--parents", "-n", "1", self.pinned).split()[1:]:
                 raise StoreError("the pinned commit is not a first commit")
-            files = self.tree(self.pinned)
-            state = {"pinned": self.pinned, "head": self.pinned, "keys": self.keys_in(files),
-                     "authority": {p: s for p, s in files.items() if is_authority(p)}, "added": {}, "touched": []}
+            files = {p: self.blob(s) for p, s in self.tree(self.pinned).items() if is_authority(p)}
+            state = {"pinned": self.pinned, "head": self.pinned, "keys": self.keys_in(files), "authority": files,
+                     "added": {}, "touched": [], "seq": {}, "count": 0, "proposals": {}, "first": {}}
+            if self.shared_keys(state["keys"]):
+                raise StoreError("the first commit lists one key under two names")
         if self.git("merge-base", "--is-ancestor", state["head"], head, check=False).returncode != 0:
             raise Rewritten("the store no longer contains the last verified commit %s" % state["head"][:12])
         return self._walk(state, head)
@@ -236,20 +288,108 @@ class Store:
             if parents != [last]:
                 raise StoreError("the store history is not a single line at %s; it takes no merges" % commit[:12])
             signer = self.signer_of(commit, state["keys"])
+            fresh = []
             for status, path in self._changes(commit):
                 if not path.startswith(RECORD_DIRS):
                     continue
                 if status == "A" and path not in state["added"] and path not in state["touched"]:
                     state["added"][path] = signer
+                    state["count"] += 1
+                    state["seq"][path] = state["count"]
+                    fresh.append(path)
+                    blob = self.tree(commit, path).get(path)
+                    if signer and blob:  # what was validly written, kept for a later edit or deletion
+                        state["first"][path] = {"blob": blob, "signer": signer}
                 else:  # a record is written once; anything later makes it a finding for good
                     state["added"].pop(path, None)
+                    state["proposals"].pop(path, None)
                     if path not in state["touched"]:
                         state["touched"].append(path)
+            # Authority moves only after the commit was judged by the keys that were valid before it.
+            for path in fresh:
+                if path.startswith((PROPOSALS, CONFIRMS)) and state["added"][path]:
+                    self._authority_record(state, commit, path, state["added"][path])
             last = commit
-        # Authority files and keys stay those of the pinned commit until confirmations exist (build step 2).
         state["head"] = head
         self._save_state(state)
         return state
+
+    # ---------------------------------------------------------------- authority
+    @staticmethod
+    def principals(state):
+        """Ids of the active principals in the verified authority."""
+        listed = {m.group(1) for m in map(PRINCIPAL_RX.match, state["authority"]) if m}
+        return {i for i in listed if any(k.startswith("principals/%s/" % i) for k in state["keys"])}
+
+    def _authority_record(self, state, commit, path, signer):
+        blob = self.tree(commit, path).get(path)
+        try:
+            data = json.loads(self.blob(blob)) if blob else None
+        except ValueError:
+            return
+        if not (isinstance(data, dict) and data.get("by") == signer and signer.startswith("principals/")):
+            return
+        if path.startswith(PROPOSALS):
+            changes, base = data.get("changes"), data.get("base")
+            if self._well_formed(changes, base):
+                state["proposals"][path] = {"changes": changes, "base": base, "confirmed": [], "applied": False}
+            return
+        target = data.get("proposal")
+        proposal = state["proposals"].get(target) if isinstance(target, str) else None
+        who = re.match(r"^principals/([^/]+)/presence$", signer)
+        if not (proposal and who and not proposal["applied"]
+                and data.get("digest") == digest(proposal["changes"], proposal["base"])):
+            return
+        if who.group(1) not in proposal["confirmed"]:
+            proposal["confirmed"].append(who.group(1))
+        self._apply(state, proposal)
+
+    @staticmethod
+    def _well_formed(changes, base):
+        if not (isinstance(changes, dict) and changes and isinstance(base, dict) and set(base) == set(changes)):
+            return False
+        for path, body in changes.items():
+            try:
+                check_path(path)
+            except StoreError:
+                return False
+            if not is_authority(path) or not (body is None or isinstance(body, str)) \
+                    or not (base[path] is None or isinstance(base[path], str)):
+                return False
+        # Removing a principal is a proposal of its own: one person, nothing else. Otherwise one principal could
+        # leave out everyone whose confirmation it would need.
+        if any(body is None and PRINCIPAL_RX.match(path) for path, body in changes.items()) and len(changes) != 1:
+            return False
+        return True
+
+    def required(self, state, changes):
+        """Who must confirm: every active principal other than one being removed."""
+        removed = {m.group(1) for p, m in ((p, PRINCIPAL_RX.match(p)) for p, body in changes.items() if body is None)
+                   if m}
+        return self.principals(state) - removed
+
+    def _apply(self, state, proposal):
+        changes = proposal["changes"]
+        need = self.required(state, changes)
+        if not need or not need <= set(proposal["confirmed"]):
+            return
+        if any(state["authority"].get(p) != proposal["base"][p] for p in changes):
+            return  # made for older contents: never applied
+        after = dict(state["authority"])
+        for path, body in changes.items():
+            if body is None:
+                after.pop(path, None)
+            else:
+                after[path] = body
+        keys = self.keys_in(after)
+        if self.shared_keys(keys):
+            return  # one key under two names
+        if not any(k.endswith("/presence") for k in keys):
+            return  # would leave nobody able to confirm anything again
+        state["authority"], state["keys"], proposal["applied"] = after, keys, True
+        for other in state["proposals"].values():
+            if not other["applied"]:
+                other["confirmed"] = []  # given under the old authority: confirm again
 
     def read(self, path):
         """(content, version) of a document or authority file; (None, None) when absent. Refreshes first.
@@ -259,13 +399,16 @@ class Store:
             raise StoreError("not a document; records are read with records(): %r" % path)
         state = self.refresh()
         if is_authority(path):
-            sha = state["authority"].get(path)
-        else:
-            sha = self.tree(state["head"], path).get(path)
+            body = state["authority"].get(path)
+            if body is None:
+                return None, None
+            return body, self.text("hash-object", "--stdin", data=body.encode("utf-8"))
+        sha = self.tree(state["head"], path).get(path)
         return (self.blob(sha), sha) if sha else (None, None)
 
     def records(self, prefix):
-        """[{path, data, signer, finding}] for every record under prefix. Refreshes first."""
+        """[{path, data, signer, finding, seq, first}] for every record under prefix. Refreshes first.
+        first: for a record edited or deleted after a listed key wrote it, the original {data, signer}."""
         state = self.refresh()
         if not prefix.startswith(RECORD_DIRS):
             raise StoreError("not a record folder: %r" % prefix)
@@ -285,8 +428,25 @@ class Store:
                 finding = "not a record object"
             elif data.get("by") != signer:
                 finding = "names %s but was signed by %s" % (data.get("by"), signer)
-            out.append({"path": path, "data": data, "signer": "" if finding else signer, "finding": finding})
+            out.append({"path": path, "data": data, "signer": "" if finding else signer, "finding": finding,
+                        "seq": state["seq"].get(path, 0), "first": self._original(state, path)})
+        present = {r["path"] for r in out}
+        out += [{"path": p, "data": None, "signer": "", "finding": "deleted after it was written",
+                 "seq": state["seq"].get(p, 0), "first": self._original(state, p)} for p in sorted(state["touched"])
+                if p.startswith(prefix) and p not in present]
         return out
+
+    def _original(self, state, path):
+        first = state["first"].get(path)
+        if not (first and path in state["touched"]):
+            return None
+        try:
+            data = json.loads(self.blob(first["blob"]))
+        except ValueError:
+            return None
+        if not (isinstance(data, dict) and data.get("by") == first["signer"]):
+            return None
+        return {"data": data, "signer": first["signer"]}
 
     # ---------------------------------------------------------------- writing
     def _commit(self, parent, files, message):
@@ -304,6 +464,8 @@ class Store:
             tree = self.text("write-tree", env=env)
         who = {"GIT_AUTHOR_NAME": self.signer, "GIT_AUTHOR_EMAIL": "cos@localhost",
                "GIT_COMMITTER_NAME": self.signer, "GIT_COMMITTER_EMAIL": "cos@localhost"}
+        if self.signer.endswith("/presence"):
+            who["SSH_AUTH_SOCK"] = ""  # an agent holding the key must not sign in the person's place
         return self.text("-c", "user.signingkey=" + self.key, "commit-tree", tree, "-p", parent, "-S",
                          "-m", message, env=who), blobs
 
@@ -313,7 +475,7 @@ class Store:
         for path, body in files.items():
             check_path(path)
             if is_authority(path):
-                raise StoreError("authority files change only with confirmations (build step 2): %s" % path)
+                raise StoreError("authority files change only through a confirmed proposal: %s" % path)
             if not path.startswith(RECORD_DIRS + DOC_DIRS):
                 raise StoreError("not a folder this client writes: %s" % path)
             found = find_secret(body) or find_secret(path) or find_secret(message)
@@ -347,6 +509,24 @@ class Store:
 
         self._publish({path: body}, "record %s" % path, unique)
         return path
+
+    def propose(self, changes):
+        """Propose new authority contents {path: text, or None to remove}. Returns the proposal's path."""
+        state = self.refresh()
+        base = {p: state["authority"].get(p) for p in changes}
+        if not self._well_formed(changes, base):
+            raise StoreError("a proposal changes authority files only")
+        return self.add_record(PROPOSALS.rstrip("/"), {"changes": changes, "base": base})
+
+    def confirm(self, proposal):
+        """Confirm one proposal with the presence key. Returns True when that put it into effect."""
+        signed = self.with_presence()
+        found = signed.refresh()["proposals"].get(proposal)
+        if not found:
+            raise StoreError("no valid proposal at %r" % proposal)
+        signed.add_record(CONFIRMS.rstrip("/"),
+                          {"proposal": proposal, "digest": digest(found["changes"], found["base"])})
+        return signed.refresh()["proposals"][proposal]["applied"]
 
     def write_doc(self, path, body, version):
         """Replace a document read at `version` (None: it must not exist yet). Conflict when it changed."""
