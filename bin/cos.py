@@ -1240,11 +1240,13 @@ REACHES = ("self", "team", "public", "prod", "money", "access")
 HELD_REACHES = {"prod": "big", "public": "big", "access": "big", "money": "money"}
 
 
-# words that start a stopped session again; a finding may also say so itself with resumes: true
+# every finding says itself whether it starts a stopped session again (resumes); these words are the second check
 RESUME_RX = re.compile(
     r"\b(resum\w*|continu\w*|unpaus\w*|unpark\w*|reviv\w*|wak(e|es|ed|ing)|respawn\w*|"
     r"(re|un)[- ]?(arm|start|activat|launch|open|paus|park|enabl)\w*|restart\w*|reactivat\w*|relaunch\w*|"
-    r"kick[- ]?(off|start)\w*|start\w*\b.{0,40}\bagain)\b", re.I)
+    r"kick[- ]?(off|start)\w*|start\w*\b.{0,40}\bagain|bring\w*\b.{0,40}\bback|turn\w*\b.{0,40}\bback on|"
+    r"(un[- ]?hold)\w*|(lift|remov|clear|end)\w*\b.{0,30}\b(pause|hold)|re[- ]?run\w*|restor\w*|"
+    r"start\w*\s+(it|them|(the|its|that)\s+(\S+\s+){0,2}(coo|vp|session|worker|loop|role|job)))\b", re.I)
 
 
 def finding_error(f):
@@ -1274,7 +1276,9 @@ def finding_error(f):
         return "reach (where the step lands) must be one of %s" % ", ".join(REACHES)
     if f.get("tag") not in (None, "", "legal", "money"):
         return "tag must be legal, money or absent"
-    if f.get("resumes") or RESUME_RX.search(str(f["action"])):
+    if not isinstance(f.get("resumes"), bool):
+        return "resumes must be true or false (does this action start a stopped session or job again?)"
+    if f["resumes"] or RESUME_RX.search(str(f["action"])):
         import cos_gate
         pct = f.get("weekly_pct")
         known = isinstance(pct, (int, float)) and not isinstance(pct, bool)
