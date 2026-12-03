@@ -2,15 +2,18 @@
 """cos_gate.py - rules the Chief of Staff pass must obey, enforced in code instead of left to the skill text.
 
   cos.py gate archive --idle-hours N [--owner-started]   exit 0 only when idle over 24 h and not owner-started
-  cos.py gate resume --weekly-pct N [--paused]            exit 0 only with known weekly usage below 100% and no pause
+  cos.py gate resume --weekly-pct N --target T [--paused]  exit 0 only with known weekly usage below 100% and no pause,
+                                                           said or recorded in cos-state.json "pauses"
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
   cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
   cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
 """
 import datetime
 import json
+import os
 import re
 import sys
+import unicodedata
 
 ARCHIVE_IDLE_HOURS = 24
 GOAL_STATUS_DAYS = 7
@@ -30,6 +33,37 @@ def may_archive(idle_hours, owner_started=False):
 def may_resume(weekly_pct=None, paused=False):
     """Unknown usage is a refusal: a resume needs a read figure, not a missing one."""
     return not paused and weekly_pct is not None and 0 <= weekly_pct < 100
+
+
+def _words(text):
+    """Lower-case words only: styled letters, emoji and punctuation never hide a paused name."""
+    t = unicodedata.normalize("NFKC", str(text)).lower().replace("&amp;", "&").replace("&", " and ")
+    return " %s " % " ".join(re.findall(r"[^\W_]+", t))
+
+
+def recorded_pause(state_path, target, action=""):
+    """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
+    A name matches the target, or stands as whole words in the action; "all" or "*" pauses everything. A state file
+    that exists and cannot be read as expected refuses: it may hold a pause."""
+    if not os.path.lexists(state_path):
+        return ""
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+        if not isinstance(state, dict):
+            raise ValueError("not an object")
+        pauses = state.get("pauses") or {}
+        if not isinstance(pauses, dict):
+            raise ValueError("pauses is not an object")
+    except (OSError, ValueError) as e:
+        return "cos-state.json cannot be read for recorded pauses (%s)" % e
+    where = (_words(target), _words(action))
+    for name, row in pauses.items():
+        words = _words(name)
+        if name.strip().lower() in ("all", "*") or not words.strip() or any(words in w for w in where):
+            reason = row.get("reason") if isinstance(row, dict) else row
+            return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
+    return ""
 
 
 def norm_role(text):
@@ -134,8 +168,13 @@ def main(args):
         return 0 if ok else 1
     if sub == "resume":
         p = _opt(rest, "--weekly-pct")
-        ok = may_resume(float(p) if p is not None else None, "--paused" in rest)
-        print("resume: %s" % ("allowed" if ok else "refused (weekly usage unknown or at 100%, or a pause is recorded)"))
+        target = _opt(rest, "--target")
+        why = "name what you are resuming with --target"
+        if target and target.strip():
+            import costate
+            why = recorded_pause(os.path.join(costate.resolve()["state_dir"], "cos-state.json"), target)
+        ok = not why and may_resume(float(p) if p is not None else None, "--paused" in rest)
+        print("resume: %s" % ("allowed" if ok else "refused (%s)" % (why or "weekly usage unknown or at 100%, or paused")))
         return 0 if ok else 1
     if sub == "role" and len(rest) == 2:
         return 0 if role_match(rest[0], rest[1]) else 1

@@ -194,7 +194,7 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
 5a. **Action queue.** Turn each finding into one action and write them to `$FLAGS/findings.json`:
    `{"findings":[{"kind":"promise","session":"local_...","quote":"...","date":"YYYY-MM-DD","speaker":"assistant",
    "action":"...","size":"small","reach":"self","reversible":true,"resumes":false,"undo":"...","basis":"goal: <file and line>","recommend":"..."}]}`.
-   Every finding carries `resumes`, true or false; without it the finding is refused. An action that starts a stopped session or job again, in any words or language, is `resumes: true` and carries `weekly_pct` (read this pass) and `paused: false` (you checked: no recorded pause, hold or limit, not parked on purpose). A finding whose `cos precheck` stays INCOMPLETE after narrowing the topic is not turned into an action; keep it for the next pass.
+   Every finding carries `resumes`, true or false; without it the finding is refused. An action that starts a stopped session or job again, in any words or language, is `resumes: true` and carries `weekly_pct` (read this pass) and `paused: false` (you checked: no recorded pause, hold or limit, not parked on purpose) and `target` (the title or id of what it starts). Record a pause in `cos-state.json` as `"pauses": {"<role, title, id or all>": {"at": "...", "reason": "..."}}`; the code refuses a resume that names one, whatever the finding says. A finding whose `cos precheck` stays INCOMPLETE after narrowing the topic is not turned into an action; keep it for the next pass.
    `reach` is where the step lands: `self`, `team`, `public`, `prod`, `money` or `access`; the last four are held unless `basis` names that exact step. After you run a step, `cos.py actions done <key>` so it is never run twice. `basis` starts with `goal:`, `decision:`, `charter:` or `owner:`. `size` is `big` when the action cannot be undone
    with what the system holds, or reaches production data or many people, or would take over a day to reverse
    (`$COS/docs/AUTONOMY.md` section 5a). Add `"tag":"legal"` or `"money"` for those two. Then run
@@ -349,7 +349,7 @@ Clearing keeps the session id, group, title and worker links. Every hour, for ea
    screen, has no queued message and no live cron (have it delete its crons first). A pinned COO or VP: clearing keeps the pin, title and group; check them after the clear and re-pin if lost.
 3. After the clear send: "You were cleared. Re-read your skill and `_COO_STATE.md`, re-arm `/loop 3h /project-coo`,
    then report one line." Log `clears` in `cos-state.json`.
-A COO that died is first resumed in place with a full brief (`cos gate resume --weekly-pct <N> [--paused]` must exit 0; read the figure with `get_usage` and search decisions and state files for a pause, hold or job limit first. Unknown usage, 100% weekly usage or a recorded pause means no resume, and never resume a COO parked on purpose). Replace one only when it cannot be resumed; never run two
+A COO that died is first resumed in place with a full brief (`cos gate resume --weekly-pct <N> --target "<title>" [--paused]` must exit 0; read the figure with `get_usage` and search decisions and state files for a pause, hold or job limit first. Unknown usage, 100% weekly usage or a recorded pause means no resume, and never resume a COO parked on purpose). Replace one only when it cannot be resumed; never run two
 active COOs for one project.
 
 **Control plane = files and messages.** COOs write `$REPORTS/<Project>.md` every pass that changed something and message

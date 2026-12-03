@@ -3,6 +3,7 @@ import datetime
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,13 +22,31 @@ class GateTest(unittest.TestCase):
     def test_a_resume_finding_needs_usage_and_pause_checks(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
         import cos
+        flags, cos.FLAGS = cos.FLAGS, tempfile.mkdtemp()
+        self.addCleanup(setattr, cos, "FLAGS", flags)
         f = dict(kind="stall", session="local_x", quote="the loop is armed", date="2026-01-01", speaker="assistant",
-                 action="Resume the COO", basis="charter: x", size="small", reversible=True, reach="team", undo="stop it", resumes=False)
+                 target="Acme COO", action="Resume the COO", basis="charter: x", size="small", reversible=True, reach="team", undo="stop it", resumes=False)
         for bad in ({}, {"weekly_pct": 40}, {"paused": False}, {"weekly_pct": 100, "paused": False},
                     {"weekly_pct": 40, "paused": True}, {"weekly_pct": True, "paused": False},
                     {"weekly_pct": -5, "paused": False}):
             self.assertIn("resume", cos.finding_error(dict(f, **bad)), bad)
         self.assertEqual(cos.finding_error(dict(f, weekly_pct=40, paused=False)), "")
+        ok = dict(f, weekly_pct=40, paused=False)
+        self.assertIn("target", cos.finding_error(dict(ok, target=" ")))
+        state = os.path.join(cos.FLAGS, "cos-state.json")
+        for body in ('{"pauses": {"Acme COO": {"reason": "parked"}}}', '{"pauses": {"all": {}}}',
+                     '{"pauses": []', '{"pauses": ["Acme COO"]}', '[]'):
+            with open(state, "w") as fh:
+                fh.write(body)
+            self.assertIn("resume refused", cos.finding_error(ok), body)
+        with open(state, "w") as fh:
+            fh.write('{"pauses": {"Chief of Staff": {"reason": "owner pause"}}}')
+        self.assertEqual(cos.finding_error(ok), "")
+        styled = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 OF STAFF \u2b50"
+        self.assertIn("resume refused", cos.finding_error(dict(ok, target=styled)))
+        self.assertIn("resume refused", cos.finding_error(dict(ok, action="Resume the Chief of Staff")))
+        self.assertEqual(cos.finding_error(dict(f, action="Tell the Chief of Staff", resumes=False)), "")
+        os.remove(state)
         for words in ("Re-arm its loop", "Wake the session", "Restart the COO", "re-start it", "Unpause the worker",
                       "Reactivate it", "Revive the session", "Continue the job", "Relaunch it", "Kick off the loop",
                       "Start the COO again", "Un-park the role", "Re-enable its loop", "Reopen the session", "Bring the COO back",
