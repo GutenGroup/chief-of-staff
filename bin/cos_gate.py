@@ -29,7 +29,7 @@ def may_archive(idle_hours, owner_started=False):
 
 def may_resume(weekly_pct=None, paused=False):
     """Unknown usage is a refusal: a resume needs a read figure, not a missing one."""
-    return not paused and weekly_pct is not None and weekly_pct < 100
+    return not paused and weekly_pct is not None and 0 <= weekly_pct < 100
 
 
 def norm_role(text):
