@@ -78,6 +78,8 @@ class SharedInstance(unittest.TestCase):
         out = self.cos("bob", "shared", "join", "--name", "acme", "--remote", self.remote, "--pinned", pinned,
                        *self.keyargs("bob", "pc-bob"))
         self.assertIn("Listed as principal: pending", out)
+        self.assertIn("listed principals: ann", out)
+        self.assertIn("forced-push protection: confirmed by ann", out)
         self.cos("bob", "shared", "order", "too early", "--scope", "x", rc=1)
         for path, others in (("principals/bob.yaml", ()), ("computers/pc-bob.yaml", ("bob",))):
             proposal = self.cos("ann", "shared", "propose", path, self.entry(out, path)).strip()
@@ -133,6 +135,18 @@ class SharedInstance(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path("home-bob", ".claude", "cos-instances.json")))
         root = self.path("home-ann", ".claude", "cos-instances", "acme")
         self.assertEqual(os.stat(os.path.join(root, "needs-input")).st_mode & 0o777, 0o700)
+        for folder in (os.path.dirname(root), root):
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700, folder)
+        for name in (os.path.join(os.path.dirname(os.path.dirname(root)), "cos-instances.json"),
+                     os.path.join(root, "cos-config.yaml"), os.path.join(root, "needs-input", "roles.json")):
+            self.assertEqual(os.stat(name).st_mode & 0o777, 0o600, name)
+        self.assertRegex(self.cos("ann", "shared", "status"), r"forced-push protection: confirmed by ann on \d{4}-")
+        before = sorted(os.listdir(root))
+        for pin in ("0" * 40, "1" * 40):
+            out = self.cos("ann", "shared", "join", "--name", "acme", "--remote", self.remote, "--pinned", pin,
+                           *self.keyargs("ann", "pc"), rc=2)
+            self.assertIn("leave it first", out)
+        self.assertEqual(sorted(os.listdir(root)), before)
         with open(os.path.join(root, "cos-config.yaml")) as f:
             text = f.read()
         self.assertNotIn("PRIVATE KEY", text)

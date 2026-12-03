@@ -36,7 +36,8 @@ instance variant and wins here). All commands are `python3 $COS/bin/cos.py share
    protection against forced pushes and deletion for its `main` branch; without it a rewritten history can drop a
    stop for computers that join later. Setup asks for `--history-protected yes` and cannot check it itself.
 6. Which principal is at this computer, and their ordinary key and presence key. The presence key needs the person for
-   every use. The computer needs its own third key.
+   every use; a security key is best. The person makes it themselves, in their own terminal: you never generate it and
+   never see its passphrase. The computer needs its own third key.
 7. Say plainly: everyone who can write the store is trusted; with two principals either can remove the other.
 
 Then give the person the `cos shared init ...` command to run in their own terminal, run

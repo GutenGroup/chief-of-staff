@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cos_lease as L  # noqa: E402
@@ -127,17 +128,24 @@ def registry():
     return data.get("instances") or []
 
 
+def write_private(path, text):
+    """Replace a file atomically, readable by this user only."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 def save_registry(rows):
     os.makedirs(home(), exist_ok=True)
-    tmp = home("cos-instances.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"instances": rows}, f, indent=1)
-    os.replace(tmp, home("cos-instances.json"))
+    write_private(home("cos-instances.json"), json.dumps({"instances": rows}, indent=1))
 
 
 def install(name, got, pinned):
     p = paths(name)
-    for d in (p["root"], p["state"], p["data"]):
+    for d in (home("cos-instances"), p["root"], p["state"], p["data"]):
         os.makedirs(d, mode=0o700, exist_ok=True)
         os.chmod(d, 0o700)
     values = {"instance": name, "data_root": p["data"], "state_dir": p["state"], "store_remote": got["remote"],
@@ -146,13 +154,11 @@ def install(name, got, pinned):
     for k, v in values.items():
         if "\n" in v or '"' in v:
             raise Usage("a value may not hold quotes or new lines: %s" % k)
-    with open(p["config"], "w", encoding="utf-8") as f:
-        f.write("# A shared Chief of Staff instance on this computer. Holds no password, key or token.\n")
-        f.write("".join('%s: "%s"\n' % kv for kv in values.items()))
+    write_private(p["config"], "# A shared Chief of Staff instance on this computer. Holds no password, key or token.\n"
+                  + "".join('%s: "%s"\n' % kv for kv in values.items()))
     roles = os.path.join(p["state"], "roles.json")
     if not os.path.exists(roles):
-        with open(roles, "w", encoding="utf-8") as f:
-            f.write('{"sessions": {}}')
+        write_private(roles, '{"sessions": {}}')
     save_registry([r for r in registry() if r.get("name") != name]
                   + [{"name": name, "config": p["config"], "state_dir": p["state"]}])
     return p
@@ -207,6 +213,23 @@ def first_commit(remote, files, key, signer, cache):
     return commit
 
 
+def refuse_existing(name):
+    if any(r.get("name") == name for r in registry()) or os.path.exists(paths(name)["root"]):
+        raise Usage("an instance %r is already on this computer; leave it first (nothing changed)" % name)
+
+
+def warn_passphrase(presence):
+    if not public_key(presence).startswith("sk-"):
+        print("note: the presence key is a passphrase file. Anyone or anything that learns the passphrase can sign "
+              "with it; a security key is stronger. Make it yourself, in your own terminal.")
+
+
+def attestation(config_store):
+    body = config_store.read("instance.yaml")[0] or ""
+    m = re.search(r"^history_protected\s*:\s*(.+)$", body, re.M)
+    return m.group(1).strip() if m else "NOT RECORDED"
+
+
 def cmd_init(rest):
     _, got = parse(rest, ("--name", "--kind", "--scope", "--remote", "--me", "--ordinary-key", "--presence-key",
                           "--computer", "--computer-key", "--account", "--custodian", "--history-protected"))
@@ -214,8 +237,7 @@ def cmd_init(rest):
     slug(name, "the instance name"), slug(me, "your id"), slug(computer, "the computer name")
     if kind not in ("company", "department"):
         raise Usage("--kind is company or department")
-    if any(r.get("name") == name for r in registry()):
-        raise Usage("an instance %r is already set up on this computer" % name)
+    refuse_existing(name)
     if got.get("history-protected") != "yes":
         raise Usage("first turn on the host's protection against forced pushes and deletion for the store's %s branch, "
                     "then pass --history-protected yes. Without it a rewritten history can drop a stop for any "
@@ -223,7 +245,9 @@ def cmd_init(rest):
     pubs = check_keys(got)
     custodian = got.get("custodian") or me
     files = {"instance.yaml": "name: %s\nkind: %s\nscope: %s\naccount: %s\ncustodian: %s\n"
-                              % (name, kind, json.dumps(scope), json.dumps(got.get("account") or ""), custodian),
+                              "history_protected: confirmed by %s on %s\n"
+                              % (name, kind, json.dumps(scope), json.dumps(got.get("account") or ""), custodian, me,
+                                 time.strftime("%Y-%m-%d", time.gmtime())),
              "principals/%s.yaml" % me: principal_entry(me, pubs),
              "computers/%s.yaml" % computer: "key: %s\n" % pubs[2]}
     p = paths(name)
@@ -235,6 +259,7 @@ def cmd_init(rest):
     principal_store(C.load(p["config"]), p["state"]).refresh()
     print("instance %s set up. First commit (give it to each principal who joins, and check it together):\n%s"
           % (name, pinned))
+    warn_passphrase(got["presence-key"])
     print("next: cos shared session add <this session id> --instance %s" % name)
     return 0
 
@@ -244,17 +269,24 @@ def cmd_join(rest):
                           "--computer", "--computer-key"))
     name, remote, pinned, me, computer = need(got, "name", "remote", "pinned", "me", "computer")
     slug(name, "the instance name"), slug(me, "your id"), slug(computer, "the computer name")
+    refuse_existing(name)
     pubs = check_keys(got)
     p = paths(name)
-    os.makedirs(p["state"], mode=0o700, exist_ok=True)
+    for d in (home("cos-instances"), p["root"], p["state"]):  # p["root"] did not exist: ours to remove on failure
+        os.makedirs(d, mode=0o700, exist_ok=True)
     try:
         S.Store(os.path.join(p["state"], "store"), remote, pinned).refresh()
     except S.StoreError as e:
         shutil.rmtree(p["root"], ignore_errors=True)
         raise Usage("not joined: %s" % e)
     install(name, got, pinned)
-    state = principal_store(C.load(p["config"]), p["state"]).refresh()
+    store = principal_store(C.load(p["config"]), p["state"])
+    state = store.refresh()
     keys = state["keys"]
+    print("first commit %s\ninstance: %s\nlisted principals: %s\nforced-push protection: %s\nCheck all of these with "
+          "another principal before you go on, and look at the protection on the host yourself."
+          % (pinned, re.sub(r"(?s).*?^name:\s*(\S+).*", r"\1", store.read("instance.yaml")[0] or "?", flags=re.M),
+             ", ".join(sorted(store.principals(state))), attestation(store)))
     listed = keys.get("principals/%s/ordinary" % me) == pubs[0] and keys.get("principals/%s/presence" % me) == pubs[1]
     machine = keys.get("computers/%s/key" % computer) == pubs[2]
     print("joined %s. Listed as principal: %s. This computer listed: %s." % (name, "yes" if listed else "pending",
@@ -264,6 +296,7 @@ def cmd_join(rest):
         if need_it:
             print("\nAn existing principal proposes this and the others confirm it (public keys only):\n"
                   "--- %s\n%s" % (path, body))
+    warn_passphrase(got["presence-key"])
     print("The instance's rules to confirm: the docs, SHARED-INSTANCE.md section 10.\n"
           "Your own Chief of Staff can now follow it: cos shared reports --instance %s" % name)
     return 0
@@ -304,7 +337,9 @@ def cmd(command, rest):
               "open orders: %d" % sum(e["state"] == "open" for e in book.values()),
               "held by a conflict: %d" % sum(e["state"] == "held" for e in book.values()),
               "unknown outward actions: %d" % sum(c["state"] == "unknown" for c in waiting.values()),
-              "proposals waiting: %d" % sum(not q["applied"] for q in state["proposals"].values())])
+              "proposals waiting: %d" % sum(not q["applied"] for q in state["proposals"].values()),
+              "forced-push protection: %s" % attestation(store),
+              "lease number: %s (a new number is a takeover)" % held.get("number", "-")])
     elif command == "orders":
         show(["%s  %s  by %s  [%s]  %s%s" % (p, e["state"], e["principal"] or "?", e["scope"], e["words"],
                                               "  (%s)" % e["why"] if e["why"] else "")
@@ -409,8 +444,7 @@ def cmd(command, rest):
         with open(roles, encoding="utf-8") as f:
             data = json.load(f)
         data.setdefault("sessions", {})[session] = "Chief of Staff"
-        with open(roles, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        write_private(roles, json.dumps(data))
         print("session belongs to %s now" % name)
     elif command == "import":
         folder = need(got, "as")[0].strip("/")
