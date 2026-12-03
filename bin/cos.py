@@ -1196,6 +1196,9 @@ REACHES = ("self", "team", "public", "prod", "money", "access")
 HELD_REACHES = {"prod": "big", "public": "big", "access": "big", "money": "money"}
 
 
+RESUME_RX = re.compile(r"\b(resum\w*|re-?arm\w*|wak(e|es|ed|ing)( up)?)\b", re.I)
+
+
 def finding_error(f):
     if not isinstance(f, dict):
         return "not an object"
@@ -1223,6 +1226,13 @@ def finding_error(f):
         return "reach (where the step lands) must be one of %s" % ", ".join(REACHES)
     if f.get("tag") not in (None, "", "legal", "money"):
         return "tag must be legal, money or absent"
+    if RESUME_RX.search(str(f["action"])):
+        import cos_gate
+        pct = f.get("weekly_pct")
+        known = isinstance(pct, (int, float)) and not isinstance(pct, bool)
+        if f.get("paused") is not False or not cos_gate.may_resume(pct if known else None):
+            return ("a resume needs weekly_pct (read now, below 100) and paused: false (no recorded pause, hold or "
+                    "limit, not parked on purpose)")
     return ""
 
 

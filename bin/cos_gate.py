@@ -2,7 +2,7 @@
 """cos_gate.py - rules the Chief of Staff pass must obey, enforced in code instead of left to the skill text.
 
   cos.py gate archive --idle-hours N [--owner-started]   exit 0 only when idle over 24 h and not owner-started
-  cos.py gate resume [--weekly-pct N] [--paused]          exit 0 only below 100% weekly usage with no recorded pause
+  cos.py gate resume --weekly-pct N [--paused]            exit 0 only with known weekly usage below 100% and no pause
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
   cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
   cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
@@ -28,9 +28,8 @@ def may_archive(idle_hours, owner_started=False):
 
 
 def may_resume(weekly_pct=None, paused=False):
-    if paused:
-        return False
-    return weekly_pct is None or weekly_pct < 100
+    """Unknown usage is a refusal: a resume needs a read figure, not a missing one."""
+    return not paused and weekly_pct is not None and weekly_pct < 100
 
 
 def norm_role(text):
@@ -64,9 +63,12 @@ def cap_text(messages, max_chars=PASS_MAX_CHARS):
 
 def plan_pass(sessions, cursors, limit=PASS_MAX_SESSIONS):
     """sessions: [{id, lastActivityAt (ISO), running}]; cursors: {id: lastActivityAt read last}.
-    Skip a session whose lastActivityAt has not moved; running first, then longest unread (oldest cursor)."""
+    Skip a session whose lastActivityAt has not moved; running first, then longest unread (oldest cursor);
+    among never-read sessions the most recently active first."""
     todo = [s for s in sessions if s.get("lastActivityAt") and cursors.get(s["id"]) != s["lastActivityAt"]]
-    todo.sort(key=lambda s: (not s.get("running"), cursors.get(s["id"], ""), s["id"]))
+    todo.sort(key=lambda s: s["id"])
+    todo.sort(key=lambda s: s["lastActivityAt"], reverse=True)  # among equals, the most recently active first
+    todo.sort(key=lambda s: (not s.get("running"), cursors.get(s["id"], "")))
     return [s["id"] for s in todo[:limit]]
 
 
@@ -133,7 +135,7 @@ def main(args):
     if sub == "resume":
         p = _opt(rest, "--weekly-pct")
         ok = may_resume(float(p) if p is not None else None, "--paused" in rest)
-        print("resume: %s" % ("allowed" if ok else "refused (weekly usage at 100% or a pause is recorded)"))
+        print("resume: %s" % ("allowed" if ok else "refused (weekly usage unknown or at 100%, or a pause is recorded)"))
         return 0 if ok else 1
     if sub == "role" and len(rest) == 2:
         return 0 if role_match(rest[0], rest[1]) else 1
