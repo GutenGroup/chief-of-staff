@@ -129,8 +129,8 @@ class SharedLease(unittest.TestCase):
         raw = self.clone("vandal2")
         body = json.dumps({"by": "computers/two/key", "holder": "computers/two/key", "number": 9, "renewal": 0})
         self.plain_commit(raw, {"leases/loop.json": body})                      # unsigned
-        self.plain_commit(raw, {"leases/loop.json": body}, key="ann")           # not a computer
-        self.plain_commit(raw, {"leases/loop.json": body}, key="two")           # skips numbers
+        self.plain_commit(raw, {"leases/loop.json": body + " "}, key="ann")     # not a computer
+        self.plain_commit(raw, {"leases/loop.json": body + "  "}, key="two")    # skips numbers
         self.assertEqual(b.current(), good)
         self.assertEqual(a.keep(), 1)
         self.assertEqual(b.take(), 0)
