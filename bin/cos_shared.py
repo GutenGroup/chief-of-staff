@@ -375,6 +375,9 @@ class Store:
         if not any(k.endswith("/presence") for k in keys):
             return  # would leave nobody able to confirm anything again
         state["authority"], state["keys"], proposal["applied"] = after, keys, True
+        for other in state["proposals"].values():
+            if not other["applied"]:
+                other["confirmed"] = []  # given under the old authority: confirm again
 
     def read(self, path):
         """(content, version) of a document or authority file; (None, None) when absent. Refreshes first.

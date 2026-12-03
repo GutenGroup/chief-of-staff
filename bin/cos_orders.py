@@ -72,6 +72,12 @@ def conflict(store, order, other, why):
     return _event(store, order, "conflict", other=other, why=why)
 
 
+def _signed_by(record):
+    """The principal whose key signed a record when it was written, active now or not, else ""."""
+    m = PRINCIPAL_SIGNER.match(record["signer"])
+    return m.group(1) if m else ""
+
+
 def _who(record, active):
     """The active principal who signed a record, else ""."""
     m = PRINCIPAL_SIGNER.match(record["signer"])
@@ -88,10 +94,10 @@ def ledger(store):
     for r in sorted(orders, key=lambda r: r["seq"]):
         d = r["data"] if isinstance(r["data"], dict) else {}
         who = _who(r, active)
-        why = r["finding"] or ("" if who else "not signed by an active principal")
-        if not why and d.get("type") == "stop" and isinstance(d.get("scope"), str):
-            stops.append((r["seq"], d["scope"], who))
+        if not r["finding"] and _signed_by(r) and d.get("type") == "stop" and isinstance(d.get("scope"), str):
+            stops.append((r["seq"], d["scope"], _signed_by(r)))  # removing someone never undoes their stop
             continue
+        why = r["finding"] or ("" if who else "not signed by an active principal")
         steps = d.get("steps")
         if not why and not (d.get("type") == "order" and isinstance(d.get("scope"), str) and isinstance(steps, list)
                             and steps and all(isinstance(s, dict) and s.get("kind") in STEP_KINDS for s in steps)):
@@ -110,7 +116,7 @@ def ledger(store):
         target = real.get(d.get("order")) if isinstance(d.get("order"), str) else None
         if r["finding"] or not target:
             continue
-        who = _who(r, active)
+        who = _signed_by(r)  # what was done, withdrawn or found in conflict stays so after a removal
         listed = who or r["signer"].startswith("computers/")
         if d.get("type") == "withdrawn" and who == target["principal"]:
             target.update(state="withdrawn", why=r["path"])

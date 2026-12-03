@@ -179,6 +179,23 @@ class SharedOrders(unittest.TestCase):
         with self.assertRaises(S.StoreError):
             O.give(b, "again", "x")
 
+    def test_removing_a_principal_does_not_undo_their_stop(self):
+        a, b = self.store("ann"), self.store("bob")
+        mine = O.give(a, "launch", "launch")
+        O.stop(b, "launch")
+        self.assertTrue(a.confirm(a.propose({"principals/bob.yaml": None})))
+        self.assertEqual(O.ledger(a)[mine]["state"], "stopped")
+
+    def test_confirmations_do_not_survive_a_change_of_authority(self):
+        a, b = self.store("ann"), self.store("bob")
+        waiting = a.propose({"principals/carol.yaml": self.entry("carol")})
+        a.confirm(waiting)
+        other = a.propose({"instance.yaml": "name: New\n"})
+        a.confirm(other)
+        self.assertTrue(b.confirm(other))
+        self.assertFalse(b.confirm(waiting), "ann confirmed under the old authority")
+        self.assertTrue(a.confirm(waiting))
+
     def test_a_proposal_cannot_leave_nobody_able_to_confirm(self):
         a, b = self.store("ann"), self.store("bob")
         proposal = a.propose({"principals/ann.yaml": None, "principals/bob.yaml": None})
