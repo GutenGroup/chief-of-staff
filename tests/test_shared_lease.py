@@ -18,7 +18,10 @@ import test_shared_orders as base  # noqa: E402  (the module, so its tests are n
 
 class Fake(L.Clock):
     def __init__(self, wall=1000000.0, mono=500.0):
-        self.w, self.m = wall, mono
+        self.w, self.m, self.b = wall, mono, "boot-1"
+
+    def boot(self):
+        return self.b
 
     def mono(self):
         return self.m
@@ -135,6 +138,37 @@ class SharedLease(unittest.TestCase):
         self.assertEqual(a.keep(), 1)
         self.assertEqual(b.take(), 0)
 
+    def test_the_lease_survives_into_another_process_on_the_real_clock(self):
+        a = self.computer("one", L.Clock())
+        self.assertEqual(a.take(), 1)
+        b = self.computer("two", L.Clock())
+        self.assertEqual(b.take(), 0)
+        code = ("import sys, json; sys.path.insert(0, %r); import cos_shared as S, cos_lease as L; "
+                "s = S.Store(sys.argv[1], %r, %r, key=sys.argv[2], signer=sys.argv[3]); x = L.Lease(s); "
+                "c = x.current(); print(json.dumps([x.held(), x._watched(c)]))"
+                % (os.path.join(ROOT, "bin"), self.remote, self.pinned))
+
+        def ask(lease, key):
+            r = subprocess.run([sys.executable, "-c", code, lease.store.cache, self.keys[key], lease.store.signer],
+                               capture_output=True, text=True, check=True, timeout=120)
+            return json.loads(r.stdout)
+
+        held, _ = ask(a, "one")
+        self.assertEqual(held, 1)
+        first = ask(b, "two")[1]
+        second = ask(b, "two")[1]
+        self.assertEqual(ask(b, "two")[0], 0)
+        self.assertTrue(0 < first < second < L.TTL, (first, second))
+
+    def test_another_boot_or_a_clock_gone_back_is_never_fresh(self):
+        clock = Fake()
+        a = self.computer("one", clock)
+        a.take()
+        clock.b = "boot-2"
+        self.assertEqual(a.held(), 0)
+        clock.b, clock.w = "boot-1", clock.w - 5
+        self.assertEqual(a.held(), 0)
+
     def test_offline_holds_nothing(self):
         a = self.computer("one")
         a.take()
@@ -190,6 +224,20 @@ class SharedLease(unittest.TestCase):
         self.tamper(path, "delete")
         with self.assertRaises(S.Conflict):
             B.claim(lease, "ordinary", "send the weekly note", order=order)
+
+    def test_a_stop_that_lands_just_before_the_claim_wins(self):
+        lease, ann, order = self.ready()
+        real = lease.publish
+
+        def publish(*args, **kw):
+            lease.publish = real
+            O.stop(self.store("bob"), "notes")
+            return real(*args, **kw)
+
+        lease.publish = publish
+        with self.assertRaisesRegex(S.StoreError, "stopped"):
+            B.claim(lease, "ordinary", "send the weekly note", order=order)
+        self.assertEqual(B.claims(ann), {})
 
     def test_money_needs_an_approved_item_and_a_presence_resolution(self):
         lease, ann, _ = self.ready()

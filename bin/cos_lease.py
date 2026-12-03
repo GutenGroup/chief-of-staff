@@ -9,6 +9,7 @@ clocks of different computers are never compared. A holder that has not renewed 
 import json
 import os
 import re
+import subprocess
 import time
 
 import cos_shared as S
@@ -19,8 +20,27 @@ TAKEOVER = 900    # another computer must watch it unrenewed this long
 
 
 class Clock:
+    """Readings that compare across processes of one boot. time.monotonic does not (it can restart near zero in every
+    process), so this uses the system's uptime clock and names the boot it belongs to."""
+
+    def boot(self):
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+                return f.read().strip()
+        except OSError:
+            pass
+        try:
+            r = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True,
+                               timeout=5)
+            return r.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""  # unknown boot: nothing saved is ever usable
+
     def mono(self):
-        return time.monotonic()
+        for name in ("CLOCK_UPTIME_RAW", "CLOCK_BOOTTIME"):
+            if hasattr(time, name):
+                return time.clock_gettime(getattr(time, name))
+        raise S.StoreError("no uptime clock on this system; it cannot hold a lease")
 
     def wall(self):
         return time.time()
@@ -52,27 +72,32 @@ class Lease:
         notes = self._notes()
         notes[key] = value
         tmp = "%s.%d.tmp" % (self._notes_file(), os.getpid())
-        with open(tmp, "w", encoding="utf-8") as f:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             json.dump(notes, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self._notes_file())
 
-    def _age(self, seen):
-        """Seconds since an observation by both of this computer's clocks (the smaller), or -1 when unusable."""
-        if not seen:
+    def _age(self, seen, pick):
+        """Seconds since an observation, by this computer's own two clocks: pick=max to expire early, pick=min to
+        take over late. -1 when unusable (nothing seen, another boot, or a clock that went back)."""
+        boot = self.clock.boot()
+        if not seen or not boot or seen.get("boot") != boot:
             return -1
-        return min(self.clock.mono() - seen["mono"], self.clock.wall() - seen["wall"])
+        ages = (self.clock.mono() - seen["mono"], self.clock.wall() - seen["wall"])
+        return pick(ages) if min(ages) >= 0 else -1
 
     def _now(self, **extra):
-        return dict(extra, mono=self.clock.mono(), wall=self.clock.wall())
+        return dict(extra, boot=self.clock.boot(), mono=self.clock.mono(), wall=self.clock.wall())
 
     def _watched(self, current):
         """How long this computer has seen exactly this renewal."""
         mark = [current["number"], current["renewal"]]
         seen = self._notes().get("seen")
-        if not seen or seen.get("mark") != mark or self._age(seen) < 0:
+        if not seen or seen.get("mark") != mark or self._age(seen, min) < 0:
             self._note("seen", self._now(mark=mark))
             return 0
-        return self._age(seen)
+        return self._age(seen, min)
 
     def current(self, state=None):
         state = state or self.store.refresh()
@@ -84,7 +109,7 @@ class Lease:
     def _fresh(self, current):
         wrote = self._notes().get("wrote")
         return self._mine(current) and bool(wrote) and wrote.get("number") == current["number"] \
-            and 0 <= self._age(wrote) <= TTL
+            and 0 <= self._age(wrote, max) <= TTL
 
     def _next(self, current, holder):
         if self._mine(current):
@@ -134,7 +159,7 @@ class Lease:
         try:
             current = self.current()
             wrote = self._notes().get("wrote")
-            if self._fresh(current) and 0 <= self._age(wrote) < RENEW:
+            if self._fresh(current) and 0 <= self._age(wrote, max) < RENEW:
                 return current["number"]
             return self.take()
         except S.Offline:
