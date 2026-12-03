@@ -173,3 +173,19 @@ inform. They never change permission settings.
 - `cos autonomy-drill` runs the scenarios in `tests/autonomy_cases.yaml` on the cheapest model and scores each answer
   (`act`, `precheck first`, `ignore`, `packet[legal]`, `packet[money]`, `packet[big]`). A release ships only at a full score.
 - CI fails the build if the old broad escalation phrases come back (`.github/scripts/autonomy_lint.py`).
+
+## 10. Shared instances
+
+A [shared Chief of Staff](SHARED-INSTANCE.md) has several principals and no single owner. There this contract reads as
+follows, and this section wins over the sections it changes. A personal install is not affected.
+
+| Section | In an instance |
+|---|---|
+| 2, packets | a `[legal]`, `[money]` or `[big]` item in the store, shown to every principal, who gets it through their own Chief of Staff; any one active principal, a human, approves with their presence key, never an AI, a relay or a message; a person clicks in the provider's page |
+| reporting | the instance reports to each principal's own Chief of Staff, which carries its owner's ordinary orders back |
+| 4, sign-ins | for the instance's own account and the store, a person signs in; an agent never types a password or code and uses only a session a person opened |
+| 5, access | every access, account, permission or key step needs an order signed with the presence key, at the exact scope it quotes, checked again when it runs |
+| 5a, basis | `owner:` means a signed order record by an active principal |
+| 6, ladder | the Chief of Staff decides within the open orders and the instance's rules; conflicts between principals are held and put to both |
+| 7, enforcement | the instance has its own state folder, role list, ledger and off switches; only the holder of the loop lease runs the loop, jobs and outward steps |
+

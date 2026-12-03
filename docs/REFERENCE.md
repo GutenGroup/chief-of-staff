@@ -85,6 +85,26 @@ clipboard as plain text to paste back into the session. If the browser blocks th
 for a manual copy. The page opens in your default browser (`open` on macOS, `xdg-open` on Linux); `--no-open` only
 writes it. Pages are not deleted automatically.
 
+## State folders
+
+`bin/costate.py` picks the install a session belongs to, so a personal install and instances
+([shared Chief of Staff design](SHARED-INSTANCE.md), not built yet) never share state. In order: `COS_CONFIG` /
+`COS_STATE_DIR` in the environment (a config may set `state_dir`); a session listed in the `roles.json` of an instance
+registered in `~/.claude/cos-instances.json`; else the personal install in `~/.claude/needs-input`. Briefs, role list,
+ask ledger, tick guard, precheck records and the action queue live in that folder. An instance has its own autonomy off
+switch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its
+listed sessions. Instance state folders are private to the user (0700). Paths named in the environment or the registry
+may not contain `..`, pass through a symlink or overlap another install's folder; a session of such an entry is refused,
+never moved to the personal install. The Workspace panel follows
+`COS_STATE_DIR` only; it does not read the registry yet. A personal install behaves as before.
+
+## Shared instance commands
+
+`cos shared --help` lists them: `init`, `join`, `status`, `orders`, `order`, `stop`, `item`, `approve`, `propose`,
+`confirm`, `claim`, `result`, `resolve`, `read`, `write`, `lease`, `runner`, `session add`, `import`, `leave`,
+`dissolve`. An instance's config adds `instance`, `store_remote`, `store_pinned`, `principal`, `ordinary_key`,
+`presence_key`, `computer` and `computer_key` (paths to keys, never their contents).
+
 ## Several computers (optional)
 
 `fleet_mode: single` is the default and needs nothing else. To spread work over more machines, give every machine the
