@@ -225,6 +225,10 @@ class Store:
                      "authority": {p: s for p, s in files.items() if is_authority(p)}, "added": {}, "touched": []}
         if self.git("merge-base", "--is-ancestor", state["head"], head, check=False).returncode != 0:
             raise Rewritten("the store no longer contains the last verified commit %s" % state["head"][:12])
+        return self._walk(state, head)
+
+    def _walk(self, state, head):
+        """Verify every commit after state["head"] up to `head`, then save. No network."""
         rows = self.text("rev-list", "--reverse", "--parents", "%s..%s" % (state["head"], head)).splitlines()
         last = state["head"]
         for row in rows:
@@ -323,6 +327,7 @@ class Store:
                 raise StoreError("this key is not listed for %s; nothing pushed" % self.signer)
             r = self.git("push", "--quiet", self.remote, "%s:refs/heads/%s" % (commit, BRANCH), check=False)
             if r.returncode == 0:
+                self._walk(state, commit)  # our own accepted commit is verified history from now on
                 return blobs
             time.sleep(0.05 * (attempt + 1))
         raise Conflict("the store kept changing or refused the push: %s"
