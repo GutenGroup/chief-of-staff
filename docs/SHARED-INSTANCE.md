@@ -181,11 +181,11 @@ Each step is its own pull request into `next`.
 4. The `shared-chief-of-staff` skill, setup and join.
 5. The owned account's connector and outbound messages.
 
-## 10. Open choices
+## 10. Decided
 
-| Choice | Recommendation | Alternative |
+| Choice | Decision | Not chosen |
 |---|---|---|
 | Store | private git repository | one always-on computer |
-| Conflicting orders | hold and ask both | a lead principal decides |
+| Conflicting orders | hold them and ask both principals | a lead principal decides |
 | Changing the principal list | all other active principals confirm | any one principal |
-| Verified channels as order sources | off until switched on per channel | sessions only |
+| Email or chat as an order source | off until switched on per channel | sessions only |
