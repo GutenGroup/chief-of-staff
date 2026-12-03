@@ -2,7 +2,8 @@
 """cos_instance.py - `cos shared`: set up, join, run and leave a shared Chief of Staff (docs/SHARED-INSTANCE.md).
 
   cos shared init   --name N --kind company|department --scope S --remote R --me ID --ordinary-key K
-                    --presence-key K --computer C --computer-key K [--account A] [--custodian ID]
+                    --presence-key K --computer C --computer-key K --history-protected yes
+                    [--account A] [--custodian ID]
   cos shared join   --name N --remote R --pinned COMMIT --me ID --ordinary-key K --presence-key K
                     --computer C --computer-key K
   cos shared status | orders | items | proposals | unknown | reports [--instance N]
@@ -208,13 +209,17 @@ def first_commit(remote, files, key, signer, cache):
 
 def cmd_init(rest):
     _, got = parse(rest, ("--name", "--kind", "--scope", "--remote", "--me", "--ordinary-key", "--presence-key",
-                          "--computer", "--computer-key", "--account", "--custodian"))
+                          "--computer", "--computer-key", "--account", "--custodian", "--history-protected"))
     name, kind, scope, remote, me, computer = need(got, "name", "kind", "scope", "remote", "me", "computer")
     slug(name, "the instance name"), slug(me, "your id"), slug(computer, "the computer name")
     if kind not in ("company", "department"):
         raise Usage("--kind is company or department")
     if any(r.get("name") == name for r in registry()):
         raise Usage("an instance %r is already set up on this computer" % name)
+    if got.get("history-protected") != "yes":
+        raise Usage("first turn on the host's protection against forced pushes and deletion for the store's %s branch, "
+                    "then pass --history-protected yes. Without it a rewritten history can drop a stop for any "
+                    "computer that joins afterwards." % S.BRANCH)
     pubs = check_keys(got)
     custodian = got.get("custodian") or me
     files = {"instance.yaml": "name: %s\nkind: %s\nscope: %s\naccount: %s\ncustodian: %s\n"

@@ -78,8 +78,9 @@ computer can skip checks that run on the writer's side. What signatures do is st
   findings.
 - Verification starts from a first commit that each computer pins when it joins, and walks forward: a commit is judged
   by the keys that were valid **before** it. Adding a key to the list therefore needs the confirmations below.
-- A client refuses a remote branch that no longer contains the last commit it verified. Turn on the host's protection
-  against forced pushes where it has one.
+- A client refuses a remote branch that no longer contains the last commit it verified. A computer that joins after a
+  rewrite cannot see what was dropped, so the store's host must protect the branch against forced pushes and
+  deletion. Setup requires a person to confirm it; the software cannot check it on every host.
 - **Ordinary key:** signs ordinary orders, ordinary confirmations and outcomes, with no prompt each time. An order that
   grants, changes or removes access, accounts, permissions or keys is **not** ordinary.
 - **Presence key:** needs the person for each signature (a passphrase, touch or presence check that no session can

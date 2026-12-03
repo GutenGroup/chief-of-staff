@@ -60,7 +60,8 @@ class SharedInstance(unittest.TestCase):
                 "--computer", computer, "--computer-key", k["computer"]]
 
     def init(self):
-        out = self.cos("ann", "shared", "init", "--name", "acme", "--kind", "company", "--scope", "everything",
+        out = self.cos("ann", "shared", "init", "--history-protected", "yes", "--name", "acme", "--kind", "company",
+                       "--scope", "everything",
                        "--remote", self.remote, *self.keyargs("ann", "pc-ann"))
         return re.search(r"^[0-9a-f]{40,64}$", out, re.M).group(0)
 
@@ -117,11 +118,14 @@ class SharedInstance(unittest.TestCase):
         self.keys["ann"]["presence"] = self.keygen("open")
         out = self.cos("ann", "shared", "init", "--name", "acme", "--kind", "company", "--scope", "x", "--remote",
                        self.remote, *self.keyargs("ann", "pc"), rc=2)
+        self.assertIn("forced pushes", out)
+        out = self.cos("ann", "shared", "init", "--history-protected", "yes", "--name", "acme", "--kind", "company",
+                       "--scope", "x", "--remote", self.remote, *self.keyargs("ann", "pc"), rc=2)
         self.assertIn("must need you", out)
         self.keys["ann"] = weak
         self.init()
         self.assertEqual(os.listdir(personal), [])
-        out = self.cos("bob", "shared", "init", "--name", "acme", "--kind", "company", "--scope", "x", "--remote",
+        out = self.cos("bob", "shared", "init", "--history-protected", "yes", "--name", "acme", "--kind", "company", "--scope", "x", "--remote",
                        self.remote, *self.keyargs("bob", "pc"), rc=2)
         self.assertIn("not empty", out)
         self.cos("bob", "shared", "join", "--name", "acme", "--remote", self.remote, "--pinned", "0" * 40,

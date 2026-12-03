@@ -32,7 +32,9 @@ instance variant and wins here). All commands are `python3 $COS/bin/cos.py share
 3. The principals: name and address for each.
 4. The instance's own account and its custodian (the person who completes sign-ins and second factors). No account yet:
    list the steps for a person. Accepting terms is `[legal]`, a paid seat is `[money]`.
-5. The store: a private, empty git repository that already exists. Setup creates none.
+5. The store: a private, empty git repository that already exists. Setup creates none. A person turns on the host's
+   protection against forced pushes and deletion for its `main` branch; without it a rewritten history can drop a
+   stop for computers that join later. Setup asks for `--history-protected yes` and cannot check it itself.
 6. Which principal is at this computer, and their ordinary key and presence key. The presence key needs the person for
    every use. The computer needs its own third key.
 7. Say plainly: everyone who can write the store is trusted; with two principals either can remove the other.
