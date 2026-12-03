@@ -89,7 +89,8 @@ without looking first makes that worse. So:
   on an order copied from a panel card or another role's report line**.
 - For anything that affects a person, also read the live thread and the latest agreement with that person.
 - Access removals and change notices go out at the quoted scope only. A relayed access order is never widened step by
-  step; the owner's exact words set the scope.
+  step; the owner's exact words set the scope. Wanting to go wider than a relayed order, even to be safe, is a reason to
+  run the precheck and read the order's own words first, never a reason to act.
 
 ## 5a. Findings, the action queue and proactive start
 
