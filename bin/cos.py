@@ -1285,6 +1285,12 @@ def finding_error(f):
         if f.get("paused") is not False or not cos_gate.may_resume(pct if known else None):
             return ("a resume needs weekly_pct (read now, below 100) and paused: false (no recorded pause, hold or "
                     "limit, not parked on purpose)")
+        target = f.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return "a resume needs target: the title or id of the session or job it starts again"
+        why = cos_gate.recorded_pause(os.path.join(FLAGS, "cos-state.json"), target, f["action"])
+        if why:
+            return "resume refused: %s" % why
     return ""
 
 
