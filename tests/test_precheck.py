@@ -128,6 +128,13 @@ class PrecheckTest(unittest.TestCase):
                 self.assertIn(name, r.stdout, (env, name))
             self.assertNotIn("INCOMPLETE", r.stdout, env)
 
+    def test_a_file_with_a_nul_byte_is_searched(self):
+        self.put(os.path.join(self.notes, "nul.md"), "start\0 middle\n" + "filler\n" * 20000 + "- quokka policy after a NUL\n")
+        for env in (None, {"PATH": "/nonexistent"}):
+            r = self.cos("precheck", "quokka policy", "--session", "nul", env=env)
+            self.assertIn("nul.md", r.stdout, env)
+            self.assertNotIn("INCOMPLETE", r.stdout, env)
+
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads everything")
     def test_an_unreadable_file_is_incomplete(self):
         p = os.path.join(self.notes, "locked.md")

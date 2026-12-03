@@ -949,7 +949,7 @@ def _matching_files(paths, words, deadline_at):
         left = deadline_at - time.time()
         if shutil.which("rg") and left > 0:
             # no size cap, and hidden, ignored and linked files included: rg would skip them without saying so
-            cmd = ["rg", "-l", "-i", "-F", "--hidden", "--no-ignore", "--follow",
+            cmd = ["rg", "-l", "-i", "-F", "-a", "--hidden", "--no-ignore", "--follow",  # -a: a NUL byte skips nothing
                    "--iglob", "*.md", "--iglob", "*.txt", "--iglob", "*.yaml", "--iglob", "*.yml", "-g", "!.git"]
             for w in words:
                 cmd += ["-e", w]
