@@ -122,14 +122,24 @@ class LeaseTest(unittest.TestCase):
             self.assertEqual(len(os.listdir(self.folder())), 1)
 
     def test_lead_wins_a_same_moment_race(self):
-        procs = []
-        for dev in ("beta", "alpha"):
-            e = self.env(dev)
-            e["COS_LEASE_SETTLE"] = "8"  # long enough for the second process to start on a busy machine
-            procs.append((dev, subprocess.Popen([sys.executable, COS, "lease", "take", JOB], stdout=subprocess.PIPE,
-                                                text=True, env=e)))
-        codes = {d: p.wait() for d, p in procs}
-        self.assertEqual(codes, {"alpha": 0, "beta": 1})
+        # "Same moment" = neither saw the other before claiming. Starting two processes cannot guarantee that, so the
+        # lead's claim arrives (as a synced file would) while the member is still settling.
+        env = self.env("beta")
+        env["COS_LEASE_SETTLE"] = "8"
+        member = subprocess.Popen([sys.executable, COS, "lease", "take", JOB], stdout=subprocess.PIPE, text=True,
+                                  env=env)
+        deadline = time.time() + 30
+        while not os.path.exists(self.claim_file("beta")):
+            self.assertLess(time.time(), deadline, "the member never claimed")
+            time.sleep(0.05)
+        now = time.time()
+        with open(self.claim_file("alpha"), "w") as f:
+            json.dump({"job": JOB, "device": "alpha", "holder": "", "claimed": now, "heartbeat": now}, f)
+        out = member.communicate(timeout=60)[0]
+        self.assertEqual(member.returncode, 1, out)
+        self.assertEqual(os.listdir(self.folder()), ["alpha.json"])
+        self.assertEqual(self.run_lease("alpha", "take", JOB).returncode, 0)
+        self.assertEqual(self.run_lease("beta", "take", JOB).returncode, 1)
 
     def test_conflicted_copy_and_malformed_skip(self):
         self.run_lease("alpha", "take", JOB)
