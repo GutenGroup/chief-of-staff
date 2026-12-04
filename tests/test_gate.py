@@ -63,7 +63,7 @@ class GateTest(unittest.TestCase):
             json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Front Desk"}]}, fh)
         for target in ("local_cc-2", "Front Desk"):
             self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target=target)), target)
-        self.assertIn("cannot be resolved", cos.finding_error(dict(ok, target="Chief of Staff")))
+        self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target="Chief of Staff")))  # the old title too
         self.assertEqual(cos.finding_error(ok), "")
         os.remove(sessions)  # a stored id still matches without the list
         self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target="local_cc-2")))
