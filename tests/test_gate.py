@@ -75,7 +75,8 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             G.record_pause(state, "Nobody here", "x")
         with open(sessions, "w") as fh:
-            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Chief of Staff"}]}, fh)
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Chief of Staff"},
+                               {"id": "local_gg-3", "title": "Acme Chief of Staff"}]}, fh)
         styled = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 OF STAFF \u2b50"
         self.assertIn("resume refused", cos.finding_error(dict(ok, target=styled)))
         # full names only, never part of one or the action text
