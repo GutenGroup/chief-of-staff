@@ -57,8 +57,25 @@ class GateTest(unittest.TestCase):
             for target in targets:
                 self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target=target)), (paused, target))
             self.assertEqual(cos.finding_error(ok), "", paused)
-        with open(state, "w") as fh:
+        os.remove(state)
+        G.record_pause(state, "Chief of Staff", "owner pause")
+        with open(sessions, "w") as fh:  # renamed after the pause was recorded
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Front Desk"}]}, fh)
+        for target in ("local_cc-2", "Front Desk"):
+            self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target=target)), target)
+        self.assertIn("cannot be resolved", cos.finding_error(dict(ok, target="Chief of Staff")))
+        self.assertEqual(cos.finding_error(ok), "")
+        os.remove(sessions)  # a stored id still matches without the list
+        self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target="local_cc-2")))
+        with open(sessions, "w") as fh:
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Front Desk"}]}, fh)
+        with open(state, "w") as fh:  # hand-written, no id, and its title is gone
             fh.write('{"pauses": {"Chief of Staff": {}}}')
+        self.assertIn("not pinned", cos.finding_error(ok))
+        with self.assertRaises(ValueError):
+            G.record_pause(state, "Nobody here", "x")
+        with open(sessions, "w") as fh:
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Chief of Staff"}]}, fh)
         styled = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 OF STAFF \u2b50"
         self.assertIn("resume refused", cos.finding_error(dict(ok, target=styled)))
         # full names only, never part of one or the action text
