@@ -1288,7 +1288,7 @@ def finding_error(f):
         target = f.get("target")
         if not isinstance(target, str) or not target.strip():
             return "a resume needs target: the title or id of the session or job it starts again"
-        why = cos_gate.recorded_pause(os.path.join(FLAGS, "cos-state.json"), target, f["action"])
+        why = cos_gate.recorded_pause(os.path.join(FLAGS, "cos-state.json"), target)
         if why:
             return "resume refused: %s" % why
     return ""

@@ -239,10 +239,17 @@ async function exportSessions($: any, rows: Row[], waiting: Waiting[]) {
       generatedAt: new Date().toISOString(),
       ...((await relayOn($)) ? { howToReply: `Write ${flagDir($)}/relay/<unique>.json as {"to":"<session id>","text":"<message>"}; delivered within ~60s, result lands in relay/sent/.` } : {}),
       needsInput: (waiting || []).map(w => ({ ...(byId.get(w.id) ? pick(byId.get(w.id)!) : { id: w.id }), asks: w.reason, since: w.at })),
+      all: rows.map(r => ({ id: r.id, title: r.title })),
       recent: top.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, EXPORT_COUNT).map(pick),
     }
-    await $.fs.write(`${flagDir($)}/sessions.json`, JSON.stringify(out, null, 1))
-  } catch {}
+    // tmp + rename: a reader never sees half a list (the pause check refuses on a broken one)
+    const path = `${flagDir($)}/sessions.json`
+    await $.fs.write(`${path}.${out.generatedAt.replace(/\D/g, '')}.tmp`, JSON.stringify(out, null, 1))
+    const mv = await $.process.run(['mv', '-f', `${path}.${out.generatedAt.replace(/\D/g, '')}.tmp`, path])
+    if ((mv as any)?.exitCode !== 0) console.error(`workspace panel: could not replace ${path}`)
+  } catch (err) {
+    console.error(`workspace panel: could not write sessions.json: ${String((err as Error)?.message || err)}`)
+  }
 }
 
 async function drainRelay($: any) {

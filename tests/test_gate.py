@@ -1,5 +1,6 @@
 """Tests for cos_gate (passes 5-7) and the owner-basis check in `cos actions`. Run: python3 -m unittest discover -s tests"""
 import datetime
+import json
 import os
 import subprocess
 import sys
@@ -39,14 +40,53 @@ class GateTest(unittest.TestCase):
             with open(state, "w") as fh:
                 fh.write(body)
             self.assertIn("resume refused", cos.finding_error(ok), body)
+        sessions = os.path.join(cos.FLAGS, "sessions.json")
         with open(state, "w") as fh:
             fh.write('{"pauses": {"Chief of Staff": {"reason": "owner pause"}}}')
+        self.assertIn("cannot be resolved", cos.finding_error(ok))  # no session list: refused
+        with open(sessions, "w") as fh:
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Chief of Staff"},
+                               {"id": "local_gg-3", "title": "Acme Chief of Staff"}], "recent": [],
+                       "needsInput": [{"id": "local_nn-4"}]}, fh)
+        for unknown in ("Nobody", "local_zz-9", "local_nn-4", "Staff"):
+            self.assertIn("cannot be resolved", cos.finding_error(dict(ok, target=unknown)), unknown)
+        for paused, targets in (("Chief of Staff", ("local_cc-2", "cc-2", "Chief of Staff")),
+                                ("local_cc-2", ("Chief of Staff", "local_cc-2"))):
+            with open(state, "w") as fh:
+                json.dump({"pauses": {paused: {}}}, fh)
+            for target in targets:
+                self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target=target)), (paused, target))
+            self.assertEqual(cos.finding_error(ok), "", paused)
+        os.remove(state)
+        G.record_pause(state, "Chief of Staff", "owner pause")
+        with open(sessions, "w") as fh:  # renamed after the pause was recorded
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Front Desk"}]}, fh)
+        for target in ("local_cc-2", "Front Desk"):
+            self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target=target)), target)
+        self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target="Chief of Staff")))  # the old title too
         self.assertEqual(cos.finding_error(ok), "")
+        os.remove(sessions)  # a stored id still matches without the list
+        self.assertIn("a pause is recorded", cos.finding_error(dict(ok, target="local_cc-2")))
+        with open(sessions, "w") as fh:
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Front Desk"}]}, fh)
+        with open(state, "w") as fh:  # hand-written, no id, and its title is gone
+            fh.write('{"pauses": {"Chief of Staff": {}}}')
+        self.assertIn("not pinned", cos.finding_error(ok))
+        with self.assertRaises(ValueError):
+            G.record_pause(state, "Nobody here", "x")
+        with open(sessions, "w") as fh:
+            json.dump({"all": [{"id": "local_aa-1", "title": "Acme COO"}, {"id": "local_cc-2", "title": "Chief of Staff"},
+                               {"id": "local_gg-3", "title": "Acme Chief of Staff"}]}, fh)
         styled = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 OF STAFF \u2b50"
         self.assertIn("resume refused", cos.finding_error(dict(ok, target=styled)))
-        self.assertIn("resume refused", cos.finding_error(dict(ok, action="Resume the Chief of Staff")))
-        self.assertEqual(cos.finding_error(dict(f, action="Tell the Chief of Staff", resumes=False)), "")
+        # full names only, never part of one or the action text
+        self.assertEqual(cos.finding_error(dict(ok, target="Acme Chief of Staff", action="Resume the Chief of Staff")), "")
+        for generic in ("COO", "the", " ", "Session"):
+            with open(state, "w") as fh:
+                json.dump({"pauses": {generic: {}}}, fh)
+            self.assertIn("too generic", cos.finding_error(ok), generic)
         os.remove(state)
+        self.assertEqual(cos.finding_error(ok), "")  # no state file: nothing is recorded
         for words in ("Re-arm its loop", "Wake the session", "Restart the COO", "re-start it", "Unpause the worker",
                       "Reactivate it", "Revive the session", "Continue the job", "Relaunch it", "Kick off the loop",
                       "Start the COO again", "Un-park the role", "Re-enable its loop", "Reopen the session", "Bring the COO back",
@@ -60,6 +100,34 @@ class GateTest(unittest.TestCase):
         unsaid = dict(f, action="Tell the COO")
         del unsaid["resumes"]
         self.assertIn("resumes", cos.finding_error(unsaid))
+
+    def test_gate_resume_and_findings_read_the_same_state_folder(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+        import cos
+        import cosconfig
+        self.assertEqual(cos.FLAGS, cosconfig.STATE)
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, ".claude", "needs-input"))
+        with open(os.path.join(home, ".claude", "needs-input", "cos-state.json"), "w") as fh:
+            fh.write('{"pauses": {"Acme COO": {"reason": "parked"}}}')
+        cos_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "cos.py")
+        with open(os.path.join(home, ".claude", "needs-input", "sessions.json"), "w") as fh:
+            fh.write('{"all": [{"id": "local_a", "title": "Acme COO"}, {"id": "local_b", "title": "Other COO"}]}')
+        env = {"HOME": home, "PATH": os.environ.get("PATH", "")}
+        for target, code in (("Acme COO", 1), ("Other COO", 0)):
+            r = subprocess.run([sys.executable, cos_py, "gate", "resume", "--weekly-pct", "40", "--target", target],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+
+    def test_a_pause_that_cannot_be_written_is_a_clean_refusal(self):
+        folder = tempfile.mkdtemp()
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+        import cosconfig
+        state, cosconfig.STATE = cosconfig.STATE, folder
+        self.addCleanup(setattr, cosconfig, "STATE", state)
+        os.mkdir(os.path.join(folder, "cos-state.json.%d.tmp" % os.getpid()))  # the temp file cannot be opened
+        self.assertEqual(G.main(["pause", "--target", "all", "--reason", "x"]), 1)
+        self.assertFalse(os.path.exists(os.path.join(folder, "cos-state.json")))
 
     def test_never_read_sessions_go_most_recent_first(self):
         s = [{"id": "a", "lastActivityAt": "2026-01-01T00:00Z"}, {"id": "b", "lastActivityAt": "2026-01-03T00:00Z"},

@@ -2,6 +2,7 @@
 """cos_gate.py - rules the Chief of Staff pass must obey, enforced in code instead of left to the skill text.
 
   cos.py gate archive --idle-hours N [--owner-started]   exit 0 only when idle over 24 h and not owner-started
+  cos.py gate pause --target T --reason R                 record a pause in cos-state.json, pinned to the session id
   cos.py gate resume --weekly-pct N --target T [--paused]  exit 0 only with known weekly usage below 100% and no pause,
                                                            said or recorded in cos-state.json "pauses"
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
@@ -19,6 +20,8 @@ ARCHIVE_IDLE_HOURS = 24
 GOAL_STATUS_DAYS = 7
 PASS_MAX_SESSIONS = 20
 PASS_MAX_CHARS = 20000
+# one of these alone does not say what is paused
+GENERIC_NAMES = ("agent", "bot", "chief", "coo", "cos", "job", "loop", "role", "session", "staff", "task", "the", "vp", "worker")
 DATE_RX = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
 # message openers that mean a cron, skill or summary wrote the text, not the owner
 NON_OWNER_RX = re.compile(
@@ -41,29 +44,112 @@ def _words(text):
     return " %s " % " ".join(re.findall(r"[^\W_]+", t))
 
 
-def recorded_pause(state_path, target, action=""):
-    """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
-    A name matches the target, or stands as whole words in the action; "all" or "*" pauses everything. A state file
-    that exists and cannot be read as expected refuses: it may hold a pause."""
+def _name(text):
+    """A title or id as compared: the words, with an id's "local" prefix dropped."""
+    w = _words(text)
+    return " " + w[7:] if w.startswith(" local ") else w
+
+
+def session_names(sessions_path, target):
+    """(ids, names): the ids of the sessions `target` names by title or id in sessions.json (beside cos-state.json),
+    and every title and id those sessions have. Raises ValueError when the file cannot be read or names no such session."""
+    try:
+        with open(sessions_path, encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [r for key in ("all", "recent", "needsInput") for r in data.get(key) or []]
+        pairs = [(str(r["id"]), str(r["title"])) for r in rows if isinstance(r, dict) and r.get("id") and r.get("title")]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise ValueError("sessions.json cannot be read (%s)" % e)
+    wanted = _name(target)
+    ids = {i for i, t in pairs if wanted in (_name(i), _name(t))}
+    if not ids:
+        raise ValueError("sessions.json lists no session with that title or id")
+    return sorted(ids), {_name(x) for i, t in pairs if i in ids for x in (i, t)}
+
+
+def _read_state(state_path):
+    """cos-state.json and its "pauses", or ({}, {}) when there is no file. Raises ValueError when unreadable."""
     if not os.path.lexists(state_path):
-        return ""
+        return {}, {}
     try:
         with open(state_path, encoding="utf-8") as f:
             state = json.load(f)
-        if not isinstance(state, dict):
-            raise ValueError("not an object")
-        pauses = state.get("pauses") or {}
-        if not isinstance(pauses, dict):
-            raise ValueError("pauses is not an object")
-    except (OSError, ValueError) as e:
+    except OSError as e:
+        raise ValueError(str(e))
+    if not isinstance(state, dict):
+        raise ValueError("not an object")
+    pauses = state.get("pauses") or {}
+    if not isinstance(pauses, dict):
+        raise ValueError("pauses is not an object")
+    return state, pauses
+
+
+def _stored_ids(name, row):
+    """The session ids a pause is pinned to: those recorded on it, or its own name when that is an id."""
+    ids = row.get("ids") if isinstance(row, dict) else None
+    ids = [i for i in ids if isinstance(i, str) and i.strip()] if isinstance(ids, list) else []
+    if re.match(r"\s*local_[0-9a-f-]+\s*$", name):
+        ids.append(name)
+    return {_name(i) for i in ids}
+
+
+def recorded_pause(state_path, target):
+    """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
+    A pause matches on the session ids stored on it (`cos gate pause`, so a rename changes nothing) or on a title or
+    id resolved through sessions.json (styled letters, case and punctuation ignored); either is enough. "all" or "*"
+    pauses everything. While any pause is recorded, an unresolvable target refuses, and so does a pause with no
+    stored id whose name sessions.json no longer lists. No state file means nothing is recorded: allowed. A state
+    file that cannot be read as expected, or a pause named with one generic word, refuses."""
+    try:
+        pauses = _read_state(state_path)[1]
+    except ValueError as e:
         return "cos-state.json cannot be read for recorded pauses (%s)" % e
-    where = (_words(target), _words(action))
+    if not pauses:
+        return ""
+
+    def refusal(name):
+        row = pauses[name]
+        reason = row.get("reason") if isinstance(row, dict) else row
+        return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
+
     for name, row in pauses.items():
-        words = _words(name)
-        if name.strip().lower() in ("all", "*") or not words.strip() or any(words in w for w in where):
-            reason = row.get("reason") if isinstance(row, dict) else row
-            return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
+        if name.strip().lower() in ("all", "*") or _name(name) == _name(target) or _name(target) in _stored_ids(name, row):
+            return refusal(name)
+        if _words(name).strip() in GENERIC_NAMES + ("",):
+            return "the pause named %r is too generic to match: rename it to the full title or id, or \"all\"" % name
+    sessions = os.path.join(os.path.dirname(state_path), "sessions.json")
+    try:
+        ids, names = session_names(sessions, target)
+    except ValueError as e:
+        return "pauses are recorded and the target cannot be resolved to its title and id: %s" % e
+    wanted = {_name(i) for i in ids}
+    for name, row in pauses.items():
+        stored = _stored_ids(name, row)
+        if stored & wanted or _name(name) in names:
+            return refusal(name)
+        if not stored:
+            try:
+                session_names(sessions, name)
+            except ValueError as e:
+                return ("the pause named %r is not pinned to a session id and cannot be resolved (%s): record it again "
+                        "with `cos gate pause`" % (name, e))
     return ""
+
+
+def record_pause(state_path, target, reason, at=None):
+    """Write pauses[target] with the ids sessions.json gives for it. Raises ValueError and writes nothing when the
+    state file or the target cannot be read."""
+    state, pauses = _read_state(state_path)
+    row = {"at": at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), "reason": reason}
+    if target.strip().lower() not in ("all", "*"):
+        row["ids"] = session_names(os.path.join(os.path.dirname(state_path), "sessions.json"), target)[0]
+    state["pauses"] = dict(pauses, **{target: row})
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (state_path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, state_path)
+    return row
 
 
 def norm_role(text):
@@ -166,13 +252,26 @@ def main(args):
         ok = may_archive(float(h) if h is not None else None, "--owner-started" in rest)
         print("archive: %s" % ("allowed" if ok else "refused (idle must exceed %d h, never owner-started)" % ARCHIVE_IDLE_HOURS))
         return 0 if ok else 1
+    if sub == "pause":
+        target, reason = _opt(rest, "--target"), _opt(rest, "--reason")
+        if not (target and target.strip() and reason and reason.strip()):
+            print("pause: needs --target and --reason")
+            return 2
+        import cosconfig
+        try:
+            row = record_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target.strip(), reason.strip())
+        except (ValueError, OSError) as e:
+            print("pause: not recorded (%s)" % e)
+            return 1
+        print("pause: recorded for %r (ids: %s)" % (target.strip(), ", ".join(row.get("ids") or ["all"])))
+        return 0
     if sub == "resume":
         p = _opt(rest, "--weekly-pct")
         target = _opt(rest, "--target")
         why = "name what you are resuming with --target"
         if target and target.strip():
-            import costate
-            why = recorded_pause(os.path.join(costate.resolve()["state_dir"], "cos-state.json"), target)
+            import cosconfig  # the same state folder finding_error reads (cos.FLAGS is cosconfig.STATE)
+            why = recorded_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target)
         ok = not why and may_resume(float(p) if p is not None else None, "--paused" in rest)
         print("resume: %s" % ("allowed" if ok else "refused (%s)" % (why or "weekly usage unknown or at 100%, or paused")))
         return 0 if ok else 1
