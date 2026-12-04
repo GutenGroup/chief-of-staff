@@ -119,6 +119,16 @@ class GateTest(unittest.TestCase):
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, code, r.stdout + r.stderr)
 
+    def test_a_pause_that_cannot_be_written_is_a_clean_refusal(self):
+        folder = tempfile.mkdtemp()
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+        import cosconfig
+        state, cosconfig.STATE = cosconfig.STATE, folder
+        self.addCleanup(setattr, cosconfig, "STATE", state)
+        os.mkdir(os.path.join(folder, "cos-state.json.%d.tmp" % os.getpid()))  # the temp file cannot be opened
+        self.assertEqual(G.main(["pause", "--target", "all", "--reason", "x"]), 1)
+        self.assertFalse(os.path.exists(os.path.join(folder, "cos-state.json")))
+
     def test_never_read_sessions_go_most_recent_first(self):
         s = [{"id": "a", "lastActivityAt": "2026-01-01T00:00Z"}, {"id": "b", "lastActivityAt": "2026-01-03T00:00Z"},
              {"id": "c", "lastActivityAt": "2026-01-02T00:00Z", "running": True},

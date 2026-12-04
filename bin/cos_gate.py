@@ -95,8 +95,8 @@ def _stored_ids(name, row):
 
 def recorded_pause(state_path, target):
     """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
-    A pause matches first on the session ids stored on it (`cos gate pause`, so a rename changes nothing), then on
-    titles and ids resolved through sessions.json (styled letters, case and punctuation ignored); "all" or "*"
+    A pause matches on the session ids stored on it (`cos gate pause`, so a rename changes nothing) or on a title or
+    id resolved through sessions.json (styled letters, case and punctuation ignored); either is enough. "all" or "*"
     pauses everything. While any pause is recorded, an unresolvable target refuses, and so does a pause with no
     stored id whose name sessions.json no longer lists. No state file means nothing is recorded: allowed. A state
     file that cannot be read as expected, or a pause named with one generic word, refuses."""
@@ -260,7 +260,7 @@ def main(args):
         import cosconfig
         try:
             row = record_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target.strip(), reason.strip())
-        except ValueError as e:
+        except (ValueError, OSError) as e:
             print("pause: not recorded (%s)" % e)
             return 1
         print("pause: recorded for %r (ids: %s)" % (target.strip(), ", ".join(row.get("ids") or ["all"])))
