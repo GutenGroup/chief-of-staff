@@ -20,4 +20,4 @@ scripts; follow the rules in the skills by hand.
 The scripts (the `cos` command, the job runner, the hooks and the optional Workspace panel) are installed from the main
 repository: https://github.com/GutenGroup/chief-of-staff#readme.
 
-Version 1.8.1. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+Version 1.8.2. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
