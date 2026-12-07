@@ -99,6 +99,11 @@ class SharedInstance(unittest.TestCase):
         self.assertIn("approved by: bob", self.cos("ann", "shared", "items"))
         self.assertIn("holding, lease 1", self.cos("ann", "shared", "lease", "keep"))
         self.assertIn("not the holder", self.cos("bob", "shared", "lease", "keep"))
+        # nothing is acted on until the person accepts the order here, or opts in to unattended work
+        self.cos("ann", "shared", "claim", "ordinary", "draft the plan", "--order", order, rc=2)
+        self.cos("ann", "shared", "accept", order, rc=2)  # no terminal: never accepted by a script or a model
+        with open(self.path("home-ann", ".claude", "cos-instances", "acme", "cos-config.yaml"), "a") as f:
+            f.write("unattended: on\n")
         claim = self.cos("ann", "shared", "claim", "ordinary", "draft the plan", "--order", order).strip()
         self.cos("ann", "shared", "claim", "ordinary", "draft the plan", "--order", order, rc=1)
         self.cos("ann", "shared", "result", claim, "sent")

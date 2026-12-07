@@ -507,7 +507,24 @@ class CosTest(unittest.TestCase):
         r = self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: search\n\nFind the thing.\n"))
         self.assertIn("QUEUED:", r.stdout)
 
+    def unattended(self):
+        with open(self.cfg, "a") as f:
+            f.write("unattended: on\n")
+
+    def test_queued_jobs_wait_for_a_yes_and_get_no_tools(self):
+        self.run_cos("init")
+        self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: code\n\nFix the thing.\n"))
+        out = self.run_cos("run-jobs").stdout
+        self.assertIn("Fix the thing.", out)
+        self.assertIn("none run", out)
+        self.assertEqual(len([f for f in os.listdir(self.p("data", "fleet", "inbox", "box1")) if f.endswith(".md")]), 1)
+        self.assertIn("done", self.run_cos("run-jobs", "--approve").stdout)
+        rep = open(self.p("data", "fleet", "coo-reports", "jobs", "Acme.box1.md")).read()
+        self.assertNotIn("--allowedTools", rep)  # the user's own permission settings decide
+        self.assertIn("--disallowedTools", rep)
+
     def test_run_jobs_runs_and_reports(self):
+        self.unattended()
         self.run_cos("init")
         self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: search\n\nFind the thing.\n"))
         out = self.run_cos("run-jobs").stdout
@@ -518,6 +535,7 @@ class CosTest(unittest.TestCase):
         self.assertEqual(len(os.listdir(self.p("data", "fleet", "inbox", "box1", "done"))), 1)
 
     def test_worker_tools_are_locked_down(self):
+        self.unattended()
         self.run_cos("init")
         self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: code\nmodel: opus\n\nFix it.\n"))
         self.run_cos("run-jobs")
@@ -538,6 +556,7 @@ class CosTest(unittest.TestCase):
         os.makedirs(outside)
         with open(self.cfg, "a") as f:
             f.write("job_repo_roots:\n  - %s\n" % self.p("code"))
+        self.unattended()
         self.run_cos("init")
         self.run_cos("submit", self.write_job("type: job\nproject: Acme\nclass: search\nrepo: %s\n\nLook.\n" % outside))
         self.run_cos("run-jobs")
