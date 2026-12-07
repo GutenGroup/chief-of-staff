@@ -422,7 +422,7 @@ def cmd(command, rest):
         print("accepted on this computer")
     elif command == "claim":
         kind, what = one(2)
-        if got.get("order") and not C.UNATTENDED and got.get("order") not in accepted_orders(state_dir):
+        if got.get("order") and not C.on(config.get("unattended")) and got.get("order") not in accepted_orders(state_dir):
             raise Usage("this order is not accepted on this computer: the person runs `cos shared accept %s` in their "
                         "own terminal, or sets `unattended: on`" % got.get("order"))
         print(B.claim(L.from_config(config, state_dir), kind, what, order=got.get("order"), item=got.get("item")))
