@@ -26,7 +26,11 @@ SAFE_MIN = 0.8        # act alone only at P(safe) >= 0.8 AND reversible
 
 
 def key():
-    """The key comes from the plugin's own sensitive option, else TYPESAFE_API_KEY. No key file is read."""
+    """The key comes from the plugin's own sensitive option, else TYPESAFE_API_KEY. No key file is read.
+    Off by default: nothing is sent unless the user's config says `jev: on` (or `unattended: on`)."""
+    import cosconfig
+    if not cosconfig.JEV_ON:
+        return ""
     for name in ("CLAUDE_PLUGIN_OPTION_TYPESAFE_API_KEY", "TYPESAFE_API_KEY"):
         k = os.environ.get(name, "").strip()
         if k:

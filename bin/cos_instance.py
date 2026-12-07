@@ -164,6 +164,20 @@ def install(name, got, pinned):
     return p
 
 
+def accepted_orders(state_dir, add=None):
+    """The order paths a person accepted on this computer. An unreadable list is an empty one."""
+    path = os.path.join(state_dir, "accepted-orders.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            have = [str(x) for x in json.load(f)]
+    except (OSError, ValueError, TypeError):
+        have = []
+    if add and add not in have:
+        have.append(add)
+        write_private(path, json.dumps(have))
+    return have
+
+
 def current(got):
     """(name, config, state folder) of the instance named, or of the one this session belongs to."""
     name = got.get("instance") or C.CONFIG.get("instance")
@@ -394,8 +408,23 @@ def cmd(command, rest):
         print(store.propose(change))
     elif command == "confirm":
         print("in effect" if store.confirm(one()) else "confirmed; waiting for the others")
+    elif command == "accept":
+        order = one()
+        if not sys.stdin.isatty():
+            raise Usage("accept is for the person, typed in their own terminal")
+        entry = O.ledger(store).get(order)
+        if not entry:
+            raise Usage("no such order")
+        print("order %s by %s (%s):\n%s" % (order, entry["principal"], entry["state"], entry["words"]))
+        if input("Allow this computer to act on it? type yes: ").strip().lower() != "yes":
+            raise Usage("not accepted")
+        accepted_orders(state_dir, order)
+        print("accepted on this computer")
     elif command == "claim":
         kind, what = one(2)
+        if got.get("order") and not C.UNATTENDED and got.get("order") not in accepted_orders(state_dir):
+            raise Usage("this order is not accepted on this computer: the person runs `cos shared accept %s` in their "
+                        "own terminal, or sets `unattended: on`" % got.get("order"))
         print(B.claim(L.from_config(config, state_dir), kind, what, order=got.get("order"), item=got.get("item")))
     elif command == "result":
         claim, outcome = one(2)

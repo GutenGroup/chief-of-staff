@@ -68,7 +68,8 @@ Chief of Staff tick guard (keeps the 30-minute loop and the sidebar ticker from 
 
 Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folder every machine shares)
   cos.py submit <job.md> [--to M]   validate a job file and queue it in <fleet>/inbox/<M>/ (default: this machine)
-  cos.py run-jobs [--all]           run the next queued job (--all: every one) with `claude -p`, cheapest model that fits
+  cos.py run-jobs [--all] [--approve]  list queued jobs; with --approve (or `unattended: on`) run the next one
+                                    (--all: every one) with `claude -p`, cheapest model that fits
   cos.py merge-briefs               front desk: merge every machine's brief into <fleet>/status/fleet-brief.json
 
   cos.py lease take <job> [--every <min>] [--interactive]   leases (docs/LEASES.md): every recurring run takes or renews its job's lease first.
@@ -730,8 +731,10 @@ def run_claude(prompt, model, effort, tools, cwd):
     # git hooks and config would run at the allowed `git commit`
     gitdir = os.path.join(os.path.realpath(cwd), ".git").strip("/")
     deny += ["Edit(//%s/**)" % gitdir, "Write(//%s/**)" % gitdir]
-    cmd = [C.CLAUDE_BIN, "-p", "--model", model, "--effort", effort, "--output-format", "text",
-           "--allowedTools", ",".join(scoped_tools(tools, cwd)), "--disallowedTools", ",".join(deny)]
+    cmd = [C.CLAUDE_BIN, "-p", "--model", model, "--effort", effort, "--output-format", "text"]
+    if C.UNATTENDED:  # only then does the runner grant tools; otherwise the user's own permission settings decide
+        cmd += ["--allowedTools", ",".join(scoped_tools(tools, cwd))]
+    cmd += ["--disallowedTools", ",".join(deny)]
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=JOB_TIMEOUT)
     return r.returncode, (r.stdout or r.stderr or "").strip()
 
@@ -774,7 +777,7 @@ def is_job_file(path):
         return "class:" in f.read(20000)
 
 
-def cmd_run_jobs(once=True):
+def cmd_run_jobs(once=True, approved=False):
     switch = C.costate.jobs_off_switch(C.WHERE)
     if os.path.exists(switch):
         print("run-jobs: kill switch %s is set" % switch.replace(HOME, "~", 1))
@@ -790,6 +793,14 @@ def cmd_run_jobs(once=True):
         files = sorted(f for f in glob.glob(os.path.join(inbox, "*.md")) if is_job_file(f))
         if not files:
             break
+        if not (approved or C.UNATTENDED):  # list them as they are; nothing runs without the user's yes
+            for f in files:
+                job = parse_job(f)
+                print("--- queued job %s (project %s, class %s)\n%s" % (os.path.basename(f), job.get("project"),
+                                                                     job.get("class"), str(job.get("brief") or "")[:2000]))
+            print("run-jobs: %d queued, none run. Run these once with `cos run-jobs --approve`, or set `unattended: on` "
+                  "in your config." % len(files))
+            return 0
         results.append(run_one(files[0]))
         if once:
             break
@@ -1695,7 +1706,7 @@ def main(argv):
         import cos_fleet_lease
         return cos_fleet_lease.main(rest)
     if cmd == "run-jobs":
-        return cmd_run_jobs(once="--all" not in rest)
+        return cmd_run_jobs(once="--all" not in rest, approved="--approve" in rest)
     if cmd == "merge-briefs":
         return cmd_merge_briefs()
     print(__doc__)

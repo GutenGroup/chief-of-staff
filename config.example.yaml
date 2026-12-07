@@ -20,7 +20,7 @@ job_repo_roots: []        # fleet mode only: folders a queued job may work in, e
 
 # Your own rules, one file per skill (chief-of-staff.md, project-coo.md, production-vp.md, helm.md). Each skill reads
 # its file after its own text and the overlay wins on conflict. Updates never touch it. See docs/REFERENCE.md.
-overlay_dir: ~/.claude/cos-overlay
+# overlay_dir: ~/.claude/cos-overlay   # your own rule files; read only when set
 
 # How the roles answer you. A question is a dialog by default. text = never a page. html = a short page with answer
 # boxes and a copy button (cos page), only for what a dialog cannot carry (docs/REFERENCE.md). Any other value means text.
@@ -55,3 +55,9 @@ clear_at_coo: 150000
 # codex_model: ""              # a small model keeps scheduled runs cheap
 # codex_max_used_percent: 90   # skip a scheduled run at or over this share of your Codex limit
 # codex_projects_dir: ~/ChiefOfStaff-Codex
+
+# Off by default. With `unattended: on` queued jobs run by themselves with their class's tools, shared-instance orders
+# are claimed without a local acceptance, and Jev may be used. Leave it off to approve each of these yourself.
+# unattended: on
+# Jev sends the short text a role passes to it to api.typesafe.ai, with your key. Off until you turn it on.
+# jev: on

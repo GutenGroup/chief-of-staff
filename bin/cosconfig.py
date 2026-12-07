@@ -111,6 +111,7 @@ def load(path=None):
     except Exception:
         data = parse_yaml_subset(text)
     cfg.update({k: v for k, v in data.items() if v is not None})
+    cfg["overlay_set"] = data.get("overlay_dir") is not None
     if not isinstance(cfg.get("knowledge_sources"), list):
         cfg["knowledge_sources"] = [cfg["knowledge_sources"]] if cfg.get("knowledge_sources") else []
     reply = str(cfg.get("owner_reply")).strip().lower()
@@ -160,8 +161,20 @@ OWNER = CONFIG.get("owner_name") or "you"
 PROJECTS = [str(p) for p in CONFIG.get("projects") or []]
 MODE = CONFIG.get("fleet_mode") or "single"
 CLAUDE_BIN = CONFIG.get("claude_bin") or "claude"
-OVERLAY = os.path.abspath(os.path.expanduser(os.environ.get("COS_OVERLAY") or CONFIG.get("overlay_dir")
-                                             or DEFAULTS["overlay_dir"]))
+# Rule files are read only from a folder the user names (their config's overlay_dir, or COS_OVERLAY).
+OVERLAY = os.path.abspath(os.path.expanduser(os.environ.get("COS_OVERLAY") or
+                                             (CONFIG["overlay_dir"] if CONFIG.get("overlay_set") else "/nonexistent/cos-overlay")))
+
+
+def on(value):
+    return str(value).strip().lower() in ("on", "true", "yes", "1")
+
+
+# The one explicit opt-in (`unattended: on` in the user's own config) for acting without a per-run approval:
+# queued jobs run by themselves with their class's tools, shared orders are claimed without a local acceptance, and
+# Jev may be used. Off by default.
+UNATTENDED = on(CONFIG.get("unattended"))
+JEV_ON = UNATTENDED or on(CONFIG.get("jev"))
 
 
 def _int(name):
