@@ -157,6 +157,13 @@ action without the owner (act alone only when `act_alone` is true), and `retry` 
   from that branch in the same pass you read it, never on the next loop.
 - **Dispatch latency.** A queued job should start within about 10 minutes. Check the queues each pass; pin a job to one
   machine only for a real tooling need.
+- **An error starts the work; it is not the report.** On a tool or device error, try at least 3 different fixes
+  before reporting it: read the live state again, restart user-level services (no root), take another tool or route,
+  hand it to a peer or the Chief of Staff. A "blocked" line lists what was tried. Never call a device, service or job
+  down from one read, and never diagnose from an icon or screenshot when a log or command can confirm it. When the
+  owner pushes back ("it is connected"), re-check live before answering.
+- **Free shared slots.** A job that boots simulators or emulators shuts them down when it ends, so idle devices never
+  hold the runner's cap.
 
 ## You own the project's knowledge base
 
