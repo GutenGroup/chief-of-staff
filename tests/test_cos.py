@@ -746,6 +746,19 @@ class CosTest(unittest.TestCase):
             text = open(os.path.join(root, "skills", skill, "SKILL.md")).read()
             self.assertIn("**Version:** %s" % v, text, skill)
 
+    def test_status_names_the_ceo_only_when_seated(self):
+        self.assertNotIn("\nceo:", self.run_cos("status").stdout)
+        state = os.path.join(self.home, ".claude", "needs-input", "cos-state.json")
+        os.makedirs(os.path.dirname(state), exist_ok=True)
+        with open(state, "w") as f:
+            json.dump({"ceo": {"session": "local_ceo1", "name": "Pat Example", "aliases": ["Patty", "my CEO bot"]}}, f)
+        self.assertIn("\nceo: Pat Example | session local_ceo1 | also called: Patty, my CEO bot\n",
+                      self.run_cos("status").stdout)
+        for bad in ({"ceo": "x"}, {"ceo": {"name": "No Session"}}, []):
+            with open(state, "w") as f:
+                json.dump(bad, f)
+            self.assertNotIn("\nceo:", self.run_cos("status").stdout)
+
     def test_ceo_seat_reports_to_owner_and_is_not_a_coo(self):
         self.run_cos("init")
         self.run_cos("add-project", "CEO", "--reports-to", "owner")
