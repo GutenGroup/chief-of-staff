@@ -1,5 +1,7 @@
 # Chief of Staff on ChatGPT and Codex
 
+**Not supported or optimized; use at your own risk.** Chief of Staff is built for a Mac with Claude only.
+
 Claude stays the lead: it runs the schedules, sends and merges. Codex gets two things, both from the same data root, so
 there is one copy of every role's memory. You need the ChatGPT edition installed (README, "ChatGPT edition") and this
 repository (or the Claude Code plugin, which contains it).
