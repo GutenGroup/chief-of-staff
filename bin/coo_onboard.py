@@ -148,7 +148,7 @@ def fm(typ, d, ver=1):
 def role(d):
     """Display name: 'Production VP' for the VP folder, '<Project> COO' for everything else."""
     n = d['name'].replace('_', ' ')
-    return n if n.endswith(" VP") else n + " COO"
+    return n if n.endswith(" VP") or n == "CEO" else n + " COO"
 
 
 def todo(path, what):

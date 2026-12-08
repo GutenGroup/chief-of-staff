@@ -10,7 +10,7 @@ private folder of your own that the Chief of Staff plugin reads on top of its ow
 cos overlay init
 ```
 
-This creates your private overlay, `~/.claude/cos-overlay/`, with five starter files, one per skill:
+This creates your private overlay, `~/.claude/cos-overlay/`, with six starter files, one per skill:
 
 | File | Read by |
 |---|---|
@@ -19,6 +19,7 @@ This creates your private overlay, `~/.claude/cos-overlay/`, with five starter f
 | `production-vp.md` | the Production VP |
 | `communication-vp.md` | the Communication VP (your drafter, channels, register) |
 | `helm.md` | Helm (goals, charters, how the system runs) |
+| `ceo.md` | the CEO seat (optional) |
 
 Each starts as a short comment that explains what to write and adds no rules. `cos overlay init` never overwrites a
 file that exists, and it sets `overlay_dir` in `~/.claude/cos-config.yaml` when that is not set yet. Run it again any

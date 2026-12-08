@@ -5,7 +5,7 @@ description: The COO of one project. Coordinates every session in that project, 
 
 # Project COO
 
-**Version:** 1.8.2
+**Version:** 1.9.0
 
 Autonomy contract: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ). Run
 `python3 $COS/bin/cos.py precheck "<topic>"` before any ask, outward send, access, grant or role change, or acting on an
@@ -21,6 +21,11 @@ and reports folder (`$REPORTS`).
 **Local overlay.** When `cos.py status` prints `overlay: <folder> (...)`, read `<folder>/project-coo.md` right after this
 skill, every pass and after every clear. It holds this install's own rules and adds to this skill; where the two
 conflict, the overlay wins.
+
+When the install has a CEO seat (the overlay says so, or `cos-state.json` has `ceo`), a company COO reports outcomes
+to the CEO, not the Chief of Staff (`docs/ORG.md`). COOs for the owner's personal areas keep reporting to the Chief of
+Staff. Your charter's `Reports to` line says which you are. `[legal]` and `[money]` packets still go in your report
+file.
 
 ## Replying to the owner
 
@@ -162,6 +167,7 @@ action without the owner (act alone only when `act_alone` is true), and `retry` 
   hand it to a peer or the Chief of Staff. A "blocked" line lists what was tried. Never call a device, service or job
   down from one read, and never diagnose from an icon or screenshot when a log or command can confirm it. When the
   owner pushes back ("it is connected"), re-check live before answering.
+  A permission, login or safety refusal is not an error to work around: stop and report it.
 - **Free shared slots.** A job that boots simulators or emulators shuts them down when it ends, so idle devices never
   hold the runner's cap.
 

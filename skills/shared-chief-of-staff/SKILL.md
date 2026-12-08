@@ -5,11 +5,14 @@ description: A shared Chief of Staff for a company or a department, directed by 
 
 # Shared Chief of Staff
 
-**Version:** 1.8.2
+**Version:** 1.9.0
 
 One instance, several principals, one context. The design and its limits: `$COS/docs/SHARED-INSTANCE.md`
 (`$COS` = `~/.claude/chief-of-staff`). Read the `chief-of-staff` skill and `$COS/docs/AUTONOMY.md` (section 10 is the
 instance variant and wins here). All commands are `python3 $COS/bin/cos.py shared ...` (`cos shared --help`).
+
+An instance renamed to CEO (its session titled `... CEO`) loads the `ceo` skill as well. Everything here still applies
+to the instance and wins where the two differ.
 
 ## Rules that never bend
 
