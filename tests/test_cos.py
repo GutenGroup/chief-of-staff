@@ -742,7 +742,7 @@ class CosTest(unittest.TestCase):
         v = open(os.path.join(root, "VERSION")).read().strip()
         pj = json.load(open(os.path.join(root, ".claude-plugin", "plugin.json")))
         self.assertEqual(pj["version"], v, "plugin.json version must equal VERSION (installs report plugin.json)")
-        for skill in ("chief-of-staff", "project-coo", "production-vp", "communication-vp", "helm"):
+        for skill in ("chief-of-staff", "project-coo", "production-vp", "communication-vp", "helm", "ceo"):
             text = open(os.path.join(root, "skills", skill, "SKILL.md")).read()
             self.assertIn("**Version:** %s" % v, text, skill)
 

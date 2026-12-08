@@ -822,6 +822,7 @@ OVERLAY_SKILLS = {
     "production-vp.md": "the Production VP",
     "communication-vp.md": "the Communication VP",
     "helm.md": "Helm (goals, charters, how the system runs)",
+    "ceo.md": "the CEO seat",
 }
 
 OVERLAY_TEMPLATE = """# Your rules for %(who)s
