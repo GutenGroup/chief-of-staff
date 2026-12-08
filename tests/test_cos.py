@@ -619,8 +619,8 @@ class CosTest(unittest.TestCase):
     def test_overlay_init_creates_files_sets_config_never_overwrites(self):
         out = self.run_cos("overlay", "init").stdout
         ov = self.p(".claude", "cos-overlay")
-        self.assertIn("created: 5 file(s)", out)
-        for name in ("chief-of-staff.md", "project-coo.md", "production-vp.md", "communication-vp.md", "helm.md"):
+        self.assertIn("created: 6 file(s)", out)
+        for name in ("chief-of-staff.md", "project-coo.md", "production-vp.md", "communication-vp.md", "helm.md", "ceo.md"):
             self.assertIn("<!--", open(os.path.join(ov, name)).read())
         self.assertIn("overlay_dir: %s\n" % ov, open(self.cfg).read())
         with open(os.path.join(ov, "helm.md"), "w") as f:
@@ -630,7 +630,7 @@ class CosTest(unittest.TestCase):
         self.assertIn("created: 1 file(s) (project-coo.md)", out)
         self.assertEqual(open(os.path.join(ov, "helm.md")).read(), "my rule\n")
         self.assertEqual(open(self.cfg).read().count("overlay_dir:"), 1)
-        self.assertIn("overlay: %s (chief-of-staff.md, communication-vp.md, helm.md, production-vp.md, project-coo.md)" % ov,
+        self.assertIn("overlay: %s (ceo.md, chief-of-staff.md, communication-vp.md, helm.md, production-vp.md, project-coo.md)" % ov,
                       self.run_cos("status").stdout)
 
     def test_overlay_init_is_private_and_never_points_at_shared(self):
