@@ -162,6 +162,7 @@ action without the owner (act alone only when `act_alone` is true), and `retry` 
   hand it to a peer or the Chief of Staff. A "blocked" line lists what was tried. Never call a device, service or job
   down from one read, and never diagnose from an icon or screenshot when a log or command can confirm it. When the
   owner pushes back ("it is connected"), re-check live before answering.
+  A permission, login or safety refusal is not an error to work around: stop and report it.
 - **Free shared slots.** A job that boots simulators or emulators shuts them down when it ends, so idle devices never
   hold the runner's cap.
 
