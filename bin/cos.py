@@ -3,7 +3,7 @@
 
 Setup and housekeeping
   cos.py init                       create the data folders and per-project files (never overwrites)
-  cos.py add-project <Name> [--reports-to vp|cos]
+  cos.py add-project <Name> [--reports-to vp|cos|owner]
                                     add a COO: product COOs report to the Production VP (default), IT, admin,
                                     growth and personal COOs to the Chief of Staff (--reports-to cos)
   cos.py list-coos                  the Production VP, the Communication VP and every COO with its report line and onboarding state
@@ -159,6 +159,7 @@ def project_folder(name):
 VP_FOLDER = "Production_VP"
 COMMS_FOLDER = "Communication_VP"
 COS_FOLDER = "Chief_of_Staff"
+CEO = "CEO"  # the optional CEO seat: a role, not a COO
 REPORTS_TO = {"owner": "The owner, directly.",
               "vp": "The Production VP (`Production VP`): build and board status. Needs-owner items go to the "
                     "Chief of Staff.",
@@ -217,6 +218,9 @@ def role_rows():
     for p in C.PROJECTS:
         ch = os.path.join(C.ROOT, "Context", project_folder(p), "COO_CHARTER.md")
         txt = open(ch, encoding="utf-8").read() if os.path.exists(ch) else ""
+        if p == CEO:
+            rows.append((CEO, project_folder(p), "owner"))
+            continue
         rows.append((p + " COO", project_folder(p), "Chief of Staff" if "Chief of Staff, directly" in txt else "Production VP"))
     return rows
 
@@ -235,7 +239,7 @@ def cmd_layout():
     print("Sidebar group        : %s   (the Chief of Staff, every VP and COO: pinned, nested here)" % C.COS_GROUP)
     print("Old titles still matched: %s; role titles with the prefix '%s'" % (", ".join(C.COS_TITLES_OLD), C.ROLE_PREFIX_OLD))
     print("Roles (title: pinned, in the group; workers stay unpinned in their project groups):")
-    for title in ["Production VP", "Communication VP"] + [p + " COO" for p in C.PROJECTS]:
+    for title in ["Production VP", "Communication VP"] + [p if p == CEO else p + " COO" for p in C.PROJECTS]:
         print("  " + title)
     return 0
 
@@ -422,8 +426,10 @@ def cmd_sidebar():
 
 def cmd_add_project(name, reports_to="vp"):
     name = name.strip()
+    if name == CEO:
+        reports_to = "owner"
     if reports_to not in REPORTS_TO:
-        print("--reports-to must be vp or cos")
+        print("--reports-to must be vp, cos or owner")
         return 2
     if not name:
         print("usage: cos.py add-project <Name>")
@@ -450,7 +456,7 @@ def cmd_add_project(name, reports_to="vp"):
     write_sidebar()
     print("COO %s: config updated, %d starter file(s) created (reports to %s).\n"
           "Next: fill in Context/%s/COO_CHARTER.md and GOALS.md, run coo_onboard.py %s, then start the COO."
-          % (name, len(made), "the Production VP" if reports_to == "vp" else "the Chief of Staff",
+          % (name, len(made), {"vp": "the Production VP", "cos": "the Chief of Staff", "owner": "the owner"}[reports_to],
              project_folder(name), project_folder(name)))
     return 0
 
@@ -822,6 +828,7 @@ OVERLAY_SKILLS = {
     "production-vp.md": "the Production VP",
     "communication-vp.md": "the Communication VP",
     "helm.md": "Helm (goals, charters, how the system runs)",
+    "ceo.md": "the CEO seat",
 }
 
 OVERLAY_TEMPLATE = """# Your rules for %(who)s

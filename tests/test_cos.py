@@ -619,8 +619,8 @@ class CosTest(unittest.TestCase):
     def test_overlay_init_creates_files_sets_config_never_overwrites(self):
         out = self.run_cos("overlay", "init").stdout
         ov = self.p(".claude", "cos-overlay")
-        self.assertIn("created: 5 file(s)", out)
-        for name in ("chief-of-staff.md", "project-coo.md", "production-vp.md", "communication-vp.md", "helm.md"):
+        self.assertIn("created: 6 file(s)", out)
+        for name in ("chief-of-staff.md", "project-coo.md", "production-vp.md", "communication-vp.md", "helm.md", "ceo.md"):
             self.assertIn("<!--", open(os.path.join(ov, name)).read())
         self.assertIn("overlay_dir: %s\n" % ov, open(self.cfg).read())
         with open(os.path.join(ov, "helm.md"), "w") as f:
@@ -630,7 +630,7 @@ class CosTest(unittest.TestCase):
         self.assertIn("created: 1 file(s) (project-coo.md)", out)
         self.assertEqual(open(os.path.join(ov, "helm.md")).read(), "my rule\n")
         self.assertEqual(open(self.cfg).read().count("overlay_dir:"), 1)
-        self.assertIn("overlay: %s (chief-of-staff.md, communication-vp.md, helm.md, production-vp.md, project-coo.md)" % ov,
+        self.assertIn("overlay: %s (ceo.md, chief-of-staff.md, communication-vp.md, helm.md, production-vp.md, project-coo.md)" % ov,
                       self.run_cos("status").stdout)
 
     def test_overlay_init_is_private_and_never_points_at_shared(self):
@@ -742,9 +742,19 @@ class CosTest(unittest.TestCase):
         v = open(os.path.join(root, "VERSION")).read().strip()
         pj = json.load(open(os.path.join(root, ".claude-plugin", "plugin.json")))
         self.assertEqual(pj["version"], v, "plugin.json version must equal VERSION (installs report plugin.json)")
-        for skill in ("chief-of-staff", "project-coo", "production-vp", "communication-vp", "helm"):
+        for skill in ("chief-of-staff", "project-coo", "production-vp", "communication-vp", "helm", "ceo"):
             text = open(os.path.join(root, "skills", skill, "SKILL.md")).read()
             self.assertIn("**Version:** %s" % v, text, skill)
+
+    def test_ceo_seat_reports_to_owner_and_is_not_a_coo(self):
+        self.run_cos("init")
+        self.run_cos("add-project", "CEO", "--reports-to", "owner")
+        charter = open(self.p("data", "Context", "CEO", "COO_CHARTER.md")).read()
+        self.assertIn("The owner, directly.", charter)
+        out = self.run_cos("list-coos").stdout
+        self.assertRegex(out, r"(?m)^CEO +reports to owner")
+        self.assertNotIn("CEO COO", out)
+        self.assertNotIn("CEO COO", self.run_cos("layout").stdout)
 
     def test_vp_seeded_with_checks(self):
         self.run_cos("init")

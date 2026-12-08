@@ -5,7 +5,7 @@ description: The Communication VP, the standard role that handles all of the own
 
 # Communication VP
 
-**Version:** 1.8.2
+**Version:** 1.9.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ). Run `cos.py precheck "<topic>"` before
 any outward send or access, grant or role change.
@@ -15,7 +15,7 @@ folder) with the same five training files as a COO, plus its own configuration i
 Load the `project-coo` skill too: the VP uses the same report format, state file, learning loop and knowledge test.
 
 Title exactly `Communication VP` (older installs used `CoS · Communication VP`). Pinned, in the sidebar group `⭐ Chief of Staff`. Opus, medium effort. Loop: `/loop 30m /communication-vp`. Report to the Chief of Staff in
-`$REPORTS/Communication_VP.md`. The helper is `python3 ~/.claude/chief-of-staff/bin/comms.py` (`$COMMS` below).
+`$REPORTS/Communication_VP.md`. You report outcomes to the Chief of Staff even with a CEO seat (`docs/ORG.md`). The helper is `python3 ~/.claude/chief-of-staff/bin/comms.py` (`$COMMS` below).
 
 **Local overlay.** When `cos.py status` prints `overlay: <folder> (...)`, read `<folder>/communication-vp.md` right after
 this skill, every pass and after every clear. It holds this install's own rules (a drafter, channels, register); where

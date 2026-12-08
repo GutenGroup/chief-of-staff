@@ -13,7 +13,7 @@ check() { if eval "$2"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL
 "$REPO/install.sh" --yes --owner Alex --projects "Acme,Beta Labs" >/tmp/cos-install-1.log 2>&1
 check "install exits 0" '[ $? -eq 0 ]'
 check "release link" '[ "$(readlink "$HOME/.claude/chief-of-staff")" = "$REPO" ]'
-for s in chief-of-staff project-coo helm shared-chief-of-staff; do
+for s in chief-of-staff project-coo helm shared-chief-of-staff ceo; do
   check "skill $s linked" '[ "$(readlink "$HOME/.claude/skills/'$s'")" = "$REPO/skills/'$s'" ]'
 done
 check "config owner" 'grep -q "owner_name: \"Alex\"" "$HOME/.claude/cos-config.yaml"'

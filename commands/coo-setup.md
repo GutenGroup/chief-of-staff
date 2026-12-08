@@ -5,7 +5,7 @@ First run `mkdir -p ~/.claude/needs-input && touch ~/.claude/needs-input/intervi
 interview dialogs while that file exists) and remove it with `rm -f ~/.claude/needs-input/interview-active` at the end.
 Load the `chief-of-staff` skill and run its section "First run and 'add a COO': the guided interview" from step 1,
 even if setup was done before. Every question is an AskUserQuestion dialog with the recommended answer first.
-The owner decides which COOs exist; you only recommend. Recommend bypass permissions mode and show how the owner turns it
+Offer the optional CEO seat (step 6 of the interview). The owner decides which COOs exist; you only recommend. Recommend bypass permissions mode and show how the owner turns it
 on themselves (the app's permission-mode picker, or `"permissions": {"defaultMode": "bypassPermissions"}` in their own
 `~/.claude/settings.json`); never change it yourself. Say in one line: bypass mode
 lets sessions use tools without permission prompts; to turn it off, pick another mode in that picker (or remove the
