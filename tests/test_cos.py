@@ -746,6 +746,16 @@ class CosTest(unittest.TestCase):
             text = open(os.path.join(root, "skills", skill, "SKILL.md")).read()
             self.assertIn("**Version:** %s" % v, text, skill)
 
+    def test_ceo_seat_reports_to_owner_and_is_not_a_coo(self):
+        self.run_cos("init")
+        self.run_cos("add-project", "CEO", "--reports-to", "owner")
+        charter = open(self.p("data", "Context", "CEO", "COO_CHARTER.md")).read()
+        self.assertIn("The owner, directly.", charter)
+        out = self.run_cos("list-coos").stdout
+        self.assertRegex(out, r"(?m)^CEO +reports to owner")
+        self.assertNotIn("CEO COO", out)
+        self.assertNotIn("CEO COO", self.run_cos("layout").stdout)
+
     def test_vp_seeded_with_checks(self):
         self.run_cos("init")
         les = open(self.p("data", "Context", "Production_VP", "coo", "LESSONS.md")).read()

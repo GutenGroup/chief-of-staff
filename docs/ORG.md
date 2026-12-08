@@ -28,7 +28,7 @@ and carries messages for every seat; the CEO sends its own deals and announcemen
 | Chief of Staff | owner | the AI fleet's upkeep; relays the owner's orders; COOs for personal areas | owner | owner |
 | Communication VP | owner, Chief of Staff | nobody | Chief of Staff | owner, Chief of Staff |
 | CEO | owner | Production VP, company COOs (goals and measures, not methods) | owner (checked by the Chief of Staff) | owner |
-| Production VP | CEO | product COOs (build standard) | CEO | CEO, owner |
+| Production VP | CEO; owner (directly or relayed by the Chief of Staff) | product COOs (build standard) | CEO | CEO, owner |
 | Company COO | CEO (goals), Production VP (build standard, product COOs) | its workers | CEO; product COOs send build status to the Production VP | CEO, owner |
 
 Rules:
