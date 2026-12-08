@@ -3,12 +3,12 @@
   "owner": {
     "name": "Guten Group"
   },
-  "description": "The Chief of Staff system for Claude Code, plus its Workspace panel (standard in the desktop app).",
+  "description": "Mac and Claude only. The Chief of Staff system for Claude Code, plus its Workspace panel (standard in the desktop app).",
   "plugins": [
     {
       "name": "chief-of-staff",
       "source": "./",
-      "description": "Chief of Staff, a standard Production VP, guided COO setup, cheap workers, a daily brief and dialog-only decisions."
+      "description": "Mac and Claude only. Chief of Staff, a standard Production VP, guided COO setup, cheap workers, a daily brief and dialog-only decisions."
     },
     {
       "name": "workspace-sidebar",
