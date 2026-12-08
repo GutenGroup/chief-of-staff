@@ -511,6 +511,25 @@ def effective_permission_mode():
     return (entry or {}).get("mode") or default or "default"
 
 
+def ceo_line():
+    """Who holds the optional CEO seat, from cos-state.json `ceo`; "" when no seat is recorded."""
+    state = _read_json(os.path.join(FLAGS, "cos-state.json"), {})
+    seat = state.get("ceo") if isinstance(state, dict) else None
+    if not isinstance(seat, dict):
+        return ""
+
+    def one(v):
+        return " ".join(v.split())[:80] if isinstance(v, str) else ""
+
+    session = one(seat.get("session"))
+    if not session:
+        return ""
+    aliases = seat.get("aliases")
+    aliases = [a for a in map(one, aliases if isinstance(aliases, list) else []) if a]
+    line = "ceo: %s | session %s" % (one(seat.get("name")) or CEO, session)
+    return line + (" | also called: %s" % ", ".join(aliases) if aliases else "")
+
+
 def cmd_status():
     q = queue_counts()
     default, entry = permission_modes()
@@ -529,6 +548,8 @@ def cmd_status():
         print("version: %s" % ver)
     except OSError:
         pass
+    if ceo_line():
+        print(ceo_line())
     print("owner reply: %s" % C.CONFIG.get("owner_reply"))
     print("mode: %s\nmachine: %s\nowner: %s\ndata root: %s\nfleet dir: %s\nprojects: %s\njobs: %s" % (
         C.MODE, C.MACHINE, C.OWNER, C.ROOT, C.FLEET, ", ".join(C.PROJECTS) or "(none)",
