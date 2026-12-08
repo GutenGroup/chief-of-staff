@@ -1,5 +1,9 @@
 # Chief of Staff
 
+**Mac and Claude only.** Chief of Staff is built for, and runs on, a Mac with Claude. That is what it is optimized
+for. We recommend an always-on Mac mini in your office with as much memory as Apple offers (checked on apple.com
+2026-12-08: Mac mini with M5 Pro and 64 GB). Anything else is not supported or optimized.
+
 **Built to run unattended.** The plugin is designed for Claude Code in **bypass permissions** mode: sessions act without
 permission prompts. You turn that mode on yourself; the plugin never changes it. Only the hard stops, `[legal]`
 (signing, accepting terms), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not
@@ -68,6 +72,8 @@ The Workspace panel comes standard in the desktop app: the Chief of Staff instal
 Then start a session titled **⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐** (Opus, medium) and send `/chief-of-staff`. It sets up your COOs with you.
 
 ## ChatGPT edition
+
+**Not supported or optimized; use at your own risk.** Chief of Staff is built for a Mac with Claude only.
 
 The ChatGPT edition is the five role instructions (Chief of Staff, Production VP, Communication VP, project COO, Helm),
 written for ChatGPT, plus three read-only tools: explain a role, show a demo brief, and point to the install. The tools

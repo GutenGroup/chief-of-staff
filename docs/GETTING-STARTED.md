@@ -2,6 +2,10 @@
 
 Ten minutes from install to a running Chief of Staff.
 
+**Mac and Claude only.** Chief of Staff is built for, and runs on, a Mac with Claude. That is what it is optimized
+for. We recommend an always-on Mac mini in your office with as much memory as Apple offers (checked on apple.com
+2026-12-08: Mac mini with M5 Pro and 64 GB). Anything else is not supported or optimized.
+
 ## 1. Install
 
 You need the Claude desktop app with Claude Code (or Claude Code in a terminal) and `python3`.
