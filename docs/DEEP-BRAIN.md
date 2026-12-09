@@ -26,9 +26,9 @@ plus three yes/no choices, all off unless you say yes:
   on your command (`db.py jobs install`)
 - the `~/.claude/CLAUDE.md` block, shown as a diff first; without it you get one line to add yourself
 
-Setup creates only what every area needs: `Inbox/` (with `processed/`), `Archive/`, `RULES.md`, `DECISIONS.md`, and the
+Setup creates only what every area needs: `Inbox/` (with `processed/`), `RULES.md`, `DECISIONS.md`, and the
 generated `START_HERE.md`, `MANIFEST.md` and `TREE.md`. It seeds no categories and no templates folders. Then it shows the
-full plan, takes one Approve, builds everything and proves it (files a sample note to `Archive/`, rebuilds
+full plan, takes one Approve, builds everything and proves it (files a sample note to `Inbox/processed/`, rebuilds
 `START_HERE.md`, finds the note by search). Re-running changes nothing; `/chief-of-staff:deep-brain-uninstall` removes
 hooks, jobs and the block and never your files.
 

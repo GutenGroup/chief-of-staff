@@ -158,7 +158,7 @@ def build_tree_md(area_path: Path, area_name: str) -> str:
         "| What we decided | DECISIONS.md |",
         "| What is waiting | Inbox/ |",
         "| Unfiled items | Inbox/ |",
-        "| Raw captured material | Archive/ |",
+        "| Raw items after filing | Archive/ (appears after the first filed item) |",
     ]
     people = [c for c in read_categories(area_path) if c["kind"] == "person"]
     context = [c for c in read_categories(area_path) if c["kind"] == "context"]
@@ -190,10 +190,12 @@ def _folder_purpose(area_path: Path, rel: Path, cats: List[Dict[str, str]]) -> s
         for c in cats:
             if c["kind"] == "context" and normalize_category(c["name"]) == normalize_category(parts[1]):
                 return c["holds"] or "Context note folder"
-    if rel.name == "Inbox":
+    if rel.parts == ("Inbox",):
         return "Drop zone: items waiting to be filed"
-    if rel.name == "Archive":
-        return "Raw captured material (append-only)"
+    if rel.parts == ("Inbox", "processed"):
+        return "Receipts for filed items"
+    if rel.parts == ("Archive",):
+        return "Raw items after filing (append-only; created on the first filed item)"
     return "Folder"
 
 

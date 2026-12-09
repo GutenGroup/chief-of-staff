@@ -81,9 +81,10 @@ class TestSetup(DeepBrainTestCase):
             "DECISIONS.md",
             "TREE.md",
             "Inbox",
-            "Archive",
         }
         actual = {p.name for p in personal.iterdir()}
+        self.assertFalse((personal / "Archive").exists())
+        self.assertTrue((personal / "Inbox" / "processed" / "welcome-note.md").exists())
         self.assertEqual(actual, expected)
         self.assertFalse((personal / "Clients").exists())
         self.assertFalse((personal / "Projects").exists())
@@ -102,9 +103,9 @@ class TestSetup(DeepBrainTestCase):
             "DECISIONS.md",
             "TREE.md",
             "Inbox",
-            "Archive",
         }
         actual = {p.name for p in company.iterdir()}
+        self.assertFalse((company / "Archive").exists())
         self.assertEqual(actual, expected)
 
     def test_setup_seeds_no_categories_and_is_idempotent(self):

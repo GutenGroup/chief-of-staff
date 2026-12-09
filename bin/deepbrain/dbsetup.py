@@ -37,7 +37,6 @@ def personal_area_tree() -> List[Tuple[str, str]]:
     return [
         ("Inbox", "dir"),
         ("Inbox/processed", "dir"),
-        ("Archive", "dir"),
     ]
 
 
@@ -322,9 +321,9 @@ def seed_company(area: Path, company: str, owner: str) -> None:
 
 
 def sample_note(personal: Path, owner: str) -> Path:
-    archive = personal / "Archive"
-    archive.mkdir(parents=True, exist_ok=True)
-    path = archive / "welcome-note.md"
+    processed = personal / "Inbox" / "processed"
+    processed.mkdir(parents=True, exist_ok=True)
+    path = processed / "welcome-note.md"
     if path.exists():
         return path
     write_frontmatter(path, {

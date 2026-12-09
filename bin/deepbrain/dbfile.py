@@ -205,7 +205,6 @@ def run(headless: bool = False) -> int:
             processed = inbox / "processed"
             archive = area_path / "Archive"
             processed.mkdir(parents=True, exist_ok=True)
-            archive.mkdir(parents=True, exist_ok=True)
 
             if not inbox.exists():
                 continue
@@ -262,6 +261,7 @@ def run(headless: bool = False) -> int:
                     continue
 
                 # Success
+                archive.mkdir(parents=True, exist_ok=True)  # created on the first filed item only
                 rel_filed = receipt.split(":", 1)[1].strip().split("/", 1)[1]
                 dbtree.record_from_receipt(area_path, rel_filed, today_iso())
                 dest = _archive_dest(archive, item)
