@@ -5,7 +5,7 @@ description: A shared Chief of Staff for a company or a department, directed by 
 
 # Shared Chief of Staff
 
-**Version:** 1.12.0
+**Version:** 1.12.1
 
 One instance, several principals, one context. The design and its limits: `$COS/docs/SHARED-INSTANCE.md`
 (`$COS` = `~/.claude/chief-of-staff`). Read the `chief-of-staff` skill and `$COS/docs/AUTONOMY.md` (section 10 is the
