@@ -235,10 +235,34 @@ class TestSetup(DeepBrainTestCase):
         self.assertIn("Move the Deep Brain folder inside your Dropbox folder.", out)
 
     def test_setup_fails_dataless_files(self):
-        with mock.patch("dblib.dataless_files", return_value=[Path("x.md")]):
+        with mock.patch("dblib.dataless_files", return_value=[Path("x.md")]), \
+                mock.patch("dblib.hydrate_files", return_value=0), \
+                mock.patch("time.sleep"), mock.patch("time.time", side_effect=lambda: next(self._clock)):
+            self._clock = iter(range(0, 10000, 20))
             rc, out = self.capture_stdout(self.run_setup, company=["Acme Co"])
         self.assertEqual(rc, 1)
         self.assertIn("Finder -> right-click the Deep Brain folder -> Make Available Offline", out)
+
+    def test_setup_hydrates_online_only_files_and_passes(self):
+        calls = {"n": 0}
+
+        def fake(root, limit=200):
+            calls["n"] += 1
+            return [Path("x.md")] if calls["n"] <= 2 else []
+
+        with mock.patch("dblib.dataless_files", side_effect=fake), \
+                mock.patch("dblib.hydrate_files", return_value=1) as hyd, \
+                mock.patch("time.sleep"):
+            rc, out = self.capture_stdout(self.run_setup, company=["Acme Co"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(hyd.called)
+        self.assertIn("Downloading 1 online-only file(s)", out)
+        self.assertNotIn("Make Available Offline", out)
+
+    def test_hydrate_files_reads_every_file(self):
+        f = self.tmpdir / "h.md"
+        f.write_text("x" * 5000, encoding="utf-8")
+        self.assertEqual(dblib.hydrate_files([f]), 1)
 
     def test_cos_config_link_only_when_file_exists(self):
         claude_dir = self.home / ".claude"

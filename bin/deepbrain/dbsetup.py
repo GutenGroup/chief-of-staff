@@ -301,6 +301,9 @@ def verify_dropbox_rules(cfg: Dict[str, Any]) -> bool:
         return False
     dataless = dblib.dataless_files(root, limit=200)
     if dataless:
+        print(f"Downloading {len(dataless)} online-only file(s) from Dropbox...")
+        dataless = dblib.ensure_available(root, limit=200)
+    if dataless:
         print(f"FAIL: {len(dataless)} file(s) are online-only placeholders. Finder -> right-click the Deep Brain folder -> Make Available Offline, then run setup again.")
         return False
     return True
