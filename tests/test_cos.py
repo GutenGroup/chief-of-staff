@@ -817,6 +817,14 @@ class PermissionsSetupTest(CosTest):
             os.environ.pop("COS_NO_LAUNCHD")
         self.assertFalse(os.path.exists(plist))
 
+    def test_data_root_that_contains_home_gets_no_blanket_write_rule(self):
+        with open(self.cfg, "a") as f:
+            f.write("\ndata_root: %s\n" % self.home)
+        r = self.run_cos("permissions")
+        self.assertIn("no Edit/Write rule is added", r.stdout)
+        self.assertNotIn("Write(~/**)", r.stdout)
+        self.assertNotIn("Write(%s/**)" % self.home, r.stdout)
+
     def test_list_changes_nothing(self):
         r = self.run_cos("permissions")
         self.assertIn("python3 ~/.claude/chief-of-staff/bin/cos.py:*", r.stdout)

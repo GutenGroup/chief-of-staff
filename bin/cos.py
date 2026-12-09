@@ -1646,6 +1646,13 @@ def cmd_page(rest):
     return 0
 
 
+def data_root_too_broad():
+    """True when the data folder is HOME, a folder that contains HOME, or the disk root: no blanket write rule then."""
+    r = os.path.realpath(C.ROOT)
+    h = os.path.realpath(HOME)
+    return r == os.sep or h == r or h.startswith(r.rstrip(os.sep) + os.sep)
+
+
 def permission_rules():
     """The named list the guided setup shows: (rule, what it lets the roles do). Nothing else is ever added.
     Each script is named twice: by the stable ~/.claude/chief-of-staff link and by the plugin's own folder, which holds
@@ -1654,7 +1661,7 @@ def permission_rules():
     link = "~/.claude/chief-of-staff/bin/"
     cache = HOME + "/.claude/plugins/cache/*/chief-of-staff/*/bin/"
     scripts = [
-        ("cos.py", "cos.py: status, ticks, jobs, lessons, precheck, init (the system's own command)"),
+        ("cos.py", "cos.py: status, ticks, jobs, lessons, precheck, init, runner install/remove (the system's own command)"),
         ("comms.py", "comms.py: queue and read messages for the Communication VP"),
         ("coo_lesson_check.py", "coo_lesson_check.py: check a report line against logged lessons"),
         ("coo_onboard.py", "coo_onboard.py: create a COO's training files"),
@@ -1669,9 +1676,12 @@ def permission_rules():
     out += [
         ("Edit(~/.claude/needs-input/**)", "edit the brief, state and decision files the roles keep in ~/.claude/needs-input"),
         ("Write(~/.claude/needs-input/**)", "write those same files"),
-        ("Edit(%s/**)" % root, "edit the roles' own files in your data folder (%s)" % root),
-        ("Write(%s/**)" % root, "write files in your data folder (%s)" % root),
     ]
+    if not data_root_too_broad():
+        out += [
+            ("Edit(%s/**)" % root, "edit the roles' own files in your data folder (%s)" % root),
+            ("Write(%s/**)" % root, "write files in your data folder (%s)" % root),
+        ]
     return out
 
 
@@ -1686,6 +1696,8 @@ def cmd_permissions(rest):
         print("These are the exact permissions the Chief of Staff roles use. Nothing is changed until you say yes once.")
         for r, why in rules:
             print("  %s\n      %s" % (r, why))
+        if data_root_too_broad():
+            print("note: your data folder (%s) is your home folder or contains it, so no Edit/Write rule is added for it" % C.ROOT)
         print("Say yes, then run: python3 ~/.claude/chief-of-staff/bin/cos.py permissions --apply\n"
               "It adds only these rules to the allow-list in %s (your own file) and nothing else; "
               "undo with: cos.py permissions --remove" % path.replace(HOME, "~", 1))

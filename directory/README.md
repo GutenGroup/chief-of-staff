@@ -21,7 +21,7 @@ tool's files. Undo: `cos permissions --remove`. Without it the plugin works, but
 
 | Permission | What it lets the roles do |
 |---|---|
-| `python3 .../bin/cos.py` | the system's own command: status, ticks, jobs, lessons, precheck, init |
+| `python3 .../bin/cos.py` | the system's own command: status, ticks, jobs, lessons, precheck, init, runner install/remove |
 | `python3 .../bin/comms.py` | queue and read messages for the Communication VP |
 | `python3 .../bin/coo_lesson_check.py`, `coo_onboard.py`, `coo_knowledge_test.py`, `coo_weekly_review.py` | COO training and review files |
 | `python3 .../bin/jev.py` | optional: sends the text it is given to TypeSafe (typesafe.ai) for a decision; does nothing unless you set the TypeSafe key |
