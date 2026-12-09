@@ -11,7 +11,7 @@ reports with an undo line. Autonomy is your switch: `autonomy: on|off` in your o
 `cos autonomy on|off`. The GitHub install ships `on`; the Claude directory install ships `off`, so it runs with prompts
 and asks before it pushes, merges, sends, deletes or changes access. The plugin never changes your permission mode or any
 other setting; set Claude Code's permission mode yourself if you want fewer prompts. Full contract:
-[docs/AUTONOMY.md](docs/AUTONOMY.md).
+[docs/AUTONOMY.md](docs/AUTONOMY.md). Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it).
 
 `cos precheck` that is cut short prints INCOMPLETE and the ask gate refuses it.
 

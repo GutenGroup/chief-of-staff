@@ -19,7 +19,7 @@ This install ships with autonomy **off**: the roles run with prompts and ask you
 change access. To let them act on their own as the [autonomy contract](docs/AUTONOMY.md) describes, set `autonomy: on` in
 your own `~/.claude/cos-config.yaml` or run `cos autonomy on` (and set Claude Code's permission mode the way you want it;
 this plugin never changes your permission mode or any other setting of yours). `cos autonomy off` turns it back off, and
-`cos status` shows the state. With autonomy on, only the hard stops reach you: `[legal]` (signing, accepting terms,
+`cos status` shows the state. Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it). With autonomy on, only the hard stops reach you: `[legal]` (signing, accepting terms,
 attesting), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps nobody ordered, in one packet).
 
 ## What it touches on your computer

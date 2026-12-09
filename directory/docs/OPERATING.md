@@ -10,7 +10,7 @@ Autonomy is one line in your own `~/.claude/cos-config.yaml`: `autonomy: on|off`
 it). On, the roles act on their own as the [autonomy contract](AUTONOMY.md) says; off, they ask you before any push,
 merge, send, delete or access change. Your Claude Code permission mode is yours to set; the plugin never changes it, and
 `cos status` shows one line while your sessions run with prompts. The hard stops, `[legal]`, `[money]` and `[big]`,
-reach you in every setting.
+reach you in every setting. Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it).
 
 ## Memory and clearing
 
