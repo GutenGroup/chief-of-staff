@@ -55,6 +55,7 @@ DEFAULTS = {
     "clear_at_vp": 200000,
     "clear_at_coo": 150000,
     "overlay_dir": "~/.claude/cos-overlay",
+    "autonomy": "on",
     "owner_reply": "text",       # text | html: html = `cos.py page` when a dialog cannot carry the answer
     "owner_style_examples": [],  # files of messages the owner approved: house style for answers to the owner
     "autonomy_scope": "roles",   # roles | all: who the autonomy hooks apply to (docs/AUTONOMY.md section 7)
@@ -120,6 +121,8 @@ def load(path=None):
     cfg["owner_style_examples"] = [os.path.expanduser(s.strip()) for s in styles if isinstance(s, str) and s.strip()]
     if str(cfg.get("autonomy_scope")).lower() not in ("roles", "all"):
         cfg["autonomy_scope"] = "roles"
+    auto = str(cfg.get("autonomy") or "on").strip().lower()
+    cfg["autonomy"] = "off" if auto == "off" else "on"
     if not isinstance(cfg.get("projects"), list):
         cfg["projects"] = [cfg["projects"]] if cfg.get("projects") else []
     return cfg

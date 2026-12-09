@@ -22,6 +22,9 @@ job_repo_roots: []        # fleet mode only: folders a queued job may work in, e
 # its file after its own text and the overlay wins on conflict. Updates never touch it. See docs/REFERENCE.md.
 overlay_dir: ~/.claude/cos-overlay
 
+# on = roles act on their own as the autonomy contract says; off = roles ask you before pushing, merging, sending,
+# deleting or changing access.
+autonomy: off
 # How the roles answer you. A question is a dialog by default. text = never a page. html = a short page with answer
 # boxes and a copy button (cos page), only for what a dialog cannot carry (docs/REFERENCE.md). Any other value means text.
 owner_reply: text

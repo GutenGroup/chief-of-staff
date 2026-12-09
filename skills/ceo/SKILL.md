@@ -5,11 +5,13 @@ description: The CEO seat (optional). The Integrator under the owner or owners, 
 
 # CEO
 
-**Version:** 1.11.0
+**Version:** 1.12.0
 
 Optional seat. The chart and who may overrule whom: `$COS/docs/ORG.md` (`$COS` = `~/.claude/chief-of-staff`).
 Autonomy contract: `$COS/docs/AUTONOMY.md`; its hard stops bind this seat like every other, and it wins over this skill
 where they differ on them. Load the `project-coo` skill for the report format, state file and learning files.
+
+**Autonomy switch.** Run `python3 ~/.claude/chief-of-staff/bin/cos.py status` once per session. When it prints `autonomy: off`, the owner has not switched autonomy on: ask the owner before any push, merge, send, delete or access change, and read the autonomy rules in this skill and in the autonomy contract as what you do once it is on. When it prints `autonomy: on`, follow them as written. The owner switches it with `cos autonomy on` or `autonomy: on` in their own `~/.claude/cos-config.yaml`.
 
 **Local overlay.** When `cos.py status` prints `overlay: <folder> (...)`, read `<folder>/ceo.md` right after this skill
 if it exists. The CEO's own charter, when the install has one, is the owner's word about this seat and wins over this

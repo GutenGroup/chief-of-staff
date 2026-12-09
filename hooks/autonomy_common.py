@@ -75,7 +75,7 @@ def read_json(path, default=None):
 
 
 def kill_switch():
-    return os.path.exists(costate.off_switch(where()))
+    return not costate.autonomy_on(where())
 
 
 def config_scope():

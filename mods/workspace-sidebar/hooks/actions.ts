@@ -269,7 +269,7 @@ export function shapePacket(q: any): Packet | undefined {
 // One line when the Chief of Staff session runs with prompts. Nothing when the file or the entry is missing.
 // Modes in which the app asks before each command; any other mode asks nothing, so no line is shown.
 const PROMPT_MODES = ['default', 'plan', 'acceptEdits']
-export const PROMPTS_LINE = 'running with prompts: run /chief-of-staff:permissions once to stop the approval prompts'
+export const PROMPTS_LINE = 'running with prompts: the app asks before each command you have not allowed'
 export function permissionLine(modes: unknown, cosSessionId: string): string {
   if (!modes || typeof modes !== 'object' || !cosSessionId) return ''
   const want = sid(cosSessionId)

@@ -13,27 +13,28 @@ itself; Claude's plugin updater delivers new versions.
 /plugin install chief-of-staff@chief-of-staff
 ```
 
-## One setup so it runs unattended
+## Autonomy is your switch
 
-Run `/chief-of-staff:permissions` once. It lists, by name, the exact commands the roles run (below), you say yes once, and
-it adds only those rules to the allow-list in your own `~/.claude/settings.json`. It changes no other setting and no other
-tool's files. Undo: `cos permissions --remove`. Without it the plugin works, but the app asks you to approve each command.
+This install ships with autonomy **off**: the roles run with prompts and ask you before they push, merge, send, delete or
+change access. To let them act on their own as the [autonomy contract](docs/AUTONOMY.md) describes, set `autonomy: on` in
+your own `~/.claude/cos-config.yaml` or run `cos autonomy on` (and set Claude Code's permission mode the way you want it;
+this plugin never changes your permission mode or any other setting of yours). `cos autonomy off` turns it back off, and
+`cos status` shows the state. Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it). With autonomy on, only the hard stops reach you: `[legal]` (signing, accepting terms,
+attesting), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps nobody ordered, in one packet).
 
-| Permission | What it lets the roles do |
-|---|---|
-| `python3 .../bin/cos.py` | the system's own command: status, ticks, jobs, lessons, precheck, init, runner install/remove |
-| `python3 .../bin/comms.py` | queue and read messages for the Communication VP |
-| `python3 .../bin/coo_lesson_check.py`, `coo_onboard.py`, `coo_knowledge_test.py`, `coo_weekly_review.py` | COO training and review files |
-| `python3 .../bin/jev.py` | optional: sends the text it is given to TypeSafe (typesafe.ai) for a decision; does nothing unless you set the TypeSafe key |
-| `Edit` / `Write` of `~/.claude/needs-input/**` and your data folder | the brief, state, lessons and charters the roles keep |
+## What it touches on your computer
 
-Two hard stops always reach you: `[legal]` (signing, accepting terms, attesting) and `[money]` (paying, buying, moving
-money); a big or irreversible step nobody ordered is held for you too, as one `[big]` packet.
+- Files in `~/.claude/needs-input/` and your data folder (`~/ChiefOfStaff` by default): briefs, state, lessons, charters.
+- Hooks (shipped in `hooks/`, fail open, stop when `~/.claude/cos-autonomy-off` exists or autonomy is off): a session-start
+  bootstrap, an ask gate, a stop guard and a pushback catcher.
+- A `cos` link in `~/.local/bin` and a stable link inside `~/.claude` that points to this plugin, created at session start.
+- Optional, only on your command: `cos runner install` (a background job runner) and `cos runner install learning` (the
+  weekly review) as macOS LaunchAgents; `cos runner remove` removes them.
 
 ## What is sent where
 
 Nothing leaves your computer except: (1) optional Jev decisions, only if you set the TypeSafe key, which send the short
-task text passed to `jev.py` to TypeSafe; (2) messages you or a COO queue for the Communication VP, which go only to the
-channels you configure. The hooks only deny and inform, fail open, and stop when `~/.claude/cos-autonomy-off` exists.
+task text passed to `jev.py` to TypeSafe (api.typesafe.ai, declared in `plugin.json`); (2) messages you or a COO queue for
+the Communication VP, which go only to the channels you configure.
 
-Version 1.11.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+Version 1.12.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
