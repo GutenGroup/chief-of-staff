@@ -6,6 +6,13 @@ work. This folder is the whole plugin: skills, commands, the cheap `coo-worker` 
 runner (`bin/`), templates, docs and the optional Workspace panel (`mods/`). It downloads no code and updates nothing by
 itself; Claude's plugin updater delivers new versions.
 
+## Install
+
+```
+/plugin marketplace add GutenGroup/chief-of-staff
+/plugin install chief-of-staff@chief-of-staff
+```
+
 ## One setup so it runs unattended
 
 Run `/chief-of-staff:permissions` once. It lists, by name, the exact commands the roles run (below), you say yes once, and

@@ -24,5 +24,10 @@
       "sensitive": true,
       "default": ""
     }
+  },
+  "network": {
+    "hosts": [
+      "api.typesafe.ai"
+    ]
   }
 }

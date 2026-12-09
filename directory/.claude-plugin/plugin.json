@@ -25,6 +25,11 @@
       "default": ""
     }
   },
+  "network": {
+    "hosts": [
+      "api.typesafe.ai"
+    ]
+  },
   "icon": "assets/icon.png",
   "privacyPolicyUrl": "https://guten.group/privacy/"
 }
