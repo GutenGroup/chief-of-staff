@@ -45,7 +45,7 @@ class TestSetup(DeepBrainTestCase):
         self.assertTrue((root / "Beta LLC").is_dir())
 
         self.assertTrue((root / "Personal" / "RULES.md").exists())
-        self.assertTrue((root / "Personal" / "NORTH_STAR.md").exists())
+        self.assertFalse((root / "Personal" / "NORTH_STAR.md").exists())
         self.assertTrue((root / "Personal" / "DECISIONS.md").exists())
 
         for company in ("Acme Co", "Beta LLC"):
@@ -83,7 +83,6 @@ class TestSetup(DeepBrainTestCase):
             "START_HERE.md",
             "MANIFEST.md",
             "RULES.md",
-            "NORTH_STAR.md",
             "DECISIONS.md",
             "People",
             "Notes",

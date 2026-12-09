@@ -18,8 +18,8 @@ approve.
 ## Setup: one dialog, one approval
 
 Setup checks macOS, Claude Code, Dropbox, and that the folder is inside Dropbox and set to *Available offline* (Finder,
-right-click, Make Available Offline); it stops with the exact fix if not. It asks for your name, company name(s), north
-star and an optional first client, plus three yes/no choices, all off unless you say yes:
+right-click, Make Available Offline); it stops with the exact fix if not. It asks for your name, company name(s)
+and an optional first client, plus three yes/no choices, all off unless you say yes:
 
 - the Deep Brain hooks (session start, prompt search, session capture)
 - the background jobs (filing every 30 minutes, rebuilding the boot pages hourly), installed as macOS LaunchAgents only

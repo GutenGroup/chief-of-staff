@@ -53,7 +53,7 @@ def company_area_tree() -> List[Tuple[str, str]]:
     ]
 
 
-def plan_text(owner: str, companies: List[str], north_star: str, first_client: Optional[str], hooks: bool, jobs: bool, claude_md: bool) -> str:
+def plan_text(owner: str, companies: List[str], first_client: Optional[str], hooks: bool, jobs: bool, claude_md: bool) -> str:
     root = default_brain_root()
     lines = [
         "Deep Brain Setup Plan",
@@ -61,7 +61,6 @@ def plan_text(owner: str, companies: List[str], north_star: str, first_client: O
         "",
         f"Owner: {owner}",
         f"Companies: {', '.join(companies) if companies else '(none)'}",
-        f"North star: {north_star}",
         f"Hooks: {'on' if hooks else 'off'}",
         f"LaunchAgents: {'on' if jobs else 'off'}",
         f"CLAUDE.md block: {'on' if claude_md else 'off'}",
@@ -80,7 +79,6 @@ def plan_text(owner: str, companies: List[str], north_star: str, first_client: O
     lines.append("")
     lines.append("Files created (only if missing):")
     lines.append("  Personal/RULES.md")
-    lines.append("  Personal/NORTH_STAR.md")
     lines.append("  Personal/DECISIONS.md")
     for c in companies:
         lines.append(f"  {c}/RULES.md")
@@ -309,7 +307,7 @@ def verify_dropbox_rules(cfg: Dict[str, Any]) -> bool:
     return True
 
 
-def write_config(owner: str, companies: List[str], north_star: str, hooks: bool = False) -> Dict[str, Any]:
+def write_config(owner: str, companies: List[str], hooks: bool = False) -> Dict[str, Any]:
     root = default_brain_root()
     cfg = {
         "version": PLUGIN_VERSION,
@@ -317,18 +315,16 @@ def write_config(owner: str, companies: List[str], north_star: str, hooks: bool 
         "brain_root": str(root),
         "personal_dir": str(root / "Personal"),
         "companies": [{"name": c, "dir": str(root / c)} for c in companies],
-        "north_star_path": str(root / "Personal" / "NORTH_STAR.md"),
         "hooks": bool(hooks),
     }
     save_config(cfg)
     return cfg
 
 
-def seed_personal(area: Path, owner: str, north_star: str) -> None:
+def seed_personal(area: Path, owner: str) -> None:
     ensure_tree(area, personal_area_tree())
     tmpl = plugin_root() / "templates" / "deepbrain" / "personal"
     seed_file(area / "RULES.md", tmpl / "RULES.md", {"{{OWNER}}": owner, "{{COMPANY}}": "Personal"})
-    seed_file(area / "NORTH_STAR.md", tmpl / "NORTH_STAR.md", {"{{OWNER}}": owner, "{{NORTH_STAR}}": north_star})
     seed_file(area / "DECISIONS.md", tmpl / "DECISIONS.md", {"{{OWNER}}": owner})
 
 
@@ -414,7 +410,7 @@ def run_check() -> int:
 
 
 def run_plan(args: argparse.Namespace) -> int:
-    print(plan_text(args.owner, args.company, args.north_star, args.first_client, args.hooks, args.jobs, args.claude_md))
+    print(plan_text(args.owner, args.company, args.first_client, args.hooks, args.jobs, args.claude_md))
     if args.claude_md:
         diff = claude_md_diff()
         print("\nCLAUDE.md diff that would be applied (--claude-md yes):\n")
@@ -432,7 +428,7 @@ def run_setup(args: argparse.Namespace) -> int:
     if run_check() != 0:
         print("Setup aborted: checks failed.")
         return 1
-    cfg = write_config(args.owner, args.company, args.north_star, args.hooks)
+    cfg = write_config(args.owner, args.company, args.hooks)
     ensure_plugin_symlink()
     root = Path(cfg["brain_root"])
     root.mkdir(parents=True, exist_ok=True)
@@ -440,7 +436,7 @@ def run_setup(args: argparse.Namespace) -> int:
         print("Setup aborted: Dropbox rules failed.")
         return 1
     personal = Path(cfg["personal_dir"])
-    seed_personal(personal, args.owner, args.north_star)
+    seed_personal(personal, args.owner)
     for i, c in enumerate(args.company):
         area = root / c
         seed_company(area, c, args.owner)
@@ -487,7 +483,6 @@ def _yes_no(value: str) -> bool:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--owner", required=True, help="Owner full name")
     parser.add_argument("--company", action="append", default=[], help="Company name (repeatable)")
-    parser.add_argument("--north-star", required=True, help="Personal north star statement")
     parser.add_argument("--first-client", default=None, help="Optional first client name")
     parser.add_argument("--hooks", type=_yes_no, default=False, help="Enable prompt/session hooks (yes|no)")
     parser.add_argument("--jobs", type=_yes_no, default=False, help="Install LaunchAgent jobs (yes|no)")

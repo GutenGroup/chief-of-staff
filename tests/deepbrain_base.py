@@ -106,7 +106,6 @@ class DeepBrainTestCase(unittest.TestCase):
         defaults = {
             "owner": "Alex",
             "company": ["Acme Co"],
-            "north_star": "Build useful things.",
             "first_client": None,
             "apply": True,
             "hooks": False,
@@ -120,7 +119,6 @@ class DeepBrainTestCase(unittest.TestCase):
         defaults = {
             "owner": "Alex",
             "company": ["Acme Co"],
-            "north_star": "Build useful things.",
             "first_client": None,
             "hooks": False,
             "jobs": False,
