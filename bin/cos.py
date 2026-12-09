@@ -38,6 +38,8 @@ Setup and housekeeping
                                     --answers-link (claude://, codex:// or https://). Without both, no page is written
   cos.py answers-to [--answers-to T --answers-link URL]
                                     print that line for a dialog, card or packet; exit 2 when it cannot be known
+  cos.py runner install|remove      install or remove the background job runner (macOS launchd, every 5 minutes)
+  cos.py permissions [--apply|--remove]  list the named permissions the roles use; --apply adds them to YOUR allow-list after you say yes once
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
@@ -407,7 +409,7 @@ def write_sidebar(projects=None):
     data["decided"] = [d for d in (dec if isinstance(dec, list) else [])][:DECIDED_MAX]
     mode = effective_permission_mode()
     data["permissionMode"] = mode
-    data["permissionLine"] = "" if mode == "bypassPermissions" else PROMPTS_LINE
+    data["permissionLine"] = PROMPTS_LINE if mode in PROMPT_MODES else ""
     gate = C.CONFIG.get("sidebar_tick_gate")
     if gate:
         import shlex
@@ -475,7 +477,9 @@ def jev_key_present():
 
 
 DECIDED_MAX = 12  # same limit as the Workspace panel
-PROMPTS_LINE = "running with prompts: the system will stop for approvals; switch to bypass for full autonomy"
+# Modes in which the app asks before each command; any other mode asks nothing, so no line is shown.
+PROMPT_MODES = ("default", "plan", "acceptEdits")
+PROMPTS_LINE = "running with prompts: run /chief-of-staff:permissions once to stop the approval prompts"
 
 
 def _read_json(path, default=None):
@@ -537,7 +541,7 @@ def cmd_status():
     print("permission mode: %s%s" % (mode, " (settings default %s)" % default if default and default != mode else ""))
     if entry:
         print("permission mode, newest for this session: %s at %s" % (entry["mode"], entry["at"]))
-    if mode != "bypassPermissions":
+    if mode in PROMPT_MODES:
         print(PROMPTS_LINE)
     switch = C.costate.off_switch(C.WHERE)
     print("autonomy: %s (kill switch %s)\nautonomy scope: %s" % (
@@ -1642,6 +1646,132 @@ def cmd_page(rest):
     return 0
 
 
+def data_root_too_broad():
+    """True when the data folder is HOME, a folder that contains HOME, or the disk root: no blanket write rule then."""
+    r = os.path.realpath(C.ROOT)
+    h = os.path.realpath(HOME)
+    return r == os.sep or h == r or h.startswith(r.rstrip(os.sep) + os.sep)
+
+
+def permission_rules():
+    """The named list the guided setup shows: (rule, what it lets the roles do). Nothing else is ever added.
+    Each script is named twice: by the stable ~/.claude/chief-of-staff link and by the plugin's own folder, which holds
+    the version in its path, so an update does not bring the prompts back."""
+    root = C.ROOT.replace(HOME, "~", 1) if C.ROOT.startswith(HOME) else C.ROOT
+    link = "~/.claude/chief-of-staff/bin/"
+    cache = HOME + "/.claude/plugins/cache/*/chief-of-staff/*/bin/"
+    scripts = [
+        ("cos.py", "cos.py: status, ticks, jobs, lessons, precheck, init, runner install/remove (the system's own command)"),
+        ("comms.py", "comms.py: queue and read messages for the Communication VP"),
+        ("coo_lesson_check.py", "coo_lesson_check.py: check a report line against logged lessons"),
+        ("coo_onboard.py", "coo_onboard.py: create a COO's training files"),
+        ("coo_knowledge_test.py", "coo_knowledge_test.py: run a COO's knowledge test"),
+        ("coo_weekly_review.py", "coo_weekly_review.py: the weekly COO review"),
+        ("jev.py", "jev.py: sends the text you pass to TypeSafe (typesafe.ai) for a decision, only when you set the optional key"),
+    ]
+    out = []
+    for name, why in scripts:
+        out.append(("Bash(python3 %s%s:*)" % (link, name), why))
+        out.append(("Bash(python3 %s%s:*)" % (cache, name), why + " (plugin folder)"))
+    out += [
+        ("Edit(~/.claude/needs-input/**)", "edit the brief, state and decision files the roles keep in ~/.claude/needs-input"),
+        ("Write(~/.claude/needs-input/**)", "write those same files"),
+    ]
+    if not data_root_too_broad():
+        out += [
+            ("Edit(%s/**)" % root, "edit the roles' own files in your data folder (%s)" % root),
+            ("Write(%s/**)" % root, "write files in your data folder (%s)" % root),
+        ]
+    return out
+
+
+def cmd_permissions(rest):
+    """Guided setup: show the named commands, add them to the user's OWN allow-list only after --apply."""
+    path = os.path.join(HOME, ".claude", "settings.json")
+    if "--settings" in rest:
+        i = rest.index("--settings")
+        path = os.path.expanduser(rest[i + 1]) if i + 1 < len(rest) else path
+    rules = permission_rules()
+    if "--apply" not in rest and "--remove" not in rest:
+        print("These are the exact permissions the Chief of Staff roles use. Nothing is changed until you say yes once.")
+        for r, why in rules:
+            print("  %s\n      %s" % (r, why))
+        if data_root_too_broad():
+            print("note: your data folder (%s) is your home folder or contains it, so no Edit/Write rule is added for it" % C.ROOT)
+        print("Say yes, then run: python3 ~/.claude/chief-of-staff/bin/cos.py permissions --apply\n"
+              "It adds only these rules to the allow-list in %s (your own file) and nothing else; "
+              "undo with: cos.py permissions --remove" % path.replace(HOME, "~", 1))
+        return 0
+    real = os.path.realpath(path)
+    data = {}
+    if os.path.exists(real):
+        try:
+            data = json.load(open(real))
+        except (OSError, ValueError):
+            print("refused: %s is not valid JSON; fix it first, nothing was changed" % path)
+            return 1
+        if not isinstance(data, dict):
+            print("refused: %s is not a JSON object; nothing was changed" % path)
+            return 1
+    perms = data.get("permissions")
+    if perms is None:
+        perms = data["permissions"] = {}
+    if not isinstance(perms, dict) or not isinstance(perms.get("allow", []), list):
+        print("refused: permissions.allow in %s has an unexpected shape; nothing was changed" % path)
+        return 1
+    allow = perms.setdefault("allow", [])
+    mine = [r for r, _ in rules]
+    if "--remove" in rest:
+        gone = [r for r in mine if r in allow]
+        perms["allow"] = [r for r in allow if r not in mine]
+        verb, items = "removed", gone
+    else:
+        items = [r for r in mine if r not in allow]
+        allow.extend(items)
+        verb = "added"
+    if items:
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        atomic_write(real, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    print("%s %d rule(s) in %s" % (verb, len(items), path.replace(HOME, "~", 1)))
+    for r in items:
+        print("  " + r)
+    return 0
+
+
+def cmd_runner(rest):
+    """Background job runner as a launchd job (macOS), only on the user's command: `runner install` / `runner remove`."""
+    names = {"install": "com.chiefofstaff.job-runner", "learning": "com.chiefofstaff.learning"}
+    label = names["learning"] if "learning" in rest else names["install"]
+    rest = [r for r in rest if r != "learning"]
+    plist = os.path.join(HOME, "Library", "LaunchAgents", label + ".plist")
+    domain = "gui/%d" % os.getuid()
+    load = os.environ.get("COS_NO_LAUNCHD") != "1" and sys.platform == "darwin"
+    if rest[:1] == ["remove"]:
+        if load:
+            subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, label)], capture_output=True)
+        if os.path.exists(plist):
+            os.remove(plist)
+        print("job runner removed")
+        return 0
+    if rest[:1] != ["install"]:
+        print("usage: cos.py runner install | remove [learning]   (macOS launchd job, every 5 minutes; kill switch: touch ~/.claude/cos-jobs-off)")
+        return 2
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "launchd", label + ".plist")
+    with open(src, encoding="utf-8") as f:
+        text = f.read().replace("__HOME__", HOME)
+    os.makedirs(os.path.dirname(plist), exist_ok=True)
+    os.makedirs(os.path.join(HOME, "Library", "Logs"), exist_ok=True)
+    atomic_write(plist, text)
+    if load:
+        subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, label)], capture_output=True)
+        r = subprocess.run(["launchctl", "bootstrap", domain, plist], capture_output=True, text=True)
+        if r.returncode != 0:
+            print("written, but launchctl refused: %s" % (r.stderr or "").strip())
+            return 1
+    print("job runner installed: %s (every 5 minutes; kill switch: touch ~/.claude/cos-jobs-off)" % plist.replace(HOME, "~", 1))
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
@@ -1681,6 +1811,10 @@ def main(argv):
         if cmd == "codex-schedule":
             return cos_codex.cmd_schedule(rest)
         return cos_codex.cmd_sync(role_rows(), VP_SKILLS, rest)
+    if cmd == "runner":
+        return cmd_runner(rest)
+    if cmd == "permissions":
+        return cmd_permissions(rest)
     if cmd == "layout":
         return cmd_layout()
     if cmd == "sidebar":

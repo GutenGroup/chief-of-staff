@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""cos_gate.py - rules the Chief of Staff pass must obey, enforced in code instead of left to the skill text.
+
+  cos.py gate archive --idle-hours N [--owner-started]   exit 0 only when idle over 24 h and not owner-started
+  cos.py gate pause --target T --reason R                 record a pause in cos-state.json, pinned to the session id
+  cos.py gate resume --weekly-pct N --target T [--paused]  exit 0 only with known weekly usage below 100% and no pause,
+                                                           said or recorded in cos-state.json "pauses"
+  cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
+  cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
+  cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
+"""
+import datetime
+import json
+import os
+import re
+import sys
+import unicodedata
+
+ARCHIVE_IDLE_HOURS = 24
+GOAL_STATUS_DAYS = 7
+PASS_MAX_SESSIONS = 20
+PASS_MAX_CHARS = 20000
+# one of these alone does not say what is paused
+GENERIC_NAMES = ("agent", "bot", "chief", "coo", "cos", "job", "loop", "role", "session", "staff", "task", "the", "vp", "worker")
+DATE_RX = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
+# message openers that mean a cron, skill or summary wrote the text, not the owner
+NON_OWNER_RX = re.compile(
+    r"^\s*(<scheduled-task|<system-reminder|<command-|\[cron|\[scheduled|scheduled task\b|base directory for this skill|"
+    r"this session is being continued|summary:|## summary|# summary)", re.I)
+
+
+def may_archive(idle_hours, owner_started=False):
+    return (not owner_started) and idle_hours is not None and idle_hours > ARCHIVE_IDLE_HOURS
+
+
+def may_resume(weekly_pct=None, paused=False):
+    """Unknown usage is a refusal: a resume needs a read figure, not a missing one."""
+    return not paused and weekly_pct is not None and 0 <= weekly_pct < 100
+
+
+def _words(text):
+    """Lower-case words only: styled letters, emoji and punctuation never hide a paused name."""
+    t = unicodedata.normalize("NFKC", str(text)).lower().replace("&amp;", "&").replace("&", " and ")
+    return " %s " % " ".join(re.findall(r"[^\W_]+", t))
+
+
+def _name(text):
+    """A title or id as compared: the words, with an id's "local" prefix dropped."""
+    w = _words(text)
+    return " " + w[7:] if w.startswith(" local ") else w
+
+
+def session_names(sessions_path, target):
+    """(ids, names): the ids of the sessions `target` names by title or id in sessions.json (beside cos-state.json),
+    and every title and id those sessions have. Raises ValueError when the file cannot be read or names no such session."""
+    try:
+        with open(sessions_path, encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [r for key in ("all", "recent", "needsInput") for r in data.get(key) or []]
+        pairs = [(str(r["id"]), str(r["title"])) for r in rows if isinstance(r, dict) and r.get("id") and r.get("title")]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise ValueError("sessions.json cannot be read (%s)" % e)
+    wanted = _name(target)
+    ids = {i for i, t in pairs if wanted in (_name(i), _name(t))}
+    if not ids:
+        raise ValueError("sessions.json lists no session with that title or id")
+    return sorted(ids), {_name(x) for i, t in pairs if i in ids for x in (i, t)}
+
+
+def _read_state(state_path):
+    """cos-state.json and its "pauses", or ({}, {}) when there is no file. Raises ValueError when unreadable."""
+    if not os.path.lexists(state_path):
+        return {}, {}
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+    except OSError as e:
+        raise ValueError(str(e))
+    if not isinstance(state, dict):
+        raise ValueError("not an object")
+    pauses = state.get("pauses") or {}
+    if not isinstance(pauses, dict):
+        raise ValueError("pauses is not an object")
+    return state, pauses
+
+
+def _stored_ids(name, row):
+    """The session ids a pause is pinned to: those recorded on it, or its own name when that is an id."""
+    ids = row.get("ids") if isinstance(row, dict) else None
+    ids = [i for i in ids if isinstance(i, str) and i.strip()] if isinstance(ids, list) else []
+    if re.match(r"\s*local_[0-9a-f-]+\s*$", name):
+        ids.append(name)
+    return {_name(i) for i in ids}
+
+
+def recorded_pause(state_path, target):
+    """Why the pauses recorded in cos-state.json ("pauses": {name: {...}}) refuse starting `target` again, or "".
+    A pause matches on the session ids stored on it (`cos gate pause`, so a rename changes nothing) or on a title or
+    id resolved through sessions.json (styled letters, case and punctuation ignored); either is enough. "all" or "*"
+    pauses everything. While any pause is recorded, an unresolvable target refuses, and so does a pause with no
+    stored id whose name sessions.json no longer lists. No state file means nothing is recorded: allowed. A state
+    file that cannot be read as expected, or a pause named with one generic word, refuses."""
+    try:
+        pauses = _read_state(state_path)[1]
+    except ValueError as e:
+        return "cos-state.json cannot be read for recorded pauses (%s)" % e
+    if not pauses:
+        return ""
+
+    def refusal(name):
+        row = pauses[name]
+        reason = row.get("reason") if isinstance(row, dict) else row
+        return "a pause is recorded for %r: %s" % (name, reason or "no reason given")
+
+    for name, row in pauses.items():
+        if name.strip().lower() in ("all", "*") or _name(name) == _name(target) or _name(target) in _stored_ids(name, row):
+            return refusal(name)
+        if _words(name).strip() in GENERIC_NAMES + ("",):
+            return "the pause named %r is too generic to match: rename it to the full title or id, or \"all\"" % name
+    sessions = os.path.join(os.path.dirname(state_path), "sessions.json")
+    try:
+        ids, names = session_names(sessions, target)
+    except ValueError as e:
+        return "pauses are recorded and the target cannot be resolved to its title and id: %s" % e
+    wanted = {_name(i) for i in ids}
+    for name, row in pauses.items():
+        stored = _stored_ids(name, row)
+        if stored & wanted or _name(name) in names:
+            return refusal(name)
+        if not stored:
+            try:
+                session_names(sessions, name)
+            except ValueError as e:
+                return ("the pause named %r is not pinned to a session id and cannot be resolved (%s): record it again "
+                        "with `cos gate pause`" % (name, e))
+    return ""
+
+
+def record_pause(state_path, target, reason, at=None):
+    """Write pauses[target] with the ids sessions.json gives for it. Raises ValueError and writes nothing when the
+    state file or the target cannot be read."""
+    state, pauses = _read_state(state_path)
+    row = {"at": at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), "reason": reason}
+    if target.strip().lower() not in ("all", "*"):
+        row["ids"] = session_names(os.path.join(os.path.dirname(state_path), "sessions.json"), target)[0]
+    state["pauses"] = dict(pauses, **{target: row})
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (state_path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, state_path)
+    return row
+
+
+def norm_role(text):
+    t = str(text).lower().replace("&amp;", "&").replace("_", " ")
+    t = t.replace("&", " and ")
+    return " ".join(t.split())
+
+
+def role_match(title, role):
+    return norm_role(title) == norm_role(role)
+
+
+def owner_text_ok(text):
+    """False for text a cron, skill or summary injected; only typed owner words may back an `owner:` basis."""
+    return bool(str(text).strip()) and not NON_OWNER_RX.search(str(text))
+
+
+def cap_text(messages, max_chars=PASS_MAX_CHARS):
+    """Newest-first messages kept until the character budget is spent."""
+    out, used = [], 0
+    for m in messages:
+        if used + len(m) > max_chars:
+            room = max_chars - used
+            if room > 0:
+                out.append(m[:room])
+            break
+        out.append(m)
+        used += len(m)
+    return out
+
+
+def plan_pass(sessions, cursors, limit=PASS_MAX_SESSIONS):
+    """sessions: [{id, lastActivityAt (ISO), running}]; cursors: {id: lastActivityAt read last}.
+    Skip a session whose lastActivityAt has not moved; running first, then longest unread (oldest cursor);
+    among never-read sessions the most recently active first."""
+    todo = [s for s in sessions if s.get("lastActivityAt") and cursors.get(s["id"]) != s["lastActivityAt"]]
+    todo.sort(key=lambda s: s["id"])
+    todo.sort(key=lambda s: s["lastActivityAt"], reverse=True)  # among equals, the most recently active first
+    todo.sort(key=lambda s: (not s.get("running"), cursors.get(s["id"], "")))
+    return [s["id"] for s in todo[:limit]]
+
+
+def finding_date(session):
+    """Findings are dated from the session's lastActivityAt: list_events carries no ids or timestamps."""
+    m = DATE_RX.search(str(session.get("lastActivityAt") or ""))
+    return m.group(1) if m else ""
+
+
+NUM_ITEM_RX = re.compile(r"^\d+\.\s+(\S.*)$")
+INLINE_STATUS_RX = re.compile(r"^(.*?)[\s,;|\-\u2013\u2014]*\bstatus\s*:(.*)$", re.I)
+
+
+def fresh_goals(text, today, days=GOAL_STATUS_DAYS):
+    """Goal names whose Status carries a date no older than `days`; undated or older are skipped.
+    Goals are "## <goal>" blocks with an indented "- Status:" line, or top-level numbered items ("N. goal")
+    with either an indented "- Status:" line below or "Status: ... (date)" on the same line."""
+    def fresh(line):
+        m = DATE_RX.search(line)
+        return bool(m) and 0 <= (today - datetime.date.fromisoformat(m.group(1))).days <= days
+
+    out, name, item, in_block = [], None, None, False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            name, item, in_block = line[3:].strip(), None, True
+        elif line.startswith("#"):
+            if not line.startswith("###"):
+                in_block = False
+            name, item = (name if in_block else None), None
+        elif re.match(r"\s*-\s*status\s*:", line, re.I):
+            if name:
+                if fresh(line):
+                    out.append(name)
+                name = None
+            elif item:
+                if fresh(line):
+                    out.append(item)
+                item = None
+        elif not in_block and (m := NUM_ITEM_RX.match(line)):
+            item = None
+            inline = INLINE_STATUS_RX.match(m.group(1))
+            if inline:
+                if inline.group(1).strip() and fresh(inline.group(2)):
+                    out.append(inline.group(1).strip())
+            else:
+                item = m.group(1).strip()
+    return out
+
+
+def _opt(args, flag):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+
+
+def main(args):
+    if not args:
+        print(__doc__)
+        return 2
+    sub, rest = args[0], args[1:]
+    if sub == "archive":
+        h = _opt(rest, "--idle-hours")
+        ok = may_archive(float(h) if h is not None else None, "--owner-started" in rest)
+        print("archive: %s" % ("allowed" if ok else "refused (idle must exceed %d h, never owner-started)" % ARCHIVE_IDLE_HOURS))
+        return 0 if ok else 1
+    if sub == "pause":
+        target, reason = _opt(rest, "--target"), _opt(rest, "--reason")
+        if not (target and target.strip() and reason and reason.strip()):
+            print("pause: needs --target and --reason")
+            return 2
+        import cosconfig
+        try:
+            row = record_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target.strip(), reason.strip())
+        except (ValueError, OSError) as e:
+            print("pause: not recorded (%s)" % e)
+            return 1
+        print("pause: recorded for %r (ids: %s)" % (target.strip(), ", ".join(row.get("ids") or ["all"])))
+        return 0
+    if sub == "resume":
+        p = _opt(rest, "--weekly-pct")
+        target = _opt(rest, "--target")
+        why = "name what you are resuming with --target"
+        if target and target.strip():
+            import cosconfig  # the same state folder finding_error reads (cos.FLAGS is cosconfig.STATE)
+            why = recorded_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target)
+        ok = not why and may_resume(float(p) if p is not None else None, "--paused" in rest)
+        print("resume: %s" % ("allowed" if ok else "refused (%s)" % (why or "weekly usage unknown or at 100%, or paused")))
+        return 0 if ok else 1
+    if sub == "role" and len(rest) == 2:
+        return 0 if role_match(rest[0], rest[1]) else 1
+    if sub == "goals" and rest:
+        today = _opt(rest, "--today")
+        today = datetime.date.fromisoformat(today) if today else datetime.date.today()
+        for g in fresh_goals(open(rest[0]).read(), today):
+            print(g)
+        return 0
+    if sub == "pass" and rest:
+        cur = _opt(rest, "--cursors")
+        for sid in plan_pass(json.load(open(rest[0])), json.load(open(cur)) if cur else {}):
+            print(sid)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
