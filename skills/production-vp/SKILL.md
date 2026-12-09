@@ -5,7 +5,7 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 # Production VP
 
-**Version:** 1.12.0
+**Version:** 1.12.1
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
 

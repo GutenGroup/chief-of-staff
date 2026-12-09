@@ -37,4 +37,4 @@ Nothing leaves your computer except: (1) optional Jev decisions, only if you set
 task text passed to `jev.py` to TypeSafe (api.typesafe.ai, declared in `plugin.json`); (2) messages you or a COO queue for
 the Communication VP, which go only to the channels you configure.
 
-Version 1.12.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+Version 1.12.1. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
