@@ -41,8 +41,8 @@ Three numbers, all in the scorecards:
 - **Each pass** (every 30 min for the Chief of Staff, every 3 h for the VP and COOs): lesson checks, and `cos
   learn-due`, which does nothing unless a weekly review or monthly test is due.
 - **Daily at 18:05** a small background job (`launchd` on macOS, `cron` on Linux) runs `cos learn-due` too, so the
-  weekly review happens even when no session is open. `uninstall.sh` removes it; set `COS_NO_LAUNCHD=1` before
-  installing to skip it.
+  weekly review happens even when no session is open. `cos runner install learning` sets it up after you say yes and
+  `cos runner remove learning` removes it; without it the weekly review runs on the next pass.
 - **Monthly** the knowledge test runs in the background (it calls `claude`, so it costs a little).
 
 ## The fleet lessons log

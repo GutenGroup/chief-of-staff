@@ -111,8 +111,8 @@ never moved to the personal install. The Workspace panel follows
 same `fleet_dir`, any folder they all sync. Then set `fleet_mode: lead` on your main machine and `fleet_mode: member` on
 the others, with a short `machine_id` each.
 
-- On a member, install the background job runner with `./install.sh --runner`. It is a launchd job that runs every 5 minutes.
-  On Linux, add the cron line the installer prints.
+- On a member, install the background job runner with `cos runner install` (after you say yes). It is a launchd job that runs every
+  5 minutes; `cos runner remove` removes it. On Linux, add the cron line `*/5 * * * * python3 <plugin folder>/bin/cos.py run-jobs`.
 - COOs queue work for a machine with `cos submit job.md --to <machine>`. `templates/job.md` shows the format. Every job names a
   `class`: search, status, triage, monitor, code, multistep, `design` (needs `judgment: design`), or `verify` (needs
   `verify: true`). The runner picks the model from the class and writes the result to

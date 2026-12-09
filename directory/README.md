@@ -1,23 +1,39 @@
-# Chief of Staff (Markdown edition)
+# Chief of Staff
 
-**Built to run unattended in bypass permissions mode.** Sessions act without permission prompts; you turn that mode on
-yourself (the app's permission-mode picker, or `"permissions": {"defaultMode": "bypassPermissions"}` in your own
-`~/.claude/settings.json`). This plugin never changes your permission mode. Two hard stops always reach you, in any mode:
-`[legal]` (signing, accepting terms, attesting) and `[money]` (paying, buying, moving money). Each arrives as a ready
-packet with a recommendation, the values to verify and one link to the final step. A big or irreversible step nobody
-ordered is held for you too, all of them in one `[big]` packet.
+An operating layer for Claude Code on a Mac: one Chief of Staff session watches your other sessions, a Production VP and
+a Communication VP come standard, you choose your own COOs through a guided interview, and cheap worker sessions do the
+work. This folder is the whole plugin: skills, commands, the cheap `coo-worker` agent, hooks, the `cos` command and job
+runner (`bin/`), templates, docs and the optional Workspace panel (`mods/`). It downloads no code and updates nothing by
+itself; Claude's plugin updater delivers new versions.
 
-The role instructions of the Chief of Staff plugin: the Chief of Staff, the Production VP, the Communication VP, the
-project COO and the Helm operating model, three commands and the cheap `coo-worker` agent.
+## Install
 
-## What the full install adds
+```
+/plugin marketplace add GutenGroup/chief-of-staff
+/plugin install chief-of-staff@chief-of-staff
+```
 
-The full install adds three autonomy hooks that enforce those stops: an ask gate (`PreToolUse` on
-`AskUserQuestion`), a stop guard (`Stop`) and a pushback catcher (`UserPromptSubmit`). They only deny and inform, never
-change permissions, fail open and stop when `~/.claude/cos-autonomy-off` exists. This edition has no hooks and no
-scripts; follow the rules in the skills by hand.
+## One setup so it runs unattended
 
-The scripts (the `cos` command, the job runner, the hooks and the optional Workspace panel) are installed from the main
-repository: https://github.com/GutenGroup/chief-of-staff#readme.
+Run `/chief-of-staff:permissions` once. It lists, by name, the exact commands the roles run (below), you say yes once, and
+it adds only those rules to the allow-list in your own `~/.claude/settings.json`. It changes no other setting and no other
+tool's files. Undo: `cos permissions --remove`. Without it the plugin works, but the app asks you to approve each command.
 
-Version 1.8.2. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+| Permission | What it lets the roles do |
+|---|---|
+| `python3 .../bin/cos.py` | the system's own command: status, ticks, jobs, lessons, precheck, init, runner install/remove |
+| `python3 .../bin/comms.py` | queue and read messages for the Communication VP |
+| `python3 .../bin/coo_lesson_check.py`, `coo_onboard.py`, `coo_knowledge_test.py`, `coo_weekly_review.py` | COO training and review files |
+| `python3 .../bin/jev.py` | optional: sends the text it is given to TypeSafe (typesafe.ai) for a decision; does nothing unless you set the TypeSafe key |
+| `Edit` / `Write` of `~/.claude/needs-input/**` and your data folder | the brief, state, lessons and charters the roles keep |
+
+Two hard stops always reach you: `[legal]` (signing, accepting terms, attesting) and `[money]` (paying, buying, moving
+money); a big or irreversible step nobody ordered is held for you too, as one `[big]` packet.
+
+## What is sent where
+
+Nothing leaves your computer except: (1) optional Jev decisions, only if you set the TypeSafe key, which send the short
+task text passed to `jev.py` to TypeSafe; (2) messages you or a COO queue for the Communication VP, which go only to the
+channels you configure. The hooks only deny and inform, fail open, and stop when `~/.claude/cos-autonomy-off` exists.
+
+Version 1.11.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/

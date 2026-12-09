@@ -4,17 +4,14 @@ How the Chief of Staff, the Production VP and the COOs keep running for weeks: w
 clear, which model and effort each job gets, and how the loops keep going. Every number here is a default you can
 change.
 
-## Bypass permissions mode
+## Unattended running: one setup
 
-The system is built to run unattended in **bypass permissions** mode, where sessions act without tool permission
-prompts. Turn it on yourself, either way:
-
-- pick it in the app's permission-mode picker, or
-- add `"permissions": {"defaultMode": "bypassPermissions"}` to your own `~/.claude/settings.json`.
-
-The plugin never changes your permission mode. In any other mode it still works, but each approval the app asks for
-stops that session. `cos status` and the Workspace panel show one line when a session is not in bypass mode. The
-hard stops, `[legal]`, `[money]` and `[big]`, reach you in every mode. See the [autonomy contract](AUTONOMY.md).
+Run `/chief-of-staff:permissions` once. It shows the exact commands the roles run (`cos permissions` lists them by name),
+you say yes once, and it adds only those rules to the allow-list in your own `~/.claude/settings.json`. After that the
+roles run unattended without a prompt for each command. It changes no other setting and never touches another tool's
+files; `cos permissions --remove` undoes it. Without the setup the system still works, but each command the app has not
+seen stops that session for an approval. `cos status` shows one line while sessions still run with prompts. The hard
+stops, `[legal]`, `[money]` and `[big]`, reach you always. See the [autonomy contract](AUTONOMY.md).
 
 ## Memory and clearing
 

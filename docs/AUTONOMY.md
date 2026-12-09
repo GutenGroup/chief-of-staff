@@ -1,18 +1,18 @@
 # The autonomy contract
 
-**Version:** 1.10.1
+**Version:** 1.11.0
 
 Chief of Staff is built to run unattended. Every role (the Chief of Staff, the VPs, the COOs and their workers) follows
 this contract by default. Nothing about acting on its own is opt-in. Every role skill points here; where a skill and
 this page disagree, this page wins.
 
-## Permission mode: bypass
+## Approvals: one guided setup
 
-The system is built to run in **bypass permissions** mode: sessions act without tool permission prompts. Turn it on
-yourself, in the app's permission-mode picker or with `"permissions": {"defaultMode": "bypassPermissions"}` in your own
-`~/.claude/settings.json`. The plugin never changes your permission mode; you do. In any other mode the system still
-works, but it stops for every approval the app asks for. `cos status` and the Workspace panel show one line when a
-session is not in bypass mode.
+The system is built to run unattended. Run `/chief-of-staff:permissions` once: it lists, by name, the exact commands the
+roles run, you say yes once, and it adds only those rules to the allow-list in your own `~/.claude/settings.json`. It
+changes nothing else, never edits another tool's settings, and `cos permissions --remove` undoes it. Without the setup the
+system still works but stops for each approval the app asks for; `cos status` and the Workspace panel show one line
+while sessions run with prompts.
 
 The stops below (section 2) always reach you, whatever the mode.
 
