@@ -52,15 +52,10 @@ class TestSetup(DeepBrainTestCase):
             area = root / company
             self.assertTrue((area / "RULES.md").exists())
             self.assertTrue((area / "DECISIONS.md").exists())
-            for name in (
-                "proposal.md",
-                "estimate.md",
-                "agreement.md",
-                "meeting-notes.md",
-                "client.md",
-                "person.md",
-            ):
-                self.assertTrue((area / "Templates" / name).exists())
+            self.assertFalse((area / "Templates").exists())
+            self.assertFalse((area / "Clients").exists())
+            self.assertFalse((area / "People").exists())
+            self.assertFalse((area / "Context").exists())
 
         cfg = dblib.load_config()
         self.assertIsNotNone(cfg)
@@ -84,8 +79,7 @@ class TestSetup(DeepBrainTestCase):
             "MANIFEST.md",
             "RULES.md",
             "DECISIONS.md",
-            "People",
-            "Notes",
+            "TREE.md",
             "Inbox",
             "Archive",
         }
@@ -94,6 +88,8 @@ class TestSetup(DeepBrainTestCase):
         self.assertFalse((personal / "Clients").exists())
         self.assertFalse((personal / "Projects").exists())
         self.assertFalse((personal / "Templates").exists())
+        self.assertFalse((personal / "People").exists())
+        self.assertFalse((personal / "Context").exists())
 
     def test_company_top_level_exact(self):
         self.run_setup(company=["Acme Co"])
@@ -104,31 +100,25 @@ class TestSetup(DeepBrainTestCase):
             "MANIFEST.md",
             "RULES.md",
             "DECISIONS.md",
-            "Clients",
-            "Projects",
-            "People",
-            "Templates",
+            "TREE.md",
             "Inbox",
             "Archive",
         }
         actual = {p.name for p in company.iterdir()}
         self.assertEqual(actual, expected)
 
-    def test_setup_with_first_client(self):
-        rc = self.run_setup(company=["Acme Co", "Beta LLC"], first_client="Globex")
-        self.assertEqual(rc, 0)
-
+    def test_setup_seeds_no_categories_and_is_idempotent(self):
+        self.run_setup(company=["Acme Co", "Beta LLC"])
         root = Path(dblib.default_brain_root())
-        client_dir = root / "Acme Co" / "Clients" / "Globex"
-        self.assertTrue(client_dir.is_dir())
-        self.assertTrue((client_dir / "_CLIENT.md").exists())
-        self.assertTrue((client_dir / "_STATE.md").exists())
-        for sub in ("meetings", "correspondence", "documents"):
-            self.assertTrue((client_dir / sub).is_dir())
-
-        self.assertFalse((root / "Beta LLC" / "Clients" / "Globex").exists())
-        self.assertFalse((root / "Personal" / "Clients").exists())
-
+        generated = {"START_HERE.md", "MANIFEST.md", "TREE.md"}
+        before = self.snapshot_tree(root, ignore_names=generated)
+        rc = self.run_setup(company=["Acme Co", "Beta LLC"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.snapshot_tree(root, ignore_names=generated), before)
+        for area in (root / "Personal", root / "Acme Co", root / "Beta LLC"):
+            self.assertFalse((area / "_CATEGORIES.md").exists())
+            self.assertFalse((area / "People").exists())
+            self.assertFalse((area / "Context").exists())
     def test_setup_idempotent(self):
         self.run_setup(company=["Acme Co", "Beta LLC"])
         root = Path(dblib.default_brain_root())

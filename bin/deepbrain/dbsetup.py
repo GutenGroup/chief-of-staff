@@ -32,28 +32,20 @@ from dblib import (
 
 
 def personal_area_tree() -> List[Tuple[str, str]]:
+    # No category folders are seeded: People/<Category> and Context/<Category>
+    # appear when the filer first sees a category in the user's own material.
     return [
         ("Inbox", "dir"),
         ("Inbox/processed", "dir"),
         ("Archive", "dir"),
-        ("Notes", "dir"),
-        ("People", "dir"),
     ]
 
 
 def company_area_tree() -> List[Tuple[str, str]]:
-    return [
-        ("Inbox", "dir"),
-        ("Inbox/processed", "dir"),
-        ("Archive", "dir"),
-        ("Clients", "dir"),
-        ("Projects", "dir"),
-        ("People", "dir"),
-        ("Templates", "dir"),
-    ]
+    return personal_area_tree()
 
 
-def plan_text(owner: str, companies: List[str], first_client: Optional[str], hooks: bool, jobs: bool, claude_md: bool) -> str:
+def plan_text(owner: str, companies: List[str], hooks: bool, jobs: bool, claude_md: bool) -> str:
     root = default_brain_root()
     lines = [
         "Deep Brain Setup Plan",
@@ -65,8 +57,6 @@ def plan_text(owner: str, companies: List[str], first_client: Optional[str], hoo
         f"LaunchAgents: {'on' if jobs else 'off'}",
         f"CLAUDE.md block: {'on' if claude_md else 'off'}",
     ]
-    if first_client and companies:
-        lines.append(f"First client: {first_client}")
     lines.extend([
         "",
         f"Brain root: {root}",
@@ -84,11 +74,7 @@ def plan_text(owner: str, companies: List[str], first_client: Optional[str], hoo
         lines.append(f"  {c}/RULES.md")
         lines.append(f"  {c}/DECISIONS.md")
     lines.append("")
-    lines.append("Templates copied into each Company/Templates:")
-    lines.append("  proposal.md, estimate.md, agreement.md, meeting-notes.md, client.md, person.md")
-    if first_client and companies:
-        lines.append("")
-        lines.append(f"First client folder: {companies[0]}/Clients/{first_client}/ with _CLIENT.md and _STATE.md")
+    lines.append("Categories: none seeded. People/<Category> and Context/<Category> appear when filing first needs them.")
     lines.append("")
     lines.append("LaunchAgents installed:")
     lines.append("  com.deepbrain.filing.plist (every 1800 s)")
@@ -333,37 +319,14 @@ def seed_company(area: Path, company: str, owner: str) -> None:
     tmpl = plugin_root() / "templates" / "deepbrain" / "company"
     seed_file(area / "RULES.md", tmpl / "RULES.md", {"{{OWNER}}": owner, "{{COMPANY}}": company})
     seed_file(area / "DECISIONS.md", tmpl / "DECISIONS.md", {"{{OWNER}}": owner, "{{COMPANY}}": company})
-    tmpl_dir = plugin_root() / "templates" / "deepbrain" / "company-templates"
-    dest_dir = area / "Templates"
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("proposal.md", "estimate.md", "agreement.md", "meeting-notes.md", "client.md", "person.md"):
-        copy_template(tmpl_dir / name, dest_dir / name, {"{{OWNER}}": owner, "{{COMPANY}}": company})
-
-
-def seed_first_client(area: Path, client: str, owner: str, company_name: str) -> None:
-    client_dir = area / "Clients" / client
-    for sub in ("meetings", "correspondence", "documents"):
-        (client_dir / sub).mkdir(parents=True, exist_ok=True)
-    subs = {"{{OWNER}}": owner, "{{COMPANY}}": company_name, "{{CLIENT}}": client}
-    today = today_iso()
-    if not (client_dir / "_CLIENT.md").exists():
-        write_frontmatter(client_dir / "_CLIENT.md", {
-            "type": "client",
-            "entity": client,
-            "timestamp": today,
-        }, f"# {client}\n\nClient record for {client}.\n")
-    if not (client_dir / "_STATE.md").exists():
-        write_frontmatter(client_dir / "_STATE.md", {
-            "type": "state",
-            "entity": client,
-            "timestamp": today,
-        }, f"# {client} — State\n\n- [ ] Initial setup completed.\n")
 
 
 def sample_note(personal: Path, owner: str) -> Path:
-    notes = personal / "Notes"
-    notes.mkdir(parents=True, exist_ok=True)
-    path = notes / "welcome-note.md"
+    archive = personal / "Archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    path = archive / "welcome-note.md"
+    if path.exists():
+        return path
     write_frontmatter(path, {
         "type": "note",
         "entity": owner,
@@ -410,7 +373,7 @@ def run_check() -> int:
 
 
 def run_plan(args: argparse.Namespace) -> int:
-    print(plan_text(args.owner, args.company, args.first_client, args.hooks, args.jobs, args.claude_md))
+    print(plan_text(args.owner, args.company, args.hooks, args.jobs, args.claude_md))
     if args.claude_md:
         diff = claude_md_diff()
         print("\nCLAUDE.md diff that would be applied (--claude-md yes):\n")
@@ -437,11 +400,9 @@ def run_setup(args: argparse.Namespace) -> int:
         return 1
     personal = Path(cfg["personal_dir"])
     seed_personal(personal, args.owner)
-    for i, c in enumerate(args.company):
+    for c in args.company:
         area = root / c
         seed_company(area, c, args.owner)
-        if args.first_client and i == 0:
-            seed_first_client(area, args.first_client, args.owner, c)
     if args.claude_md:
         update_claude_md()
     else:
@@ -483,7 +444,6 @@ def _yes_no(value: str) -> bool:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--owner", required=True, help="Owner full name")
     parser.add_argument("--company", action="append", default=[], help="Company name (repeatable)")
-    parser.add_argument("--first-client", default=None, help="Optional first client name")
     parser.add_argument("--hooks", type=_yes_no, default=False, help="Enable prompt/session hooks (yes|no)")
     parser.add_argument("--jobs", type=_yes_no, default=False, help="Install LaunchAgent jobs (yes|no)")
     parser.add_argument("--claude-md", type=_yes_no, default=False, help="Write the CLAUDE.md block (yes|no)")

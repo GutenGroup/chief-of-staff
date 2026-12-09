@@ -32,7 +32,7 @@ class TestMisc(DeepBrainTestCase):
         dblib.save_status(status)
 
         root = Path(dblib.default_brain_root())
-        brain_file = root / "Personal" / "Notes" / "keep.md"
+        brain_file = root / "Personal" / "Archive" / "keep.md"
         brain_file.write_text("stay\n", encoding="utf-8")
 
         rc = db.run_uninstall(self.make_args(yes=True))

@@ -106,7 +106,6 @@ class DeepBrainTestCase(unittest.TestCase):
         defaults = {
             "owner": "Alex",
             "company": ["Acme Co"],
-            "first_client": None,
             "apply": True,
             "hooks": False,
             "jobs": False,
@@ -119,7 +118,6 @@ class DeepBrainTestCase(unittest.TestCase):
         defaults = {
             "owner": "Alex",
             "company": ["Acme Co"],
-            "first_client": None,
             "hooks": False,
             "jobs": False,
             "claude_md": False,
@@ -217,7 +215,8 @@ class DeepBrainTestCase(unittest.TestCase):
 
                 today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 slug = re.sub(r"[^\w]+", "-", topic.lower()).strip("-")[:20] or "item"
-                dest_dir = area_path / "Clients" / client / typ
+                top = "People" if typ == "person" else "Context"
+                dest_dir = area_path / top / client
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 dest = dest_dir / (today + "-" + slug + ".md")
                 ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -233,7 +232,7 @@ class DeepBrainTestCase(unittest.TestCase):
                     line = "- " + today + ": " + decision + ". Why: from inbox"
                     write_frontmatter(dec, fm2, line + "\n" + body2)
 
-                rel = area_name + "/Clients/" + client + "/" + typ + "/" + dest.name
+                rel = area_name + "/" + top + "/" + client + "/" + dest.name
                 print("FILED: " + rel)
                 '''
             ).lstrip(),

@@ -16,6 +16,7 @@ import dbsetup
 import dbbuild
 import dbsearch
 import dbshare
+import dbrecal
 
 
 def run_status() -> int:
@@ -133,6 +134,9 @@ def main(argv: List[str] = None) -> int:
 
     sub.add_parser("status", help="Show status")
 
+    p_recal = sub.add_parser("recalibrate", help="Plan (or --apply) re-sorting notes and rebuilding the information tree")
+    p_recal.add_argument("--apply", action="store_true", help="Move the planned notes (plan only by default)")
+
     p_uninstall = sub.add_parser("uninstall", help="Uninstall plugin integration")
     p_uninstall.add_argument("--yes", action="store_true")
 
@@ -166,6 +170,12 @@ def main(argv: List[str] = None) -> int:
         return dbshare.run(args)
     if args.command == "status":
         return run_status()
+    if args.command == "recalibrate":
+        cfg = dblib.load_config()
+        if not cfg:
+            print("No Deep Brain config found. Run setup first.", file=sys.stderr)
+            return 1
+        return dbrecal.run_recalibrate(cfg, args.apply)
     if args.command == "uninstall":
         return run_uninstall(args)
     if args.command == "doctor":

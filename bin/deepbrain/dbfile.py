@@ -15,6 +15,7 @@ from dblib import (
     areas_from_config,
     atomic_write,
     config_dir,
+    today_iso,
     load_config,
     load_status,
     now_iso,
@@ -25,6 +26,7 @@ from dblib import (
 )
 
 import dbbuild
+import dbtree
 
 
 def _lock_path() -> Path:
@@ -99,12 +101,17 @@ def _build_prompt(
     prompt = ""
     if tmpl_path.exists():
         prompt = tmpl_path.read_text(encoding="utf-8")
+    learned = dbtree.read_categories(area_path)
+    known = "; ".join(
+        f"{c['name']} ({c['kind']})" for c in learned
+    ) or "none yet"
     context = [
         "",
         "---",
         f"BRAIN ROOT: {brain_root}",
         f"AREA: {area_name}",
         f"INBOX ITEM: {item_path.name}",
+        f"LEARNED CATEGORIES (read _CATEGORIES.md first; reuse a match before creating one): {known}",
         "",
         f"This item arrived in the {area_name} Inbox and must be filed only inside the {area_name} area.",
         "If this area is a Company, do not file it under Personal.",
@@ -255,6 +262,8 @@ def run(headless: bool = False) -> int:
                     continue
 
                 # Success
+                rel_filed = receipt.split(":", 1)[1].strip().split("/", 1)[1]
+                dbtree.record_from_receipt(area_path, rel_filed, today_iso())
                 dest = _archive_dest(archive, item)
                 shutil.move(str(item), str(dest))
 

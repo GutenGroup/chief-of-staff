@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import dbtree
 from dblib import (
     areas_from_config,
     atomic_write,
@@ -56,10 +57,25 @@ def title_from_path(path: Path) -> str:
 def gather_files(area_path: Path) -> List[Path]:
     files = []
     for p in sorted(area_path.rglob("*.md")):
-        if p.name in ("MANIFEST.md", "START_HERE.md"):
+        if p.name in ("MANIFEST.md", "START_HERE.md", "TREE.md"):
             continue
         files.append(p)
     return files
+
+
+def folder_table(area_path: Path) -> List[str]:
+    """Markdown lines describing every folder: purpose, file count, newest files."""
+    lines = [
+        "",
+        "## Folders",
+        "",
+        "| Folder | Purpose | Files | Newest |",
+        "|--------|---------|-------|--------|",
+    ]
+    for rel, count, newest, purpose in dbtree.build_manifest_folders(area_path):
+        newest_txt = ", ".join(newest) if newest else "-"
+        lines.append(f"| {rel}/ | {purpose} | {count} | {newest_txt} |")
+    return lines
 
 
 def build_manifest(area_path: Path, area_name: str, cfg: Dict[str, Any]) -> str:
@@ -74,9 +90,16 @@ def build_manifest(area_path: Path, area_name: str, cfg: Dict[str, Any]) -> str:
         "---",
         f"# {area_name} Manifest",
         "",
+        "Where to look for each question: TREE.md.",
+    ]
+    lines.extend(folder_table(area_path))
+    lines.extend([
+        "",
+        "## Files",
+        "",
         "| Path | Title | Date | Summary |",
         "|------|-------|------|---------|",
-    ]
+    ])
     for p in gather_files(area_path):
         rel = p.relative_to(area_path).as_posix()
         title = title_from_path(p)
@@ -186,6 +209,8 @@ def build_start_here(area_path: Path, area_name: str, cfg: Dict[str, Any], statu
         "",
         f"**Inbox:** {inbox} item(s)",
         "",
+        "**Where to look:** TREE.md (question -> folder). **What is where:** MANIFEST.md (every folder).",
+        "",
     ]
     if warning:
         lines.append(f"**Stale warning:** {warning}")
@@ -223,6 +248,7 @@ def build_area(area_path: Path, area_name: str, cfg: Dict[str, Any], status: Dic
     manifest = build_manifest(area_path, area_name, cfg)
     start = build_start_here(area_path, area_name, cfg, status)
     write_if_changed(area_path / "MANIFEST.md", manifest)
+    write_if_changed(area_path / "TREE.md", dbtree.build_tree_md(area_path, area_name))
     write_if_changed(area_path / "START_HERE.md", start)
 
 
