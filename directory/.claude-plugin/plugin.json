@@ -1,10 +1,9 @@
 {
   "name": "chief-of-staff",
-  "version": "1.8.2",
-  "description": "The Chief of Staff operating model for Claude Code as skills: one Chief of Staff session coordinates the others, a Production VP and a Communication VP come standard, one COO per project, and cheap worker agents do the work. Runs unattended in bypass permissions mode; only legal, money and big or irreversible steps reach you. Markdown edition; the full install with scripts and hooks is on GitHub.",
+  "version": "1.11.0",
+  "description": "Mac and Claude only. An operating layer for Claude Code: one Chief of Staff session watches every other session, a Production VP and a Communication VP come standard, you choose your own COOs through a guided interview, and cheap worker sessions do the work. Run one guided permissions setup (you say yes once) and it runs unattended: it decides and does the work itself, and only legal, money and big or irreversible decisions reach you, as ready-to-click packets.",
   "author": {
-    "name": "Guten Group",
-    "url": "https://guten.group/ai/chief-of-staff/"
+    "name": "Guten Group"
   },
   "homepage": "https://guten.group/ai/chief-of-staff/",
   "repository": "https://github.com/GutenGroup/chief-of-staff",
@@ -17,6 +16,15 @@
     "productivity",
     "agents"
   ],
+  "userConfig": {
+    "typesafe_api_key": {
+      "type": "string",
+      "title": "TypeSafe API key",
+      "description": "Optional. Turns on Jev decisions (route, effort, safe, retry). Get a key at typesafe.ai. Stored as a sensitive value.",
+      "sensitive": true,
+      "default": ""
+    }
+  },
   "icon": "assets/icon.png",
   "privacyPolicyUrl": "https://guten.group/privacy/"
 }

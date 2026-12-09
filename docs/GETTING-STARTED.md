@@ -40,9 +40,9 @@ Restart the app. On the next session start the plugin creates:
 
 No COOs yet: you choose those next.
 
-**Permission mode.** Bypass permissions mode is recommended: it lets sessions use tools without permission prompts. To
-turn it off, pick another mode in the app's permission-mode picker (or remove `"defaultMode": "bypassPermissions"` from
-your `~/.claude/settings.json`); the system keeps working but stops for each approval.
+**Approvals.** Run `/chief-of-staff:permissions` once: it shows the exact commands the roles run, you say yes once, and
+it adds them to the allow-list in your own `~/.claude/settings.json`, so the roles stop asking. `cos permissions --remove`
+undoes it; without it the system keeps working but stops for each approval.
 
 ## 2. Start the Chief of Staff
 

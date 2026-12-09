@@ -5,7 +5,7 @@ description: The CEO seat (optional). The Integrator under the owner or owners, 
 
 # CEO
 
-**Version:** 1.10.1
+**Version:** 1.11.0
 
 Optional seat. The chart and who may overrule whom: `$COS/docs/ORG.md` (`$COS` = `~/.claude/chief-of-staff`).
 Autonomy contract: `$COS/docs/AUTONOMY.md`; its hard stops bind this seat like every other, and it wins over this skill

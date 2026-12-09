@@ -4,16 +4,16 @@
 for. We recommend an always-on Mac mini in your office with as much memory as Apple offers (checked on apple.com
 2026-12-08: Mac mini with M5 Pro and 64 GB). Anything else is not supported or optimized.
 
-**Built to run unattended.** The plugin is designed for Claude Code in **bypass permissions** mode: sessions act without
-permission prompts. You turn that mode on yourself; the plugin never changes it. Only the hard stops, `[legal]`
+**Built to run unattended.** Run `/chief-of-staff:permissions` once: it lists the exact commands the roles run, you say
+yes once, and it adds them to the allow-list in your own `~/.claude/settings.json`. After that the roles run those
+commands without asking again; nothing else is changed. Only the hard stops, `[legal]`
 (signing, accepting terms), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not
 order, in one packet), reach you, each as a ready-to-act packet.
 Everything else the system researches, decides and does, then reports with an undo line. Full contract:
 [docs/AUTONOMY.md](docs/AUTONOMY.md).
 
-Bypass mode lets sessions use tools without permission prompts; to turn it off, pick another mode in the app's
-permission-mode picker (or remove `"defaultMode": "bypassPermissions"` from your `~/.claude/settings.json`), and the
-system keeps working but stops for each approval. Bypass stays the recommended mode.
+Without that one setup the system still works, but the app asks you to approve each command. To undo the setup, run
+`cos permissions --remove`.
 
 `cos precheck` that is cut short prints INCOMPLETE and the ask gate refuses it.
 
@@ -148,7 +148,7 @@ We keep Chief of Staff autonomous on purpose, to make Claude and ChatGPT better 
 Anthropic's plugin directory refused v1.7.1 by automatic policy check, for reasons that include:
 
 - it pushes, sends and acts without asking before each step
-- it runs in a no-prompts (bypass) mode
+- it asked for no approvals while running
 - it lets other sessions' and people's messages steer a session
 
 Its directory policy also limits reading chat history.

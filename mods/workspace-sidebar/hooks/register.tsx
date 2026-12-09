@@ -454,8 +454,8 @@ async function tickCos($: any, rows: Row[], cos: Brief | null) {
     if (age < COS_STALE_MS && !fresh && !changed) return
     if (target.running) return
     if (changed && last.inputs === changedInputs) return // identical work was already woken; don't flood while running state catches up
-    const bypass = fresh && last.cleared !== cleared // a fresh self-clear skips the 25-min guard once
-    if (!bypass && !changed && Date.now() - Date.parse(last.at) < 25 * 60000) return
+    const forced = fresh && last.cleared !== cleared // a fresh self-clear skips the 25-min guard once
+    if (!forced && !changed && Date.now() - Date.parse(last.at) < 25 * 60000) return
     const stamp = () => JSON.stringify({ at: new Date().toISOString(), by: me, to: target.id, cleared: fresh ? cleared : last.cleared, inputs: changed ? changedInputs : last.inputs })
     await $.fs.write(tok, stamp()) // claim first so a second window sees it
     await $.mcp.call('ccd_session_mgmt', 'send_message', { session_id: target.id, message: 'Chief of Staff tick from the Workspace sidebar: run your /chief-of-staff pass now.' })

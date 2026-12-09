@@ -102,10 +102,8 @@ def markdown_tree(dest):
 
 README = """# Chief of Staff (Markdown edition)
 
-**Built to run unattended in bypass permissions mode.** Sessions act without permission prompts; you turn that mode on
-yourself (the app's permission-mode picker, or `"permissions": {{"defaultMode": "bypassPermissions"}}` in your own
-`~/.claude/settings.json`). To turn it off, pick another mode; sessions then stop for each approval. This plugin never
-changes your permission mode. The hard stops always reach you, in any mode: `[legal]` (signing, accepting terms,
+**Built to run unattended.** The full install has one guided permissions setup (`/chief-of-staff:permissions`): you say
+yes once and the roles stop asking. This plugin never changes your settings by itself. The hard stops always reach you, in any mode: `[legal]` (signing, accepting terms,
 attesting), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not order, in one
 packet). Each arrives as a ready packet with a recommendation and the values to verify.
 
