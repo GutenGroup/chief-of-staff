@@ -128,6 +128,7 @@ def main(argv: List[str] = None) -> int:
 
     p_file = sub.add_parser("file", help="File inbox items")
     p_file.add_argument("--headless", action="store_true")
+    p_file.add_argument("--json", action="store_true", help="print one JSON summary line on stdout")
 
     p_share = sub.add_parser("share", help="Share a Personal file")
     dbshare.add_arguments(p_share)
@@ -162,7 +163,7 @@ def main(argv: List[str] = None) -> int:
     if args.command == "file":
         try:
             import dbfile
-            return dbfile.run(args.headless)
+            return dbfile.run(args.headless, args.json)
         except ImportError:
             print("Filing module not yet available (stage B).", file=sys.stderr)
             return 1
