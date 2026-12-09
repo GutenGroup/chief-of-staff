@@ -1,6 +1,6 @@
 {
   "name": "chief-of-staff",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Mac and Claude only. An operating layer for Claude Code: one Chief of Staff session watches every other session, a Production VP and a Communication VP come standard, you choose your own COOs through a guided interview, and cheap worker sessions do the work. Run one guided permissions setup (you say yes once) and it runs unattended: it decides and does the work itself, and only legal, money and big or irreversible decisions reach you, as ready-to-click packets.",
   "author": {
     "name": "Guten Group"

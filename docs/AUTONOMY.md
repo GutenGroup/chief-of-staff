@@ -1,20 +1,24 @@
 # The autonomy contract
 
-**Version:** 1.11.0
+**Version:** 1.12.0
 
 Chief of Staff is built to run unattended. Every role (the Chief of Staff, the VPs, the COOs and their workers) follows
-this contract by default. Nothing about acting on its own is opt-in. Every role skill points here; where a skill and
-this page disagree, this page wins.
+this contract when autonomy is on. Every role skill points here; where a skill and this page disagree, this page wins.
 
-## Approvals: one guided setup
+## The autonomy switch
 
-The system is built to run unattended. Run `/chief-of-staff:permissions` once: it lists, by name, the exact commands the
-roles run, you say yes once, and it adds only those rules to the allow-list in your own `~/.claude/settings.json`. It
-changes nothing else, never edits another tool's settings, and `cos permissions --remove` undoes it. Without the setup the
-system still works but stops for each approval the app asks for; `cos status` and the Workspace panel show one line
-while sessions run with prompts.
+`autonomy: on|off` in your own `~/.claude/cos-config.yaml` decides whether the roles act on their own. `cos autonomy on`
+and `cos autonomy off` change that one line, and `cos status` shows the state. The GitHub install ships `on`; the
+Claude directory install ships `off`.
 
-The stops below (section 2) always reach you, whatever the mode.
+- **off:** the roles ask you before any push, merge, send, delete or access change, and the three autonomy hooks do
+  nothing. Everything else works the same.
+- **on:** everything below applies exactly as written: the roles decide and act, and only the hard stops reach you.
+
+Your permission mode is yours to set in Claude Code; this plugin never changes it or any other setting of yours. When
+your sessions run with prompts, `cos status` shows one line.
+
+The stops below (section 2) always reach you, whatever the setting.
 
 ## 1. The default loop
 

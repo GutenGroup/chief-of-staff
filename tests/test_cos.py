@@ -796,10 +796,7 @@ class CosTest(unittest.TestCase):
         self.assertFalse(pb.newer_installed(link, new))
 
 
-class PermissionsSetupTest(CosTest):
-    def settings(self):
-        return os.path.join(self.home, ".claude", "settings.json")
-
+class RunnerTest(CosTest):
     def test_runner_install_writes_one_plist_and_remove_deletes_it(self):
         env_skip = {"COS_NO_LAUNCHD": "1"}
         os.environ.update(env_skip)
@@ -824,44 +821,6 @@ class PermissionsSetupTest(CosTest):
         self.assertIn("no Edit/Write rule is added", r.stdout)
         self.assertNotIn("Write(~/**)", r.stdout)
         self.assertNotIn("Write(%s/**)" % self.home, r.stdout)
-
-    def test_list_changes_nothing(self):
-        r = self.run_cos("permissions")
-        self.assertIn("python3 ~/.claude/chief-of-staff/bin/cos.py:*", r.stdout)
-        self.assertIn("TypeSafe", r.stdout)
-        self.assertFalse(os.path.exists(self.settings()))
-
-    def test_apply_adds_only_named_rules_and_keeps_the_rest(self):
-        with open(self.settings(), "w") as f:
-            json.dump({"model": "opus", "permissions": {"allow": ["Bash(ls:*)"], "defaultMode": "default"}}, f)
-        self.run_cos("permissions", "--apply")
-        data = json.load(open(self.settings()))
-        self.assertEqual(data["model"], "opus")
-        self.assertEqual(data["permissions"]["defaultMode"], "default")
-        self.assertIn("Bash(ls:*)", data["permissions"]["allow"])
-        self.assertIn("Bash(python3 ~/.claude/chief-of-staff/bin/cos.py:*)", data["permissions"]["allow"])
-        self.assertFalse([r for r in data["permissions"]["allow"] if r.startswith("Bash(rm") or "bypass" in r.lower()])
-        again = self.run_cos("permissions", "--apply")
-        self.assertIn("added 0 rule(s)", again.stdout)
-
-    def test_remove_undoes_it_and_apply_refuses_bad_json(self):
-        self.run_cos("permissions", "--apply")
-        self.run_cos("permissions", "--remove")
-        self.assertEqual(json.load(open(self.settings()))["permissions"]["allow"], [])
-        with open(self.settings(), "w") as f:
-            f.write("{not json")
-        r = self.run_cos("permissions", "--apply", ok=False)
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual(open(self.settings()).read(), "{not json")
-
-    def test_apply_writes_through_a_symlinked_settings_file(self):
-        real = os.path.join(self.home, "real-settings.json")
-        with open(real, "w") as f:
-            f.write("{}")
-        os.symlink(real, self.settings())
-        self.run_cos("permissions", "--apply")
-        self.assertTrue(os.path.islink(self.settings()))
-        self.assertIn("permissions", json.load(open(real)))
 
 
 if __name__ == "__main__":

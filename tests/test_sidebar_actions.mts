@@ -177,7 +177,7 @@ test('permission line: one line unless the Chief of Staff session is in bypass',
   const modes = { [SID]: { mode: 'default', at: '2026-11-27T10:00:00Z' }, other: { mode: 'bypassPermissions', at: '' } }
   assert.equal(permissionLine(modes, SID), PROMPTS_LINE)
   assert.equal(permissionLine(modes, SID.replace(/^local_/, '')), PROMPTS_LINE) // id with or without the prefix
-  assert.equal(PROMPTS_LINE, 'running with prompts: run /chief-of-staff:permissions once to stop the approval prompts')
+  assert.equal(PROMPTS_LINE, 'running with prompts: the app asks before each command you have not allowed')
   assert.equal(permissionLine({ [SID]: { mode: 'bypassPermissions' } }, SID), '')
   assert.equal(permissionLine(modes, 'local_missing'), '') // no entry: nothing
   assert.equal(permissionLine(null, SID), '') // no file: nothing
