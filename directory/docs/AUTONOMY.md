@@ -1,6 +1,6 @@
 # The autonomy contract
 
-**Version:** 1.12.0
+**Version:** 1.12.1
 
 Chief of Staff is built to run unattended. Every role (the Chief of Staff, the VPs, the COOs and their workers) follows
 this contract when autonomy is on. Every role skill points here; where a skill and this page disagree, this page wins.

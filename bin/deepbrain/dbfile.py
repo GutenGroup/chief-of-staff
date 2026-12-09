@@ -190,6 +190,8 @@ def run(headless: bool = False) -> int:
         status.setdefault("file_attempts", {})
         brain_root = Path(cfg["brain_root"])
         any_work = False
+        filed = 0
+        failures = []
 
         for area_name, area_path in areas_from_config(cfg):
             inbox = area_path / "Inbox"
@@ -248,6 +250,8 @@ def run(headless: bool = False) -> int:
                 if not receipt or not _verify_receipt(receipt, brain_root):
                     status["file_attempts"][key] = attempts + 1
                     any_work = True
+                    said = (result.stdout or result.stderr or "").strip().replace("\n", " ")[:200]
+                    failures.append("%s: claude exited %s without a valid receipt (%s)" % (item.name, result.returncode, said or "no output"))
                     continue
 
                 # Success
@@ -272,16 +276,22 @@ def run(headless: bool = False) -> int:
 
                 status["file_attempts"].pop(key, None)
                 any_work = True
+                filed += 1
 
         status["last_filing"] = now_iso()
         save_status(status)
 
-        if any_work:
-            print("Filing complete; rebuilding manifests.")
+        if failures:
+            print("Filed %d, failed %d:" % (filed, len(failures)), file=sys.stderr)
+            for f in failures:
+                print("  " + f, file=sys.stderr)
+        elif any_work:
+            print("Filing complete (%d filed); rebuilding manifests." % filed)
         else:
             print("Nothing to file.")
 
-        return dbbuild.run()
+        rc = dbbuild.run()
+        return 1 if failures else rc
     finally:
         _release_lock()
 

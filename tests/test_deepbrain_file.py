@@ -77,7 +77,7 @@ class TestFile(DeepBrainTestCase):
 
         for i in range(1, 5):
             rc = dbfile.run(headless=True)
-            self.assertEqual(rc, 0)
+            self.assertEqual(rc, 1 if i <= 3 else 0)
             status = dblib.load_status()
             attempts = status.get("file_attempts", {}).get(str(bad), 0)
             failed = (bad.parent / (bad.name + ".failed")).exists()
@@ -93,3 +93,19 @@ class TestFile(DeepBrainTestCase):
                 self.assertTrue(failed)
 
         self.assertTrue(bad.exists())
+
+    def test_failed_claude_run_is_reported_not_called_success(self):
+        import io
+        from unittest import mock
+        stub = self.tmpdir / "login_stub.py"
+        stub.write_text("import sys\nprint('Not logged in · Please run /login')\nsys.exit(1)\n", encoding="utf-8")
+        root = Path(dblib.default_brain_root())
+        inbox = root / "Personal" / "Inbox" / "x.md"
+        inbox.write_text("Client: Acme Co\nTopic: t\nType: notes\nDecision: d\n", encoding="utf-8")
+        self.age_item(inbox)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"DEEP_BRAIN_CLAUDE": "python3 " + str(stub)}), mock.patch("sys.stderr", err):
+            rc = dbfile.run(headless=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("Not logged in", err.getvalue())
+        self.assertTrue(inbox.exists())

@@ -24,7 +24,8 @@ def plugin_root() -> Path:
 
 
 def config_dir() -> Path:
-    return Path.home() / ".deep-brain"
+    override = os.environ.get("DEEP_BRAIN_CONFIG_DIR")
+    return Path(override).expanduser() if override else Path.home() / ".deep-brain"
 
 
 def config_path() -> Path:
