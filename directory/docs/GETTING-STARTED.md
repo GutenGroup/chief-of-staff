@@ -40,9 +40,9 @@ Restart the app. On the next session start the plugin creates:
 
 No COOs yet: you choose those next.
 
-**Approvals.** Run `/chief-of-staff:permissions` once: it shows the exact commands the roles run, you say yes once, and
-it adds them to the allow-list in your own `~/.claude/settings.json`, so the roles stop asking. `cos permissions --remove`
-undoes it; without it the system keeps working but stops for each approval.
+**Autonomy.** Run `cos autonomy on` to let the roles act on their own (the GitHub install starts on, the Claude directory
+install starts off and asks first). Set your Claude Code permission mode yourself for fewer prompts; the plugin never
+changes it.
 
 ## 2. Start the Chief of Staff
 

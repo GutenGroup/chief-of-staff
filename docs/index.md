@@ -41,3 +41,4 @@ Built and tuned for a product studio running several products (a COO per product
 Inside Claude Code, ask `/cos-help <your question>`.
 
 Source and issues: [github.com/GutenGroup/chief-of-staff](https://github.com/GutenGroup/chief-of-staff) · MIT license
+- [Deep Brain](DEEP-BRAIN.md): your own Dropbox brain every Claude session reads first

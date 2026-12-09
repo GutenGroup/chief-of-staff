@@ -206,7 +206,7 @@ class PrecheckTest(unittest.TestCase):
 
     def test_status_prompts_line_and_bypass(self):
         r = self.cos("status")
-        self.assertIn("running with prompts: run /chief-of-staff:permissions once to stop the approval prompts", r.stdout)
+        self.assertIn("running with prompts: the app asks before each command you have not allowed", r.stdout)
         self.assertIn("autonomy: on", r.stdout)
         self.assertIn("autonomy scope: roles", r.stdout)
         self.put(os.path.join(self.home, ".claude", "settings.json"), json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}))

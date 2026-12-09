@@ -185,8 +185,7 @@ Installed Chief of Staff $(cat "$REPO/VERSION").
 The Production VP and the Communication VP come standard (charters and five training files are in place).
 Your COOs are yours to choose: the Chief of Staff guides you through it on its first run.
 
-Run  cos permissions  to see the exact commands the roles use. Say yes once with  cos permissions --apply  and they are
-added to the allow-list in your own ~/.claude/settings.json, so the roles stop asking. Undo: cos permissions --remove.
+Autonomy is your switch: cos autonomy on|off (autonomy: on|off in ~/.claude/cos-config.yaml). Nothing else of yours is changed.
 
 First run:
   1. Restart the Claude desktop app so it loads the Workspace panel (enable "workspace-sidebar" if asked).

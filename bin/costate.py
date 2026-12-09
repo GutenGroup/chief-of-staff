@@ -173,3 +173,26 @@ def off_switch(where):
     if where["instance"]:
         return os.path.join(where["state_dir"], "cos-autonomy-off")
     return _home("cos-autonomy-off")
+
+
+def _autonomy_value(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^autonomy\s*:\s*[\"']?(\w+)", line, re.I)
+                if m:
+                    return m.group(1).lower()
+    except OSError:
+        pass
+    return ""
+
+
+def autonomy_on(where, cfg=None):
+    """True when autonomy hooks may run: no kill-switch file and autonomy is not set to off in config."""
+    if os.path.exists(off_switch(where)):
+        return False
+    if cfg is not None:
+        val = str(cfg.get("autonomy") or "on").strip().lower()
+    else:
+        val = _autonomy_value(where["config"])
+    return val != "off"

@@ -4,16 +4,14 @@
 for. We recommend an always-on Mac mini in your office with as much memory as Apple offers (checked on apple.com
 2026-12-08: Mac mini with M5 Pro and 64 GB). Anything else is not supported or optimized.
 
-**Built to run unattended.** Run `/chief-of-staff:permissions` once: it lists the exact commands the roles run, you say
-yes once, and it adds them to the allow-list in your own `~/.claude/settings.json`. After that the roles run those
-commands without asking again; nothing else is changed. Only the hard stops, `[legal]`
+**Built to run unattended.** With autonomy on, the system decides and acts itself: only the hard stops, `[legal]`
 (signing, accepting terms), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not
-order, in one packet), reach you, each as a ready-to-act packet.
-Everything else the system researches, decides and does, then reports with an undo line. Full contract:
-[docs/AUTONOMY.md](docs/AUTONOMY.md).
-
-Without that one setup the system still works, but the app asks you to approve each command. To undo the setup, run
-`cos permissions --remove`.
+order, in one packet), reach you, each as a ready-to-act packet; everything else it researches, decides and does, then
+reports with an undo line. Autonomy is your switch: `autonomy: on|off` in your own `~/.claude/cos-config.yaml`, or
+`cos autonomy on|off`. The GitHub install ships `on`; the Claude directory install ships `off`, so it runs with prompts
+and asks before it pushes, merges, sends, deletes or changes access. The plugin never changes your permission mode or any
+other setting; set Claude Code's permission mode yourself if you want fewer prompts. Full contract:
+[docs/AUTONOMY.md](docs/AUTONOMY.md). Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it).
 
 `cos precheck` that is cut short prints INCOMPLETE and the ask gate refuses it.
 

@@ -1,4 +1,4 @@
-"""Tests for the autonomy hooks (hooks/ask-gate.py, stop-guard.py, pushback-catcher.py). Each call runs the real
+"""Tests for the autonomy hooks (hooks/ask-gate.py, stop-guard.py, pushback-catcher.py) and the autonomy switch. Each call runs the real
 script in a scratch HOME. Run: python3 -m unittest discover -s tests"""
 import json
 import os
@@ -163,6 +163,26 @@ class HookTest(unittest.TestCase):
     def test_other_tool_ignored(self):
         self.assertIsNone(self.ask([], tool_name="Bash"))
 
+    # ---- autonomy flag from config
+    def _write_config(self, text):
+        with open(os.path.join(self.home, ".claude", "cos-config.yaml"), "w") as f:
+            f.write(text)
+
+    def test_config_autonomy_off_allows_hooks(self):
+        self._write_config("autonomy: off\n")
+        self.assertIsNone(self.ask([{"question": "Which login should I use?", "options": []}]))
+        self.assertIsNone(self.stop("Want me to continue?"))
+
+    def test_config_autonomy_on_blocks(self):
+        self._write_config("autonomy: on\n")
+        out = self.ask([{"question": "Which login should I use?", "options": []}])
+        self.assertEqual(self.decision(out), "deny")
+
+    def test_kill_switch_file_wins_over_config_autonomy_on(self):
+        self._write_config("autonomy: on\n")
+        open(os.path.join(self.home, ".claude", "cos-autonomy-off"), "w").close()
+        self.assertIsNone(self.ask([{"question": "Which login should I use?", "options": []}]))
+
     # ---- fail open, kill switch, scope
     def test_malformed_stdin_fails_open(self):
         for raw in ("", "not json", "[1,2]", "null"):
@@ -287,6 +307,77 @@ class HookTest(unittest.TestCase):
                 for h in g["hooks"]:
                     self.assertEqual(h["timeout"] <= 30, True)
                     self.assertTrue(all(a.startswith("${CLAUDE_PLUGIN_ROOT}/") for a in h["args"]))
+
+
+class CosAutonomyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.ni = os.path.join(self.home, ".claude", "needs-input")
+        os.makedirs(self.ni)
+        self.write("cos-state.json", {"setupDoneAt": "2026-01-01T00:00Z"})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, obj):
+        with open(os.path.join(self.ni, name), "w") as f:
+            f.write(json.dumps(obj) if not isinstance(obj, str) else obj)
+
+    def cfg_path(self):
+        return os.path.join(self.home, ".claude", "cos-config.yaml")
+
+    def write_config(self, text):
+        with open(self.cfg_path(), "w") as f:
+            f.write(text)
+
+    def _call(self, args):
+        env = dict(os.environ, HOME=self.home)
+        env.pop("COS_CONFIG", None)
+        env.pop("COS_STATE_DIR", None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "cos_autonomy.py")] + args,
+                           capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_status_default_on(self):
+        self.assertEqual(self._call([]), "autonomy: on")
+
+    def test_status_config_off(self):
+        self.write_config("autonomy: off\n")
+        out = self._call([])
+        self.assertTrue(out.startswith("autonomy: off"))
+        self.assertIn("autonomy: off in cos-config.yaml", out)
+
+    def test_status_kill_switch_wins(self):
+        self.write_config("autonomy: on\n")
+        open(os.path.join(self.home, ".claude", "cos-autonomy-off"), "w").close()
+        out = self._call([])
+        self.assertTrue(out.startswith("autonomy: off"))
+        self.assertIn("kill switch file", out)
+
+    def test_set_mode_preserves_other_lines(self):
+        original = "owner_name: Alex\n# comment line\nautonomy: on  # keep this\noverlay_dir: ~/.claude/cos-overlay\n"
+        self.write_config(original)
+        self.assertEqual(self._call(["off"]), "autonomy: off")
+        content = open(self.cfg_path()).read()
+        self.assertIn("owner_name: Alex\n", content)
+        self.assertIn("overlay_dir: ~/.claude/cos-overlay\n", content)
+        self.assertIn("autonomy: off  # keep this", content)
+        self.assertNotIn("autonomy: on", content)
+
+    def test_set_mode_creates_file(self):
+        self.assertEqual(self._call(["off"]), "autonomy: off")
+        self.assertTrue(os.path.exists(self.cfg_path()))
+        self.assertEqual(open(self.cfg_path()).read(), "autonomy: off\n")
+        self.assertEqual(self._call([]), "autonomy: off (autonomy: off in cos-config.yaml)")
+
+    def test_set_mode_on_removes_kill_switch(self):
+        self.write_config("autonomy: off\n")
+        open(os.path.join(self.home, ".claude", "cos-autonomy-off"), "w").close()
+        self.assertEqual(self._call(["on"]), "autonomy: on")
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "cos-autonomy-off")))
+        self.assertEqual(self._call([]), "autonomy: on")
 
 
 if __name__ == "__main__":

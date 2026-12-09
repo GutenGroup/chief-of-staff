@@ -5,9 +5,11 @@ description: Helm is the operating model behind the Chief of Staff: the owner se
 
 # Helm
 
-**Version:** 1.11.0
+**Version:** 1.12.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
+
+**Autonomy switch.** Run `python3 ~/.claude/chief-of-staff/bin/cos.py status` once per session. When it prints `autonomy: off`, the owner has not switched autonomy on: ask the owner before any push, merge, send, delete or access change, and read the autonomy rules in this skill and in the autonomy contract as what you do once it is on. When it prints `autonomy: on`, follow them as written. The owner switches it with `cos autonomy on` or `autonomy: on` in their own `~/.claude/cos-config.yaml`.
 
 Rules in one line each:
 - The owner sets direction; agents run it; people are enabled by agents.

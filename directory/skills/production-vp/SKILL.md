@@ -5,9 +5,11 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 # Production VP
 
-**Version:** 1.11.0
+**Version:** 1.12.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
+
+**Autonomy switch.** Run `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py status` once per session. When it prints `autonomy: off`, the owner has not switched autonomy on: ask the owner before any push, merge, send, delete or access change, and read the autonomy rules in this skill and in the autonomy contract as what you do once it is on. When it prints `autonomy: on`, follow them as written. The owner switches it with `cos autonomy on` or `autonomy: on` in their own `~/.claude/cos-config.yaml`.
 
 Every install has one Production VP. The installer sets up its folder (`Context/Production_VP/` under the data folder)
 with the same five training files as a COO; the Chief of Staff starts it once there is at least one product COO. Load

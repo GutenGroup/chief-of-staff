@@ -5,11 +5,13 @@ description: A shared Chief of Staff for a company or a department, directed by 
 
 # Shared Chief of Staff
 
-**Version:** 1.11.0
+**Version:** 1.12.0
 
 One instance, several principals, one context. The design and its limits: `$COS/docs/SHARED-INSTANCE.md`
 (`$COS` = `~/.claude/chief-of-staff`). Read the `chief-of-staff` skill and `$COS/docs/AUTONOMY.md` (section 10 is the
 instance variant and wins here). All commands are `python3 $COS/bin/cos.py shared ...` (`cos shared --help`).
+
+**Autonomy switch.** Run `python3 ~/.claude/chief-of-staff/bin/cos.py status` once per session. When it prints `autonomy: off`, the owner has not switched autonomy on: ask the owner before any push, merge, send, delete or access change, and read the autonomy rules in this skill and in the autonomy contract as what you do once it is on. When it prints `autonomy: on`, follow them as written. The owner switches it with `cos autonomy on` or `autonomy: on` in their own `~/.claude/cos-config.yaml`.
 
 An instance renamed to CEO (its session titled `... CEO`) loads the `ceo` skill as well. Everything here still applies
 to the instance and wins where the two differ.

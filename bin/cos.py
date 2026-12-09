@@ -38,8 +38,9 @@ Setup and housekeeping
                                     --answers-link (claude://, codex:// or https://). Without both, no page is written
   cos.py answers-to [--answers-to T --answers-link URL]
                                     print that line for a dialog, card or packet; exit 2 when it cannot be known
+  cos.py permissions [--apply|--remove]  OPTIONAL: list the named permissions the roles use; --apply adds them to YOUR allow-list after you say yes once
+  cos.py autonomy [on|off]          show or set the autonomy switch in your own cos-config.yaml (off = roles ask first)
   cos.py runner install|remove      install or remove the background job runner (macOS launchd, every 5 minutes)
-  cos.py permissions [--apply|--remove]  list the named permissions the roles use; --apply adds them to YOUR allow-list after you say yes once
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
@@ -479,7 +480,7 @@ def jev_key_present():
 DECIDED_MAX = 12  # same limit as the Workspace panel
 # Modes in which the app asks before each command; any other mode asks nothing, so no line is shown.
 PROMPT_MODES = ("default", "plan", "acceptEdits")
-PROMPTS_LINE = "running with prompts: run /chief-of-staff:permissions once to stop the approval prompts"
+PROMPTS_LINE = "running with prompts: the app asks before each command you have not allowed"
 
 
 def _read_json(path, default=None):
@@ -544,9 +545,13 @@ def cmd_status():
     if mode in PROMPT_MODES:
         print(PROMPTS_LINE)
     switch = C.costate.off_switch(C.WHERE)
-    print("autonomy: %s (kill switch %s)\nautonomy scope: %s" % (
-        "off" if os.path.exists(switch) else "on", switch.replace(HOME, "~", 1),
-        C.CONFIG.get("autonomy_scope") or "roles"))
+    import cos_autonomy
+    a_mode, a_why = cos_autonomy.state(C.WHERE, C.CONFIG)
+    print("autonomy: %s (%s; kill switch %s)\nautonomy scope: %s" % (
+        a_mode, a_why, switch.replace(HOME, "~", 1), C.CONFIG.get("autonomy_scope") or "roles"))
+    if a_mode == "off":
+        print("autonomy is off: roles ask the owner before pushing, merging, sending, deleting or changing access; "
+              "turn it on with `cos autonomy on`")
     try:
         ver = open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "VERSION")).read().strip()
         print("version: %s" % ver)
@@ -1811,10 +1816,13 @@ def main(argv):
         if cmd == "codex-schedule":
             return cos_codex.cmd_schedule(rest)
         return cos_codex.cmd_sync(role_rows(), VP_SKILLS, rest)
-    if cmd == "runner":
-        return cmd_runner(rest)
     if cmd == "permissions":
         return cmd_permissions(rest)
+    if cmd == "autonomy":
+        import cos_autonomy
+        return cos_autonomy.main(rest)
+    if cmd == "runner":
+        return cmd_runner(rest)
     if cmd == "layout":
         return cmd_layout()
     if cmd == "sidebar":

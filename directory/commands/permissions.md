@@ -1,5 +1,5 @@
 ---
-description: One-time setup so the roles run unattended: shows the exact commands, you say yes once
+description: Optional: add the commands the roles run to your own allow-list, after you say yes once
 ---
 Run `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py permissions` and show the owner the named list it prints, word for word.
 Ask one AskUserQuestion dialog: "Add these permissions to your own settings so the roles stop asking?" with options
