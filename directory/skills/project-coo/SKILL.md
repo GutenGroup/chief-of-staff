@@ -143,6 +143,13 @@ delegate and append to the same project report file.
 7. Self-check before and after the report line: `python3 ${CLAUDE_PLUGIN_ROOT}/bin/coo_lesson_check.py <Project>`.
    A violation means the line repeats a logged mistake: rewrite it and log why.
 
+**Action items.** Every pass, in this order:
+1. **Capture** every promise, meeting action and ask the same turn, with owner, due date and source:
+   `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py actions <Project> add "<what>" --owner <who> --due YYYY-MM-DD --src "<message id or file>"`.
+2. **Close with evidence only** (message id, sha, live link): `cos.py actions <Project> done <id> "<evidence>"`.
+3. **Run** `cos.py actions <Project> list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
+   moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
+
 **Jev (optional).** When `cos.py status` says `jev: key found`, run `python3 ${CLAUDE_PLUGIN_ROOT}/bin/jev.py`
 `route` before choosing which worker gets new work, `effort` when a task is unclear, `safe [--reversible]` before any
 local, reversible action (advice only: it never replaces the user's yes for a push, merge, send, delete, install or access change), and `retry` after a failure (obey `stop_retry` and
