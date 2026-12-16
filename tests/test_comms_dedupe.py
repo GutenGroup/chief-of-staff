@@ -5,7 +5,7 @@ import unittest
 
 from tests.test_comms_ramp import RampTest
 
-LINE = "send someone@example.com one line in thread 0123456789abcdef"
+LINE = "send someone@mail.test one line in thread 0123456789abcdef"
 
 
 class DedupeTest(RampTest.__bases__[0]):
