@@ -26,8 +26,9 @@ Channel types: google_chat, botreeve (both through MCP tools named in CHANNELS.m
 
 Commands
   comms.py init                                  create the three files (never overwrites) and the queue folders
-  comms.py queue --from <Role> --to <target> [--kind K] [--channel C] "<what to say>"
-                                                 a COO asks the VP to send something; prints the request file
+  comms.py queue --from <Role> --to <target> [--kind K] [--channel C] [--thread ID] "<what to say>"
+                                                 a COO asks the VP to send something; prints the request file. A second one for the same recipient and
+                                                 thread within 10 minutes is logged as a duplicate and skipped
   comms.py outbox                                pending requests, oldest first
   comms.py done <request> --sent|--held ["<note>"]
                                                  close a request: move it to sent/ and log it
@@ -226,9 +227,48 @@ def opt(args, name, default=None):
     return default
 
 
+DUP_MINUTES = 10
+
+
+def dup_keys(to, text, thread=""):
+    """(recipients, threads) a request names: e-mail addresses (else its target), and message thread ids."""
+    who = {a.lower() for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text)} or {to.strip().lower()}
+    threads = set(re.findall(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{16}\b|spaces/[\w-]+/threads/[\w-]+", text))
+    return who, threads | ({thread} if thread else set())
+
+
+def duplicate_of(to, text, thread):
+    """Name of a request queued in the last DUP_MINUTES for the same recipient and thread, or None. Without a
+    thread on both sides nothing is a duplicate: two different messages to one person both go."""
+    who, threads = dup_keys(to, text, thread)
+    if not threads:
+        return None
+    for sub in ("outbox", "sent"):
+        d = os.path.join(Q, sub)
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not f.endswith(".md"):
+                continue
+            top, _, rest = open(os.path.join(d, f), encoding="utf-8").read().partition("\n\n")
+            head = dict(l.split(": ", 1) for l in top.splitlines() if ": " in l)
+            if "\nheld: " in rest:  # held or already a duplicate: it never went out
+                continue
+            try:
+                age = datetime.datetime.fromisoformat(now().replace("Z", "+00:00")) - \
+                    datetime.datetime.fromisoformat(head.get("queued", "").replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                continue
+            if age > datetime.timedelta(minutes=DUP_MINUTES):
+                continue
+            other_who, other_threads = dup_keys(head.get("to", ""), rest, head.get("thread", "").strip())
+            if who & other_who and threads & other_threads:
+                return f
+    return None
+
+
 def cmd_queue(args):
     frm, to = opt(args, "--from"), opt(args, "--to")
     kind, channel = opt(args, "--kind", "*"), opt(args, "--channel", "")
+    thread = opt(args, "--thread", "")
     text = " ".join(args).strip()
     if not frm or not to or not text:
         print('usage: comms.py queue --from <Role> --to <target> [--kind K] [--channel C] "<what to say>"')
@@ -236,13 +276,22 @@ def cmd_queue(args):
     cmd_init_quiet()
     stamp = now().replace(":", "-")
     name = "%s-%s.md" % (stamp, re.sub(r"[^\w-]+", "_", frm)[:40])
-    p = os.path.join(Q, "outbox", name)
+    dup = duplicate_of(to, text, thread)
+    where = "sent" if dup else "outbox"
+    p = os.path.join(Q, where, name)
     n = 1
-    while os.path.exists(p):
+    while os.path.exists(p) or os.path.exists(os.path.join(Q, "outbox", os.path.basename(p))):
         n += 1
-        p = os.path.join(Q, "outbox", name[:-3] + "-%d.md" % n)
+        p = os.path.join(Q, where, name[:-3] + "-%d.md" % n)
     with open(p, "w", encoding="utf-8") as f:
-        f.write("from: %s\nto: %s\nkind: %s\nchannel: %s\nqueued: %s\n\n%s\n" % (frm, to, kind, channel, now(), text))
+        extra = "thread: %s\n" % thread if thread else ""
+        f.write("from: %s\nto: %s\nkind: %s\nchannel: %s\nqueued: %s\n%s\n%s\n" % (frm, to, kind, channel, now(), extra, text))
+        if dup:
+            f.write("\nheld: %s duplicate of %s\n" % (now(), dup))
+    if dup:
+        log("duplicate", channel, to, "from %s skipped, same recipient and thread as %s" % (frm, dup))
+        print("DUPLICATE of %s (same recipient and thread within %d minutes): not queued" % (dup, DUP_MINUTES))
+        return 0
     print(p)
     return 0
 
