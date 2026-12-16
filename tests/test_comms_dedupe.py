@@ -5,7 +5,7 @@ import unittest
 
 from tests.test_comms_ramp import RampTest
 
-LINE = "send eric@example.com one line in thread 0123456789abcdef"
+LINE = "send someone@example.com one line in thread 0123456789abcdef"
 
 
 class DedupeTest(RampTest.__bases__[0]):
@@ -33,7 +33,7 @@ class DedupeTest(RampTest.__bases__[0]):
     def test_other_thread_other_person_or_no_thread_still_queue(self):
         self.queue("A", LINE)
         self.queue("B", LINE.replace("0123456789abcdef", "0123456789abcd99"))
-        self.queue("C", LINE.replace("eric@", "dave@"))
+        self.queue("C", LINE.replace("someone@", "other@"))
         self.queue("D", "status is green")
         self.queue("E", "status is green")
         self.assertEqual(len(self.pending()), 5)
