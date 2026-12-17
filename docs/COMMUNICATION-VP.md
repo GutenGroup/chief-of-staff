@@ -71,10 +71,10 @@ to use it in your overlay (`communication-vp.md`, see [Add your own rules](OVERL
 ## How the other roles use it
 
 ```bash
-python3 ~/.claude/chief-of-staff/bin/comms.py queue --from Acme --to Sam --kind update "Release 2 is live; the import bug is fixed"
+python3 ~/.claude/chief-of-staff/bin/comms.py queue --from Acme --to team-chat --kind update "Release 2 is live; the import bug is fixed"
 ```
 
-(Every COO's skill already says to do this.) Inbound messages on your
+(Every COO's skill already says to do this.) Group first: a person's name resolves to the `group=` channel on their CONTACTS row; a DM needs `--private "<reason>"`, and a person with no group is held for the Chief of Staff. Inbound messages on your
 channels are read each pass and routed to the COO that owns the topic.
 
 ## Commands
