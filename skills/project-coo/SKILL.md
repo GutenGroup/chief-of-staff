@@ -74,8 +74,8 @@ CEO seat.
   personal COOs report only to the Chief of Staff.
 - Model: Sonnet low for a routine pass, Sonnet medium for a planning or decision pass. Opus only for a real design or
   architecture job.
-- **Messages to people go through the Communication VP** (`Communication VP`). Never post to a chat, group or
-  person yourself: `python3 ~/.claude/chief-of-staff/bin/comms.py queue --from <Project> --to <person or channel>
+- **Messages to people go through the Communication VP** (`Communication VP`), to the group first: tightly aligned, loosely coupled, everyone has the same context. A direct message needs `--private "<reason>"`. Never post to a chat, group or
+  person yourself: `python3 ~/.claude/chief-of-staff/bin/comms.py queue --from <Project> --to <group channel>
   [--kind <kind>] "<what to say>"`. Inbound messages for your project reach you from it.
 - Stay in your lane: other projects' work goes through the Chief of Staff. Before routing work to another COO, check
   what it already has, and give it only what your project knows. Never set another COO's conditions, status, blockers,

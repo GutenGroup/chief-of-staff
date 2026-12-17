@@ -50,6 +50,14 @@ Three numbers, all in the scorecards:
 `cos lesson` also appends one dated line to `<fleet>/lessons.log`. Every role reads the newest lines at start
 (`cos lessons 20`), so a lesson one COO learned reaches the others the next pass.
 
+## Worked failure: group first (2026-12-17)
+
+The owner ordered on 2026-12-14 that the team is messaged in groups ("tightly aligned, loosely coupled": everyone has the
+same context). The rule lived only as prose in CONTACTS.md, while `comms.py queue --to <person>` routed to the DM. On
+2026-12-17 a message to a teammate went to their DM and the owner had to repeat the order. The fix is mechanical, not
+another sentence: a person target resolves to its `group=` channel, a DM needs `--private "<reason>"`, and a person with
+no group is held. When an order can be enforced in code, put it in code.
+
 ## The cost review
 
 Advice about saving money ("use Haiku for triage", "clear earlier") is a prediction, so it gets measured:
