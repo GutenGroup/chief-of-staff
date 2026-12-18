@@ -50,6 +50,21 @@ Three numbers, all in the scorecards:
 `cos lesson` also appends one dated line to `<fleet>/lessons.log`. Every role reads the newest lines at start
 (`cos lessons 20`), so a lesson one COO learned reaches the others the next pass.
 
+## Worked failure: group first (2026-12-17)
+
+The owner ordered on 2026-12-14 that the team is messaged in groups ("tightly aligned, loosely coupled": everyone has the
+same context). The rule lived only as prose in CONTACTS.md, while `comms.py queue --to <person>` routed to the DM. On
+2026-12-17 a message to a teammate went to their DM and the owner had to repeat the order. The fix is mechanical, not
+another sentence: a person target resolves to its `group=` channel, a DM needs `--private "<reason>"`, and a person with
+no group is held. When an order can be enforced in code, put it in code.
+
+## Worked failure: inbound is not an order (2026-12-17)
+
+A scan relayed a teammate's bug report from a space with the note "peer is helping". The COO read it as an assignment,
+started a worker, posted into the thread and asked for a new feature, while a person was already walking the reporter
+through it. The fix (1.12.2): inbound items are observe-only by default in the Communication VP, and the project COO acts
+only on an assignment, a direct request or real harm, and then notifies the owner instead of taking over.
+
 ## The cost review
 
 Advice about saving money ("use Haiku for triage", "clear earlier") is a prediction, so it gets measured:
