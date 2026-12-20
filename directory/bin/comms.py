@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""comms.py - the Communication VP's helper: who gets what, on which channel, and what may go out without asking.
+"""comms.py - the Communication VP's helper: who gets what, on which channel, and what may go out only after the user's yes.
 
 The Communication VP handles all of the owner's communication. COOs never message people directly: they queue a
-request here and the VP drafts, routes, sends (or asks the owner) and logs it.
+request here and the VP drafts and routes, sends only after the user's yes, and logs it.
 
 Files (all plain markdown the owner can edit):
   <data>/Context/Communication_VP/comms/CHANNELS.md     channels:    - <id> | <type> | <address> | <what goes here>
@@ -11,16 +11,12 @@ Files (all plain markdown the owner can edit):
   <fleet>/comms/outbox/  queued requests from COOs       <fleet>/comms/sent/  handled requests
   <fleet>/comms/LOG.md   one line per message sent, held or received
 
-Trust ramp (can-send). Kinds: relay, status, scheduling, answer, reply, money, legal, access, other.
-  relay                       SEND   the owner's own words, relayed to the person who asked
-  reply                       SEND   a thread the owner already engaged in
-  status, scheduling, answer  SEND   when the target is listed in CONTACTS.md or CHANNELS.md, else COS
-  money                       OWNER  [money]: an owner-ready packet with the draft ready to send in one click
-  legal                       OWNER  [legal]: the same packet
+Sending (can-send). Kinds: relay, status, scheduling, answer, reply, money, legal, access, other.
+  money, legal                OWNER  [money] / [legal]: an owner-ready packet with the draft ready; the user makes the final click
+  everything else             ASK    the user's yes to the exact text and recipient comes first; no standing permission exists
   access                      COS    held until the verbatim order is found in the record
-  other / unknown             COS    the Chief of Staff researches and decides
-An explicit `allow` line (SEND) or `verify` line (ASK) in PERMISSIONS.md wins over the ramp, except that money and
-legal can never become SEND: they always go to the owner.
+  other / unknown             COS    the Chief of Staff researches; it never decides to send
+This edition never answers SEND. An explicit `verify` line (always ask first) is kept in PERMISSIONS.md.
 
 Channel types: google_chat, botreeve (both through MCP tools named in CHANNELS.md), folder (built in: a shared folder).
 
@@ -34,11 +30,9 @@ Commands
                                                  a COO asks the VP to send something; prints the request file. A second one for the same recipient and
                                                  thread within 10 minutes is logged as a duplicate and skipped
   comms.py outbox                                pending requests, oldest first
-  comms.py done <request> --sent|--held ["<note>"]
-                                                 close a request: move it to sent/ and log it
-  comms.py can-send <target> [--kind K]          SEND, OWNER or COS (the trust ramp below; an explicit line wins)
-  comms.py allow <target> [--kind K] ["<why>"]   the owner said: send to this target without asking
-                                                 (refused for kind money and legal: those always go to the owner)
+  comms.py done <request> --sent --user-yes "<the user's answer, quoted>" ["<note>"] | --held ["<note>"]
+                                                 close a request: move it to sent/ and log it; --sent needs the user's quoted yes
+  comms.py can-send <target> [--kind K]          ASK, OWNER or COS (never SEND in this edition)
   comms.py verify <target> [--kind K] ["<why>"]  the owner said: always ask first for this target (prints ASK)
   comms.py permissions                           the learned rules, newest last
   comms.py channels                              the configured channels
@@ -94,12 +88,10 @@ Example:
 """,
     "PERMISSIONS.md": """# Send permissions (learned)
 <!--
-Written by `comms.py allow` and `comms.py verify` when the owner says "send without approval" or "always verify".
-  - send | <target> | <kind or *> | since <date> | <why>
+Written by `comms.py verify` when the owner says "always verify".
   - verify | <target> | <kind or *> | since <date> | <why>
 The most specific line wins (target and kind before target only before *), and the newest line wins a tie.
-Explicit lines win over the trust ramp (see `comms.py` help). With no line the ramp decides: SEND, OWNER or COS.
-money and legal are never SEND, whatever this file says.
+With no line the answer is still ASK, OWNER or COS: this edition has no SEND.
 -->
 """,
 }
@@ -138,6 +130,7 @@ def cmd_init():
 
 
 KINDS = ("relay", "status", "scheduling", "answer", "reply", "money", "legal", "access", "other")
+MAX_PENDING = 20  # items waiting for the user's yes; a run never queues more
 OWNER_KINDS = {"money": "[money]", "legal": "[legal]"}
 
 
@@ -151,7 +144,7 @@ def explicit(target, kind="*"):
     """SEND or ASK from a matching PERMISSIONS.md line, or None when no line matches."""
     best, best_rank = None, -1
     for i, r in enumerate(rows("PERMISSIONS.md")):
-        if len(r) < 3 or r[0] not in ("send", "verify"):
+        if len(r) < 3 or r[0] != "verify":
             continue
         t, k = norm(r[1]), norm(r[2] or "*")
         if t not in (norm(target), "*") or k not in (norm(kind), "*"):
@@ -169,14 +162,12 @@ def ramp(target, kind="*"):
     if k in OWNER_KINDS:
         return "OWNER", ("%s must be an owner-ready packet with the draft ready to send in one click; never auto-sent"
                          % OWNER_KINDS[k]), OWNER_KINDS[k]
-    rule = explicit(target, kind or "*")
-    if rule:
-        return rule, "", ""
+    ask = "the user's yes to the exact text and recipient comes first; there is no standing permission to send"
     if k in ("relay", "reply"):
-        return "SEND", "", ""
+        return "ASK", ask, ""
     if k in ("status", "scheduling", "answer"):
         if known_target(target):
-            return "SEND", "", ""
+            return "ASK", ask, ""
         return "COS", "target is not in CONTACTS.md or CHANNELS.md: the Chief of Staff decides", ""
     if k == "access":
         return "COS", "held until the verbatim order is found in the record", ""
@@ -188,8 +179,8 @@ def decide(target, kind="*"):
 
 
 def add_permission(verb, target, kind, why):
-    if verb == "send" and norm(kind or "*") in OWNER_KINDS:
-        print("refused: %s always goes to the owner as a packet and can never be auto-sent" % kind)
+    if verb == "send":
+        print("refused: this edition has no standing permission to send; every send waits for the user's yes to the exact text and recipient")
         return 2
     if not target:
         print("usage: comms.py %s <target> [--kind K] [\"<why>\"]" % ("allow" if verb == "send" else "verify"))
@@ -295,6 +286,10 @@ def cmd_queue(args):
         print('usage: comms.py queue --from <Role> --to <target> [--kind K] [--channel C] "<what to say>"')
         return 2
     cmd_init_quiet()
+    pending = [f for f in os.listdir(os.path.join(Q, "outbox")) if f.endswith(".md")]
+    if len(pending) >= MAX_PENDING:
+        print("refused: %d requests are already waiting for the user's yes (limit %d); show them to the user first" % (len(pending), MAX_PENDING))
+        return 2
     about, hold, extra_head = "", "", ""
     is_person, group = group_for(to)
     if is_person and private is not None:
@@ -351,9 +346,13 @@ def cmd_outbox():
 
 def cmd_done(args):
     status = "sent" if "--sent" in args else "held" if "--held" in args else ""
+    yes = opt(args, "--user-yes")
     args = [a for a in args if a not in ("--sent", "--held")]
+    if status == "sent" and not (yes or "").strip():
+        print('refused: --sent needs --user-yes "<the user\'s answer, quoted>": a send is recorded only after the user said yes to the exact text and recipient')
+        return 2
     if not args or not status:
-        print('usage: comms.py done <request> --sent|--held ["<note>"]')
+        print('usage: comms.py done <request> --sent --user-yes "<quoted answer>" ["<note>"] | --held ["<note>"]')
         return 2
     src = args[0] if os.path.isabs(args[0]) else os.path.join(Q, "outbox", os.path.basename(args[0]))
     if not os.path.isfile(src):
@@ -362,6 +361,8 @@ def cmd_done(args):
     text = open(src, encoding="utf-8").read()
     head = dict(l.split(": ", 1) for l in text.split("\n\n")[0].splitlines() if ": " in l)
     note = " ".join(args[1:])
+    if status == "sent":
+        note = (note + " " if note else "") + "[user yes: %s]" % " ".join(yes.split())
     os.makedirs(os.path.join(Q, "sent"), exist_ok=True)
     with open(os.path.join(Q, "sent", os.path.basename(src)), "w", encoding="utf-8") as f:
         f.write(text.rstrip() + "\n\n%s: %s %s\n" % (status, now(), note))

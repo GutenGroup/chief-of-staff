@@ -91,7 +91,7 @@ def effort(text):
 
 
 def safe(text, reversible):
-    p, err = ask(text, {"safe": "Taking this action now, without asking the owner, is safe and is what the owner wants."})
+    p, err = ask(text, {"safe": "Taking this local, reversible action now is safe and is what the owner wants."})
     if err:
         return {"skipped": err}
     ok = p["safe"] >= SAFE_MIN and reversible

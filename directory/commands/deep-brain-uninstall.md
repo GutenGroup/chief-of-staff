@@ -15,8 +15,8 @@ Removes the Deep Brain integration after one confirmation.
 
 ## What it does
 
-1. Asks one confirmation dialog.
-2. Runs:
+1. Shows the list below and asks one confirmation dialog; nothing is removed before the yes.
+2. After the yes, runs:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/bin/deepbrain/db.py uninstall --yes

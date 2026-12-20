@@ -34,7 +34,7 @@ would help every user goes upstream as a pull request, so your install stays on 
 
 ```
 cos status                 mode, folders, projects, job queue
-comms.py outbox|permissions|allow|verify|channels   the Communication VP's helper (docs/COMMUNICATION-VP.md)
+comms.py outbox|permissions|verify|channels   the Communication VP's helper (docs/COMMUNICATION-VP.md)
 cos precheck "<topic>"      search decisions, lessons, knowledge sources and recent reports before any ask or send (docs/AUTONOMY.md)
 cos page --title T --fact F [--decision Q --option O] [--no-open]   the owner's HTML answer page (below)
 cos answers-to              the "Answers go to" line for this session (docs/PAGE.md)
@@ -91,9 +91,7 @@ writes it. Pages are not deleted automatically.
 ([shared Chief of Staff design](SHARED-INSTANCE.md), not built yet) never share state. In order: `COS_CONFIG` /
 `COS_STATE_DIR` in the environment (a config may set `state_dir`); a session listed in the `roles.json` of an instance
 registered in `~/.claude/cos-instances.json`; else the personal install in `~/.claude/needs-input`. Briefs, role list,
-ask ledger, tick guard, precheck records and the action queue live in that folder. An instance has its own autonomy off
-switch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its
-listed sessions. Instance state folders are private to the user (0700). Paths named in the environment or the registry
+ask ledger, tick guard, precheck records and the action queue live in that folder. An instance has its own job switch (`<state folder>/cos-jobs-off`). Instance state folders are private to the user (0700). Paths named in the environment or the registry
 may not contain `..`, pass through a symlink or overlap another install's folder; a session of such an entry is refused,
 never moved to the personal install. The Workspace panel follows
 `COS_STATE_DIR` only; it does not read the registry yet. A personal install behaves as before.
@@ -111,7 +109,7 @@ never moved to the personal install. The Workspace panel follows
 same `fleet_dir`, any folder they all sync. Then set `fleet_mode: lead` on your main machine and `fleet_mode: member` on
 the others, with a short `machine_id` each.
 
-- On a member, install the background job runner with `cos runner install` (after you say yes). It is a launchd job that runs every
+- On a member, install the background job runner with `cos runner install --confirm` (after you say yes; without `--confirm` it only shows what it would install). It is a launchd job that runs every
   5 minutes; `cos runner remove` removes it. On Linux, add the cron line `*/5 * * * * python3 <plugin folder>/bin/cos.py run-jobs`.
 - COOs queue work for a machine with `cos submit job.md --to <machine>`. `templates/job.md` shows the format. Every job names a
   `class`: search, status, triage, monitor, code, multistep, `design` (needs `judgment: design`), or `verify` (needs

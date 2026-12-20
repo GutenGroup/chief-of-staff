@@ -8,7 +8,7 @@ comes back. Nothing here depends on the model remembering a conversation: it is 
 
 | Step | What happens | Where it lands |
 |---|---|---|
-| 1. Correction | You correct a role ("don't ask me which COO, route it"). It stops, re-reads the source it got wrong, and records the lesson the same turn: `cos lesson <Role> "<lesson>"` | `Context/<Role>/COO_LESSONS.md`, plus one line in the fleet lessons log every role reads at start |
+| 1. Correction | You correct a role (for example, which COO takes a task). It stops, re-reads the source it got wrong, and records the lesson the same turn: `cos lesson <Role> "<lesson>"` | `Context/<Role>/COO_LESSONS.md`, plus one line in the fleet lessons log every role reads at start |
 | 2. Check | When the mistake shows up as text, the lesson gets a CHECK line: `cos lesson <Role> "<lesson>" --check <id> "<regex>"` | `Context/<Role>/coo/LESSONS.md` |
 | 3. Every pass | `coo_lesson_check.py` scans the role's reports written since the check was added. A hit becomes a coaching note the same pass | the role's `coo/SCORECARD.md` |
 | 4. Weekly score | `cos learn-due` runs the weekly review (Sunday, or the first pass after it): one row per role with repeated corrections, asks it should have decided itself, stale knowledge and goal status | `coo/SCORECARD.md` and `_coo-training-<week>.md` |
