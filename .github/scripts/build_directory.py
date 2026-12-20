@@ -742,8 +742,11 @@ def build(dest):
 
 def problems(dest):
     out, n = [], 0
-    for base, _, files in os.walk(dest):
+    for base, dirs, files in os.walk(dest):
+        dirs[:] = [x for x in dirs if x not in SKIP_DIR]
         for f in files:
+            if f.endswith(SKIP_SUFFIX):
+                continue
             n += 1
             p = os.path.join(base, f)
             if os.path.getsize(p) >= MAX_BYTES:
@@ -768,8 +771,11 @@ def problems(dest):
 
 def tree(d):
     got = {}
-    for base, _, files in os.walk(d):
+    for base, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if x not in SKIP_DIR]
         for f in files:
+            if f.endswith(SKIP_SUFFIX):
+                continue
             p = os.path.join(base, f)
             got[os.path.relpath(p, d)] = open(p, "rb").read()
     return got

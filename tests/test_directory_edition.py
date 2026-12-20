@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,27 @@ class DirectoryEditionTest(unittest.TestCase):
 
     def test_committed_directory_is_current(self):
         self.assertEqual(BD.tree(self.d), BD.tree(os.path.join(HERE, "directory")))
+
+    def test_bytecode_is_ignored_by_build_and_check(self):
+        # running the built scripts (or the source's) leaves __pycache__/*.pyc; neither may reach or break the comparison
+        with tempfile.TemporaryDirectory() as t:
+            src = os.path.join(t, "src")
+            shutil.copytree(HERE, src, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
+            os.makedirs(os.path.join(src, "bin", "__pycache__"))
+            with open(os.path.join(src, "bin", "__pycache__", "x.cpython-315.pyc"), "wb") as f:
+                f.write(b"x")
+            old = BD.ROOT
+            BD.ROOT = src
+            try:
+                out = os.path.join(t, "out")
+                BD.build(out)
+            finally:
+                BD.ROOT = old
+            self.assertEqual([k for k in BD.tree(out) if "__pycache__" in k or k.endswith(".pyc")], [])
+            os.makedirs(os.path.join(out, "bin", "__pycache__"))
+            with open(os.path.join(out, "bin", "__pycache__", "y.cpython-315.pyc"), "wb") as f:
+                f.write(b"y")
+            self.assertEqual(BD.tree(out), BD.tree(os.path.join(HERE, "directory")))
 
     def test_every_edit_anchor_exists_in_the_source(self):
         # build() stops with "anchor not found" when source text drifts; getting here means every anchor matched
