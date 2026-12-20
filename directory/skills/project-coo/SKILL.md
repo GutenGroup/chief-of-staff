@@ -5,7 +5,7 @@ description: The COO of one project. Coordinates every session in that project, 
 
 # Project COO
 
-**Version:** 1.12.2
+**Version:** 1.13.0
 
 Ask-first rules: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ). Run
 `python3 $COS/bin/cos.py precheck "<topic>"` before any ask, outward send, access, grant or role change, or acting on an

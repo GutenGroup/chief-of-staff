@@ -47,14 +47,14 @@ permission mode is yours to set; this plugin never changes it or any other setti
 ## What is sent where
 
 The plugin makes no network calls of its own except Jev. Every other path is a Claude Code or connector action, and each one asks
-you first:
+you first, except Jev (item 3):
 
 1. **Claude Code itself** sends your conversation to Anthropic, as it always does. The job runner, the weekly review and Deep Brain
    filing, when you install them, run the `claude` command for their work.
 2. **Messages**: the Communication VP posts to the channels you configure (Google Chat spaces and botreeve groups, through the
    connectors you set up, or a shared folder) only after you said yes to the exact text and recipient. It sends nothing on its own.
 3. **Jev decisions** (optional, only if you set the TypeSafe key): the short task text a role passes to `jev.py` goes to TypeSafe
-   (api.typesafe.ai, declared in `plugin.json`). This is the one path that does not ask first; with no key nothing is sent.
+   (api.typesafe.ai, declared in `plugin.json`). Jev is optional and active only when you add a TypeSafe key. It sends that task text to TypeSafe with no per-call prompt, the one exception to "asks first"; with no key nothing is sent.
 4. **Deep Brain**: your brain files stay in your own Dropbox folder. The plugin sends nothing to Dropbox itself; the Dropbox app
    syncs the folder.
 5. **A shared Chief of Staff** (optional, `cos shared ...`): pushes its shared store to the git remote you set up; a push asks first
@@ -62,4 +62,4 @@ you first:
 
 Nothing else leaves your computer. The Workspace panel makes no network calls.
 
-Version 1.12.2. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+Version 1.13.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/

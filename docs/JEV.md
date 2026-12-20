@@ -54,5 +54,5 @@ python3 ~/.claude/chief-of-staff/bin/jev.py safe --text "Re-run the failed unit 
 
 The `--text` you pass, which is the situation the role describes (a task, an action, an error), goes to TypeSafe's API
 with the question. The roles are told never to put a password, key or token in it. Nothing else leaves your machine,
-and without a key nothing is sent at all. If the API is slow or down, `jev.py` prints `skipped` and the role falls
+and without a key nothing is sent at all. Jev is optional and only active once you add a TypeSafe key; it sends the text with no per-call prompt. If the API is slow or down, `jev.py` prints `skipped` and the role falls
 back to its own judgment.
