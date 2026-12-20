@@ -1,6 +1,6 @@
 # The autonomy contract
 
-**Version:** 1.12.1
+**Version:** 1.13.0
 
 Chief of Staff is built to run unattended. Every role (the Chief of Staff, the VPs, the COOs and their workers) follows
 this contract when autonomy is on. Every role skill points here; where a skill and this page disagree, this page wins.
@@ -9,7 +9,7 @@ this contract when autonomy is on. Every role skill points here; where a skill a
 
 `autonomy: on|off` in your own `~/.claude/cos-config.yaml` decides whether the roles act on their own. `cos autonomy on`
 and `cos autonomy off` change that one line, and `cos status` shows the state. The GitHub install ships `on`; the
-Claude directory install ships `off`.
+Claude directory edition has no switch: it always asks first.
 
 - **off:** the roles ask you before any push, merge, send, delete or access change, and the three autonomy hooks do
   nothing. Everything else works the same.

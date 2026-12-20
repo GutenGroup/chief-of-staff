@@ -8,8 +8,8 @@ for. We recommend an always-on Mac mini in your office with as much memory as Ap
 (signing, accepting terms), `[money]` (paying, buying, moving money) and `[big]` (big or irreversible steps you did not
 order, in one packet), reach you, each as a ready-to-act packet; everything else it researches, decides and does, then
 reports with an undo line. Autonomy is your switch: `autonomy: on|off` in your own `~/.claude/cos-config.yaml`, or
-`cos autonomy on|off`. The GitHub install ships `on`; the Claude directory install ships `off`, so it runs with prompts
-and asks before it pushes, merges, sends, deletes or changes access. The plugin never changes your permission mode or any
+`cos autonomy on|off`. The GitHub install ships `on`; the separate Claude directory edition has no switch at all: it always
+asks before it pushes, merges, sends, deletes, installs or changes access. The plugin never changes your permission mode or any
 other setting; set Claude Code's permission mode yourself if you want fewer prompts. Full contract:
 [docs/AUTONOMY.md](docs/AUTONOMY.md). Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it).
 

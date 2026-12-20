@@ -40,8 +40,8 @@ Restart the app. On the next session start the plugin creates:
 
 No COOs yet: you choose those next.
 
-**Autonomy.** Run `cos autonomy on` to let the roles act on their own (the GitHub install starts on, the Claude directory
-install starts off and asks first). Set your Claude Code permission mode yourself for fewer prompts; the plugin never
+**Autonomy.** Run `cos autonomy on` to let the roles act on their own (the GitHub install starts on; the Claude directory
+edition has no switch and always asks first). Set your Claude Code permission mode yourself for fewer prompts; the plugin never
 changes it.
 
 ## 2. Start the Chief of Staff

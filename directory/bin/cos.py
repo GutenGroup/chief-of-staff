@@ -38,10 +38,8 @@ Setup and housekeeping
                                     --answers-link (claude://, codex:// or https://). Without both, no page is written
   cos.py answers-to [--answers-to T --answers-link URL]
                                     print that line for a dialog, card or packet; exit 2 when it cannot be known
-  cos.py permissions [--apply|--remove]  OPTIONAL: list the named permissions the roles use; --apply adds them to YOUR allow-list after you say yes once
-  cos.py autonomy [on|off]          show or set the autonomy switch in your own cos-config.yaml (off = roles ask first)
-  cos.py runner install|remove      install or remove the background job runner (macOS launchd, every 5 minutes)
-  cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
+  cos.py runner install --confirm|remove   install or remove the background job runner (macOS launchd, every 5 minutes); install without --confirm only shows what it would do
+  cos.py status                     print permission mode, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
 
@@ -110,7 +108,7 @@ READ_TOOLS = ["Read", "Glob", "Grep", "Bash(ls:*)", "Bash(wc:*)",
               "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git status:*)"]
 EDIT_TOOLS = READ_TOOLS + ["Edit", "Write", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git checkout:*)",
                            "Bash(git switch:*)"]
-# Belt and braces only: the allow-list above is what limits a worker.
+# Belt and braces only: the tool list above is what limits a worker.
 DENY = ["Bash(rm:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(curl:*)", "Bash(wget:*)", "WebFetch", "WebSearch"]
 CLASSES = {
     "search": ("haiku", "low", READ_TOOLS),
@@ -544,14 +542,7 @@ def cmd_status():
         print("permission mode, newest for this session: %s at %s" % (entry["mode"], entry["at"]))
     if mode in PROMPT_MODES:
         print(PROMPTS_LINE)
-    switch = C.costate.off_switch(C.WHERE)
-    import cos_autonomy
-    a_mode, a_why = cos_autonomy.state(C.WHERE, C.CONFIG)
-    print("autonomy: %s (%s; kill switch %s)\nautonomy scope: %s" % (
-        a_mode, a_why, switch.replace(HOME, "~", 1), C.CONFIG.get("autonomy_scope") or "roles"))
-    if a_mode == "off":
-        print("autonomy is off: roles ask the owner before pushing, merging, sending, deleting or changing access; "
-              "turn it on with `cos autonomy on`")
+    print("asking: the roles ask before any push, merge, send, delete, install or access change (docs/AUTONOMY.md)")
     try:
         ver = open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "VERSION")).read().strip()
         print("version: %s" % ver)
@@ -673,7 +664,22 @@ def cmd_tick(mode):
 
 # ---------------------------------------------------------------- fleet jobs
 def parse_job(path):
-    """Front matter = the `key: value` lines before the first blank line; the rest is the brief."""
+    """Front matter = a `---` fenced block (what the fleet runner runs), else the `key: value` lines before the first blank line; the rest is the brief."""
+    txt = open(path, encoding="utf-8", errors="replace").read()
+    mf = re.match(r"---\n(.*?)\n---\n(.*)$", txt, re.S)
+    if mf:
+        head = {}
+        for line in mf.group(1).splitlines():
+            m = re.match(r"^([A-Za-z][\w-]*)\s*:\s*(.*)$", line)
+            if m:
+                head[m.group(1).lower()] = m.group(2).strip().strip("\"'")
+        body = mf.group(2).strip()
+        if not body:
+            mb = re.search(r"^brief:[ \t]*[|>]?[-+]?[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)", mf.group(1) + "\n", re.M)
+            body = re.sub(r"(?m)^[ \t]{1,8}", "", mb.group(1)).strip() if mb else ""
+        inline = head.get("brief", "")
+        head["brief"] = body or ("" if inline in ("|", ">", "|-", ">-", "|+", ">+") else inline)
+        return head
     head, body, in_head = {}, [], True
     for line in open(path, encoding="utf-8", errors="replace"):
         if in_head and not line.strip():
@@ -707,9 +713,26 @@ def validate_job(job):
     return ""
 
 
+def runner_parse_error(path):
+    """Mirror of the fleet runner's parse (fleet_cos.parse_job): whatever submit accepts, the runner must run. '' when it parses."""
+    txt = open(path, encoding="utf-8", errors="replace").read()
+    m = re.match(r"---\n(.*?)\n---\n(.*)$", txt, re.S)
+    if m:
+        head, body = m.group(1), m.group(2)
+    elif re.match(r"type:\s*job\s*\n", txt):
+        head, _, body = txt.partition("\nbrief:")
+    else:
+        return "no frontmatter"
+    if not body.strip():
+        mb = re.search(r"^brief:[ \t]*[|>]?[-+]?[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)", head + "\n", re.M)
+        if not (mb and mb.group(1).strip()):
+            return "empty brief: put the brief after the closing --- (a `brief:` key in the front matter is only read as a | block)"
+    return ""
+
+
 def cmd_submit(path, to=None):
     job = parse_job(path)
-    err = validate_job(job)
+    err = validate_job(job) or runner_parse_error(path)
     if err:
         print("REJECTED: %s" % err)
         return 2
@@ -790,7 +813,7 @@ def run_one(path):
     shutil.move(path, running)
     prompt = ("You are a worker for the %s COO. Do this job and nothing else.\n"
               "Put your report in your final answer: what you did, what changed (files, commits), what is left.\n"
-              "Never ask the owner anything; if you are blocked, end with a line `needs-owner: <question> | <options, recommended first>`.\n\n"
+              "Never message anyone; if you are blocked, end with a line `needs-owner: <question> | <options, recommended first>`.\n\n"
               "JOB BRIEF:\n%s\n" % (job["project"], job["brief"]))
     t0 = time.time()
     try:
@@ -1690,58 +1713,6 @@ def permission_rules():
     return out
 
 
-def cmd_permissions(rest):
-    """Guided setup: show the named commands, add them to the user's OWN allow-list only after --apply."""
-    path = os.path.join(HOME, ".claude", "settings.json")
-    if "--settings" in rest:
-        i = rest.index("--settings")
-        path = os.path.expanduser(rest[i + 1]) if i + 1 < len(rest) else path
-    rules = permission_rules()
-    if "--apply" not in rest and "--remove" not in rest:
-        print("These are the exact permissions the Chief of Staff roles use. Nothing is changed until you say yes once.")
-        for r, why in rules:
-            print("  %s\n      %s" % (r, why))
-        if data_root_too_broad():
-            print("note: your data folder (%s) is your home folder or contains it, so no Edit/Write rule is added for it" % C.ROOT)
-        print("Say yes, then run: python3 ~/.claude/chief-of-staff/bin/cos.py permissions --apply\n"
-              "It adds only these rules to the allow-list in %s (your own file) and nothing else; "
-              "undo with: cos.py permissions --remove" % path.replace(HOME, "~", 1))
-        return 0
-    real = os.path.realpath(path)
-    data = {}
-    if os.path.exists(real):
-        try:
-            data = json.load(open(real))
-        except (OSError, ValueError):
-            print("refused: %s is not valid JSON; fix it first, nothing was changed" % path)
-            return 1
-        if not isinstance(data, dict):
-            print("refused: %s is not a JSON object; nothing was changed" % path)
-            return 1
-    perms = data.get("permissions")
-    if perms is None:
-        perms = data["permissions"] = {}
-    if not isinstance(perms, dict) or not isinstance(perms.get("allow", []), list):
-        print("refused: permissions.allow in %s has an unexpected shape; nothing was changed" % path)
-        return 1
-    allow = perms.setdefault("allow", [])
-    mine = [r for r, _ in rules]
-    if "--remove" in rest:
-        gone = [r for r in mine if r in allow]
-        perms["allow"] = [r for r in allow if r not in mine]
-        verb, items = "removed", gone
-    else:
-        items = [r for r in mine if r not in allow]
-        allow.extend(items)
-        verb = "added"
-    if items:
-        os.makedirs(os.path.dirname(real), exist_ok=True)
-        atomic_write(real, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    print("%s %d rule(s) in %s" % (verb, len(items), path.replace(HOME, "~", 1)))
-    for r in items:
-        print("  " + r)
-    return 0
-
 
 def cmd_runner(rest):
     """Background job runner as a launchd job (macOS), only on the user's command: `runner install` / `runner remove`."""
@@ -1759,7 +1730,12 @@ def cmd_runner(rest):
         print("job runner removed")
         return 0
     if rest[:1] != ["install"]:
-        print("usage: cos.py runner install | remove [learning]   (macOS launchd job, every 5 minutes; kill switch: touch ~/.claude/cos-jobs-off)")
+        print("usage: cos.py runner install --confirm | remove [learning]   (macOS launchd job, every 5 minutes; kill switch: touch ~/.claude/cos-jobs-off)")
+        return 2
+    if "--confirm" not in rest:
+        print("Not installed. `runner install` would write %s and load it as a macOS LaunchAgent that runs `cos.py run-jobs` "
+              "every 5 minutes (job workers can read and edit local files and commit locally; they have no network and cannot push, "
+              "delete or send). Say yes, then run it again with --confirm." % plist.replace(HOME, "~", 1))
         return 2
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "launchd", label + ".plist")
     with open(src, encoding="utf-8") as f:
@@ -1817,10 +1793,11 @@ def main(argv):
             return cos_codex.cmd_schedule(rest)
         return cos_codex.cmd_sync(role_rows(), VP_SKILLS, rest)
     if cmd == "permissions":
-        return cmd_permissions(rest)
+        print('this edition has no permissions helper: the roles ask you before each step and never change your permission settings (docs/AUTONOMY.md)')
+        return 2
     if cmd == "autonomy":
-        import cos_autonomy
-        return cos_autonomy.main(rest)
+        print("this edition has no autonomy switch: the roles always ask first (docs/AUTONOMY.md)")
+        return 2
     if cmd == "runner":
         return cmd_runner(rest)
     if cmd == "layout":

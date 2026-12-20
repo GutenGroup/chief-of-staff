@@ -6,7 +6,7 @@ request here and the VP drafts, routes, sends (or asks the owner) and logs it.
 
 Files (all plain markdown the owner can edit):
   <data>/Context/Communication_VP/comms/CHANNELS.md     channels:    - <id> | <type> | <address> | <what goes here>
-  <data>/Context/Communication_VP/comms/CONTACTS.md     contacts:    - <name> | <channel id> | <what they get>
+  <data>/Context/Communication_VP/comms/CONTACTS.md     contacts:    - <name> | <channel id> | <what they get> [| group=<channel id>]
   <data>/Context/Communication_VP/comms/PERMISSIONS.md  learned send authority, one line per owner instruction
   <fleet>/comms/outbox/  queued requests from COOs       <fleet>/comms/sent/  handled requests
   <fleet>/comms/LOG.md   one line per message sent, held or received
@@ -26,8 +26,13 @@ Channel types: google_chat, botreeve (both through MCP tools named in CHANNELS.m
 
 Commands
   comms.py init                                  create the three files (never overwrites) and the queue folders
-  comms.py queue --from <Role> --to <target> [--kind K] [--channel C] "<what to say>"
-                                                 a COO asks the VP to send something; prints the request file
+  comms.py queue --from <Role> --to <target> [--kind K] [--channel C] [--thread ID] [--private "<reason>"] "<what to say>"
+                                                 GROUP FIRST: a person target goes to the group channel on their CONTACTS row
+                                                 (`group=<channel id>`), so everyone has the same context. A direct message
+                                                 needs --private "<reason>" (logged). A person with no group is held for the
+                                                 Chief of Staff, never sent as a direct message
+                                                 a COO asks the VP to send something; prints the request file. A second one for the same recipient and
+                                                 thread within 10 minutes is logged as a duplicate and skipped
   comms.py outbox                                pending requests, oldest first
   comms.py done <request> --sent|--held ["<note>"]
                                                  close a request: move it to sent/ and log it
@@ -79,9 +84,11 @@ MCP tools for each type (the names your Claude Code shows; edit to match your co
     "CONTACTS.md": """# Contacts
 <!--
 Who gets what, and where:
-  - <name> | <channel id> | <what they get>
+  - <name> | <channel id> | <what they get> | group=<channel id>
+Messages for a person go to their group channel (group=...) so the whole team shares the same context; a direct
+message to the person's own channel needs `queue --private "<reason>"`.
 Example:
-  - Sam | team-chat | release notes and anything that needs a developer
+  - Sam | sam-dm | release notes and anything that needs a developer | group=team-chat
   - Board | handoff | the monthly numbers only
 -->
 """,
@@ -226,23 +233,106 @@ def opt(args, name, default=None):
     return default
 
 
+DUP_MINUTES = 10
+
+
+def dup_keys(to, text, thread=""):
+    """(recipients, threads) a request names: e-mail addresses (else its target), and message thread ids."""
+    who = {a.lower() for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text)} or {to.strip().lower()}
+    threads = set(re.findall(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{16}\b|spaces/[\w-]+/threads/[\w-]+", text))
+    return who, threads | ({thread} if thread else set())
+
+
+def duplicate_of(to, text, thread):
+    """Name of a request queued in the last DUP_MINUTES for the same recipient and thread, or None. Without a
+    thread on both sides nothing is a duplicate: two different messages to one person both go."""
+    who, threads = dup_keys(to, text, thread)
+    if not threads:
+        return None
+    for sub in ("outbox", "sent"):
+        d = os.path.join(Q, sub)
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not f.endswith(".md"):
+                continue
+            top, _, rest = open(os.path.join(d, f), encoding="utf-8").read().partition("\n\n")
+            head = dict(l.split(": ", 1) for l in top.splitlines() if ": " in l)
+            if "\nheld: " in rest:  # held or already a duplicate: it never went out
+                continue
+            try:
+                age = datetime.datetime.fromisoformat(now().replace("Z", "+00:00")) - \
+                    datetime.datetime.fromisoformat(head.get("queued", "").replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                continue
+            if age > datetime.timedelta(minutes=DUP_MINUTES):
+                continue
+            other_who, other_threads = dup_keys(head.get("to", ""), rest, head.get("thread", "").strip())
+            if who & other_who and threads & other_threads:
+                return f
+    return None
+
+
+def group_for(target):
+    """(is_person, group channel id or ''): a CONTACTS.md name that is not itself a channel id; its `group=` field."""
+    t = norm(target)
+    if any(r and norm(r[0]) == t for r in rows("CHANNELS.md")):
+        return False, ""
+    for r in rows("CONTACTS.md"):
+        if r and norm(r[0]) == t:
+            for c in r[3:]:
+                if c.lower().startswith("group="):
+                    return True, c.split("=", 1)[1].strip()
+            return True, ""
+    return False, ""
+
+
 def cmd_queue(args):
+    private = opt(args, "--private")
     frm, to = opt(args, "--from"), opt(args, "--to")
     kind, channel = opt(args, "--kind", "*"), opt(args, "--channel", "")
+    thread = opt(args, "--thread", "")
     text = " ".join(args).strip()
     if not frm or not to or not text:
         print('usage: comms.py queue --from <Role> --to <target> [--kind K] [--channel C] "<what to say>"')
         return 2
     cmd_init_quiet()
+    about, hold, extra_head = "", "", ""
+    is_person, group = group_for(to)
+    if is_person and private is not None:
+        if not private.strip():
+            print('--private needs a reason: --private "<why this is not for the group>"')
+            return 2
+        extra_head = "private: %s\n" % " ".join(private.split())
+    elif is_person and group:
+        about, to = to, group
+        channel = channel or group
+    elif is_person:
+        hold = "no group for %s in CONTACTS.md (add group=<channel id>); the Chief of Staff decides, no direct message" % to
     stamp = now().replace(":", "-")
     name = "%s-%s.md" % (stamp, re.sub(r"[^\w-]+", "_", frm)[:40])
-    p = os.path.join(Q, "outbox", name)
+    dup = None if hold else duplicate_of(to, text, thread)
+    where = "sent" if dup else "outbox"
+    p = os.path.join(Q, where, name)
     n = 1
-    while os.path.exists(p):
+    while os.path.exists(p) or os.path.exists(os.path.join(Q, "outbox", os.path.basename(p))):
         n += 1
-        p = os.path.join(Q, "outbox", name[:-3] + "-%d.md" % n)
+        p = os.path.join(Q, where, name[:-3] + "-%d.md" % n)
     with open(p, "w", encoding="utf-8") as f:
-        f.write("from: %s\nto: %s\nkind: %s\nchannel: %s\nqueued: %s\n\n%s\n" % (frm, to, kind, channel, now(), text))
+        extra = ("thread: %s\n" % thread if thread else "") + ("about: %s\n" % about if about else "") + extra_head
+        f.write("from: %s\nto: %s\nkind: %s\nchannel: %s\nqueued: %s\n%s\n%s\n" % (frm, to, kind, channel, now(), extra, text))
+        if hold:
+            f.write("\nheld: %s %s\n" % (now(), hold))
+        if dup:
+            f.write("\nheld: %s duplicate of %s\n" % (now(), dup))
+    if dup:
+        log("duplicate", channel, to, "from %s skipped, same recipient and thread as %s" % (frm, dup))
+        print("DUPLICATE of %s (same recipient and thread within %d minutes): not queued" % (dup, DUP_MINUTES))
+        return 0
+    if hold:
+        log("held", channel, to, hold)
+        print("HELD: %s" % hold)
+        return 0
+    if extra_head:
+        log("private", channel, to, "direct message from %s, reason: %s" % (frm, private))
     print(p)
     return 0
 

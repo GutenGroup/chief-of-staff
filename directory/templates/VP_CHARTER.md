@@ -19,7 +19,7 @@ Written {{DATE}}. Ships standard with every install. The owner may edit it; the 
 
 ## Quality bar
 - Done = verified live on production, pinned to the shipped sha, with a check path the owner can open without a login.
-- Ship on green: finished work with green checks goes to production by the repo's real deploy path, then is verified.
+- Ship after the user's yes: finished work with green checks is ready; merge and deploy wait for the user's yes to the exact PR and deploy path, then it is verified.
 - Each product keeps one permanent QA account in a marked test tenant; its logins live only in the secrets store.
 
 ## Decisions closed

@@ -2,7 +2,7 @@
 
 Every install has a Communication VP next to the Production VP. It handles all of your communication: what goes out,
 to whom, on which channel, and what comes in and where it goes. Your COOs never message people themselves; they hand
-the Communication VP what should be said, and it drafts, routes, sends or asks you, and logs.
+the Communication VP what should be said, and it drafts and routes, sends only after your yes to the exact text and recipient, and logs.
 
 ```
 you
@@ -22,7 +22,7 @@ Its configuration is three plain files in `<data>/Context/Communication_VP/comms
 |---|---|---|
 | `CHANNELS.md` | the channels it may use, and what goes in each | `- dev | google_chat | spaces/AAAA1234 | updates for the dev team` |
 | `CONTACTS.md` | the people, their channel, and what they get | `- Sam | dev | release notes and anything that needs a developer` |
-| `PERMISSIONS.md` | what may go out without asking (it writes this as you tell it) | `- send | dev | * | since 2026-11-24 | send freely` |
+| `PERMISSIONS.md` | places where you said "always ask first" (it writes this as you tell it) | `- verify | dev | * | since 2026-11-24 | always ask first` |
 
 The Chief of Staff fills the first two with you in one dialog when it starts the Communication VP. Change them any time,
 by editing the files or by telling the Communication VP.
@@ -38,25 +38,20 @@ new group when you ask for one. Because everyone's Chief of Staff can join the s
 teams connect: each person keeps their own Chief of Staff and their own rules, and their Communication VPs talk to each
 other in shared groups.
 
-## Send authority: the trust ramp
+## Send authority: none without your yes
 
-Out of the box it follows the ramp in the [autonomy contract](AUTONOMY.md):
+- **Every message waits for your yes** to its exact text and its exact recipient or channel, shown to you first. That includes
+  your own words relayed to the person who asked, status, scheduling, answers and replies in a thread you already engaged in.
+- **To you as a packet** when the message commits money or a legal term: a `[money]` or `[legal]` packet with the draft ready,
+  and you make the final click.
+- **Everything else unclear** goes to the Chief of Staff, which researches; it never decides to send.
+- There is no standing permission to send: no standing permission of any kind and no auto-approval for a person, a group or a kind of
+  message. You can say **"always verify"** for a person, a group or a kind of message; that is one line in `PERMISSIONS.md`.
+- The caps per yes: one recipient or channel per message, at most 5 messages in one list.
+- Every edit you make to a draft becomes a lesson the same turn.
 
-- **Sent without asking:** your own words relayed to the person who asked; status, scheduling and answers to people and
-  groups in `CONTACTS.md` and `CHANNELS.md`; replies in a thread you already engaged in.
-- **To you only** when the message commits money or a legal term: a `[money]` or `[legal]` packet with the draft ready
-  to send in one click.
-- **Everything else unclear** goes to the Chief of Staff, which researches and decides. An access or role change with no
-  verbatim order is held while the system finds the order in the record.
-- No auto-promotion. Every edit you make to a draft becomes a lesson the same turn.
-
-`comms.py can-send <target> [--kind K]` answers SEND, ASK, OWNER or COS. You can also give specific rules:
-
-- You say **"send without approval"** for a person, a group or a kind of message: from then on it sends those.
-- You say **"always verify"**: from then on it always asks.
-
-Each instruction is one line in `PERMISSIONS.md`, so you can read and change what it may do. The most specific line
-wins, and a newer line beats an older one. Money and legal messages always come to you, whatever the permissions say.
+`comms.py can-send <target> [--kind K]` answers ASK, OWNER or COS, never SEND. `comms.py done <request> --sent` records a send only
+with `--user-yes "<your answer, quoted>"`.
 
 Every message ends with a signature line, by default "Written and drafted by <your name>'s Communication VP.", so
 readers know a system wrote it. Change it with `comms_signature` in `~/.claude/cos-config.yaml`.
@@ -71,18 +66,17 @@ to use it in your overlay (`communication-vp.md`, see [Add your own rules](OVERL
 ## How the other roles use it
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py queue --from Acme --to Sam --kind update "Release 2 is live; the import bug is fixed"
+python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py queue --from Acme --to team-chat --kind update "Release 2 is live; the import bug is fixed"
 ```
 
-(Every COO's skill already says to do this.) Inbound messages on your
+(Every COO's skill already says to do this.) Group first: a person's name resolves to the `group=` channel on their CONTACTS row; a DM needs `--private "<reason>"`, and a person with no group is held for the Chief of Staff. Inbound messages on your
 channels are read each pass and routed to the COO that owns the topic.
 
 ## Commands
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py outbox        # what is waiting to go out
-python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py permissions   # what it may send without asking
-python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py allow Sam "send freely"
+python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py permissions   # your "always ask first" lines
 python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py verify Board "always check with me"
 python3 ${CLAUDE_PLUGIN_ROOT}/bin/comms.py channels
 ```

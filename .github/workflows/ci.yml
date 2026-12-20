@@ -33,6 +33,8 @@ jobs:
           python3 .github/scripts/panel_version.py FETCH_HEAD HEAD
       - name: Editions up to date (chatgpt/)
         run: python3 .github/scripts/build_editions.py --check
+      - name: Directory edition up to date (directory/)
+        run: python3 .github/scripts/build_directory.py --check
       - uses: actions/setup-node@v4
         with:
           node-version: 24
