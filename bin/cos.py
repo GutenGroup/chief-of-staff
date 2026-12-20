@@ -707,9 +707,26 @@ def validate_job(job):
     return ""
 
 
+def runner_parse_error(path):
+    """Mirror of the fleet runner's parse (fleet_cos.parse_job): whatever submit accepts, the runner must run. '' when it parses."""
+    txt = open(path, encoding="utf-8", errors="replace").read()
+    m = re.match(r"---\n(.*?)\n---\n(.*)$", txt, re.S)
+    if m:
+        head, body = m.group(1), m.group(2)
+    elif re.match(r"type:\s*job\s*\n", txt):
+        head, _, body = txt.partition("\nbrief:")
+    else:
+        return "no frontmatter"
+    if not body.strip():
+        mb = re.search(r"^brief:[ \t]*[|>]?[-+]?[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)", head + "\n", re.M)
+        if not (mb and mb.group(1).strip()):
+            return "empty brief: put the brief after the closing --- (a `brief:` key in the front matter is only read as a | block)"
+    return ""
+
+
 def cmd_submit(path, to=None):
     job = parse_job(path)
-    err = validate_job(job)
+    err = validate_job(job) or runner_parse_error(path)
     if err:
         print("REJECTED: %s" % err)
         return 2
