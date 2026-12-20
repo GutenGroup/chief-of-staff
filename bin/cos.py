@@ -673,7 +673,22 @@ def cmd_tick(mode):
 
 # ---------------------------------------------------------------- fleet jobs
 def parse_job(path):
-    """Front matter = the `key: value` lines before the first blank line; the rest is the brief."""
+    """Front matter = a `---` fenced block (what the fleet runner runs), else the `key: value` lines before the first blank line; the rest is the brief."""
+    txt = open(path, encoding="utf-8", errors="replace").read()
+    mf = re.match(r"---\n(.*?)\n---\n(.*)$", txt, re.S)
+    if mf:
+        head = {}
+        for line in mf.group(1).splitlines():
+            m = re.match(r"^([A-Za-z][\w-]*)\s*:\s*(.*)$", line)
+            if m:
+                head[m.group(1).lower()] = m.group(2).strip().strip("\"'")
+        body = mf.group(2).strip()
+        if not body:
+            mb = re.search(r"^brief:[ \t]*[|>]?[-+]?[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)", mf.group(1) + "\n", re.M)
+            body = re.sub(r"(?m)^[ \t]{1,8}", "", mb.group(1)).strip() if mb else ""
+        inline = head.get("brief", "")
+        head["brief"] = body or ("" if inline in ("|", ">", "|-", ">-", "|+", ">+") else inline)
+        return head
     head, body, in_head = {}, [], True
     for line in open(path, encoding="utf-8", errors="replace"):
         if in_head and not line.strip():
@@ -707,9 +722,26 @@ def validate_job(job):
     return ""
 
 
+def runner_parse_error(path):
+    """Mirror of the fleet runner's parse (fleet_cos.parse_job): whatever submit accepts, the runner must run. '' when it parses."""
+    txt = open(path, encoding="utf-8", errors="replace").read()
+    m = re.match(r"---\n(.*?)\n---\n(.*)$", txt, re.S)
+    if m:
+        head, body = m.group(1), m.group(2)
+    elif re.match(r"type:\s*job\s*\n", txt):
+        head, _, body = txt.partition("\nbrief:")
+    else:
+        return "no frontmatter"
+    if not body.strip():
+        mb = re.search(r"^brief:[ \t]*[|>]?[-+]?[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)", head + "\n", re.M)
+        if not (mb and mb.group(1).strip()):
+            return "empty brief: put the brief after the closing --- (a `brief:` key in the front matter is only read as a | block)"
+    return ""
+
+
 def cmd_submit(path, to=None):
     job = parse_job(path)
-    err = validate_job(job)
+    err = validate_job(job) or runner_parse_error(path)
     if err:
         print("REJECTED: %s" % err)
         return 2

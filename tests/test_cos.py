@@ -492,6 +492,10 @@ class CosTest(unittest.TestCase):
         self.assertTrue(self.run_cos("tick-peek").stdout.startswith("RUN:"))
 
     def write_job(self, body):
+        # The fleet runner only runs fenced front matter (cos submit refuses the rest): fence the short fixtures.
+        if not body.startswith("---"):
+            head, _, rest = body.partition("\n\n")
+            body = "---\n%s\n---\n%s" % (head, rest)
         path = self.p("job.md")
         with open(path, "w") as f:
             f.write(body)
