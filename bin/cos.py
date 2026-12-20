@@ -673,7 +673,22 @@ def cmd_tick(mode):
 
 # ---------------------------------------------------------------- fleet jobs
 def parse_job(path):
-    """Front matter = the `key: value` lines before the first blank line; the rest is the brief."""
+    """Front matter = a `---` fenced block (what the fleet runner runs), else the `key: value` lines before the first blank line; the rest is the brief."""
+    txt = open(path, encoding="utf-8", errors="replace").read()
+    mf = re.match(r"---\n(.*?)\n---\n(.*)$", txt, re.S)
+    if mf:
+        head = {}
+        for line in mf.group(1).splitlines():
+            m = re.match(r"^([A-Za-z][\w-]*)\s*:\s*(.*)$", line)
+            if m:
+                head[m.group(1).lower()] = m.group(2).strip().strip("\"'")
+        body = mf.group(2).strip()
+        if not body:
+            mb = re.search(r"^brief:[ \t]*[|>]?[-+]?[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)", mf.group(1) + "\n", re.M)
+            body = re.sub(r"(?m)^[ \t]{1,8}", "", mb.group(1)).strip() if mb else ""
+        inline = head.get("brief", "")
+        head["brief"] = body or ("" if inline in ("|", ">", "|-", ">-", "|+", ">+") else inline)
+        return head
     head, body, in_head = {}, [], True
     for line in open(path, encoding="utf-8", errors="replace"):
         if in_head and not line.strip():
