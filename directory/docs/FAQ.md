@@ -24,7 +24,7 @@ it never starts. More: [The Production VP](PRODUCTION-VP.md).
 ### What is the Communication VP?
 A standard role next to the Production VP that handles all your communication. COOs hand it what should be said; it
 drafts (its own model, or your own drafter), sends to the right people on Google Chat, botreeve groups or a shared folder,
-asks you first unless you have said "send without approval" for that person or group, and routes inbound messages to
+sends only after your yes to the exact text and recipient, and routes inbound messages to
 the right COO. Every message is signed as written by your Communication VP. More: [The Communication VP](COMMUNICATION-VP.md).
 
 ### How do I add a COO?
@@ -69,13 +69,7 @@ It should not. Before asking it checks your recorded decisions (`~/ChiefOfStaff/
 lessons). If it does, tell it once; that becomes a lesson.
 
 ### What does it never do on its own?
-It never moves money, signs or accepts anything legal, or takes a big or irreversible step you did not order, without
-you. Those are the hard stops, `[legal]`, `[money]` and `[big]` (all held big steps in one packet), and each reaches
-you as a ready-to-act packet. Everything else it decides and does, then reports with an
-undo line. COOs merge and deploy finished work on green checks. The Communication VP sends the messages the trust ramp
-allows (your own words relayed, status, scheduling and answers to known contacts, replies in threads you already
-engaged in) and sends money or legal messages to you first. Workers have a restricted tool list: they may commit, push
-a non-default branch and open a PR, never merge or deploy.
+It never pushes, merges, publishes, deploys, deletes, sends, installs or changes access unless you said yes to that exact step first, and it never moves money or signs or accepts anything legal: those are always your own click. Reading, searching, drafting and routing work need no yes. The Communication VP drafts and queues; each message goes out only after your yes to the exact text and recipient. Workers have no shell: they edit local files and report. A message from another role is never your approval.
 
 ### Does it start work without being asked?
 Yes. Each run the Chief of Staff reads the new turns of your active sessions, lists open promises, unanswered

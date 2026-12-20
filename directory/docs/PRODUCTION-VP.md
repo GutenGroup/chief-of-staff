@@ -13,7 +13,7 @@ you -> Chief of Staff -> Production VP -> product COOs -> workers
 |---|---|
 | **Holds the quality bar** | "Done" means verified live on production, pinned to the commit that shipped, with a check you can open without logging in. Work claimed done without that goes back to the COO with the check to run. |
 | **Keeps work moving** | Reads every product COO's report and state file every 3 hours. A COO with open work and no report for 6 hours gets one nudge naming the next step. |
-| **Ships on green** | Finished work with green checks goes to production by the repo's own deploy path and is verified there. Production lagging the main branch while CI is green is a problem it chases. |
+| **Ships after your yes** | Finished work with green checks is ready to ship; the merge and the deploy happen only after your yes to the exact PR and deploy path, and are then verified live. Production lagging the main branch while CI is green is something it reports to you. |
 | **Runs cross-product work** | Balances jobs across build machines by live load, removes duplicate jobs, and sends you one review pack of every changed screen instead of one click request per item. |
 | **Keeps QA accounts** | One permanent test account per product, in a marked test tenant, credentials only in your secrets store. Every "verified live" runs on it, never on your own login. |
 | **Coaches the COOs** | Feedback in a fixed shape (what I saw, the evidence, the standard, the fix). A slip seen twice becomes a coaching note in that COO's scorecard and, when it shows up as text, a machine check. |

@@ -24,13 +24,13 @@ claude plugin marketplace add GutenGroup/chief-of-staff
 claude plugin install chief-of-staff@chief-of-staff
 ```
 
-Standard in the desktop app: the Workspace panel (every action waiting on you, with Open, Done and Later buttons, and one line per COO with its latest outcome). The Chief of Staff installs it on its first run if it is missing; to install it yourself:
+Optional in the desktop app: the Workspace panel (every action waiting on you, with Open, Done and Later buttons, and one line per COO with its latest outcome). To add it, run this yourself (it installs the `workspace-sidebar` package from this plugin's own marketplace, GutenGroup/chief-of-staff):
 
 ```bash
 claude plugin install workspace-sidebar@chief-of-staff
 ```
 
-Restart the app. On the next session start the plugin creates:
+Restart the app. To update this plugin later, run `/plugin update chief-of-staff` yourself. On the next session start the plugin creates:
 
 | Path | What |
 |---|---|
@@ -40,9 +40,7 @@ Restart the app. On the next session start the plugin creates:
 
 No COOs yet: you choose those next.
 
-**Autonomy.** Run `cos autonomy on` to let the roles act on their own (the GitHub install starts on, the Claude directory
-install starts off and asks first). Set your Claude Code permission mode yourself for fewer prompts; the plugin never
-changes it.
+**Asking first.** The roles ask before they push, merge, send, delete, install or change access, and show the exact targets first ([How the roles ask](AUTONOMY.md)). Set your Claude Code permission mode yourself; the plugin never changes it.
 
 ## 2. Start the Chief of Staff
 

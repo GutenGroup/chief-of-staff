@@ -4,13 +4,11 @@ How the Chief of Staff, the Production VP and the COOs keep running for weeks: w
 clear, which model and effort each job gets, and how the loops keep going. Every number here is a default you can
 change.
 
-## Autonomy and permission mode
+## Asking first and permission mode
 
-Autonomy is one line in your own `~/.claude/cos-config.yaml`: `autonomy: on|off` (`cos autonomy on|off`, `cos status` shows
-it). On, the roles act on their own as the [autonomy contract](AUTONOMY.md) says; off, they ask you before any push,
-merge, send, delete or access change. Your Claude Code permission mode is yours to set; the plugin never changes it, and
-`cos status` shows one line while your sessions run with prompts. The hard stops, `[legal]`, `[money]` and `[big]`,
-reach you in every setting. Optional, never part of setup: `/chief-of-staff:permissions` lists the exact commands the roles run and, after your yes, adds them to your own allow-list (`cos permissions --remove` undoes it).
+The roles ask you before any push, merge, publish, delete, send, payment, install, clear, archive or access change, and show the
+exact targets first ([How the roles ask](AUTONOMY.md)). Your Claude Code permission mode is yours to set; the plugin never
+changes it, and `cos status` shows one line while your sessions run with prompts.
 
 ## Memory and clearing
 

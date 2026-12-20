@@ -9,7 +9,7 @@ this contract when autonomy is on. Every role skill points here; where a skill a
 
 `autonomy: on|off` in your own `~/.claude/cos-config.yaml` decides whether the roles act on their own. `cos autonomy on`
 and `cos autonomy off` change that one line, and `cos status` shows the state. The GitHub install ships `on`; the
-Claude directory install ships `off`.
+Claude directory edition has no switch: it always asks first.
 
 - **off:** the roles ask you before any push, merge, send, delete or access change, and the three autonomy hooks do
   nothing. Everything else works the same.

@@ -188,11 +188,5 @@ def _autonomy_value(path):
 
 
 def autonomy_on(where, cfg=None):
-    """True when autonomy hooks may run: no kill-switch file and autonomy is not set to off in config."""
-    if os.path.exists(off_switch(where)):
-        return False
-    if cfg is not None:
-        val = str(cfg.get("autonomy") or "on").strip().lower()
-    else:
-        val = _autonomy_value(where["config"])
-    return val != "off"
+    """This edition has no autonomy: the roles always ask first."""
+    return False

@@ -168,7 +168,7 @@ def review_one(key, week, today, dry):
         if m["viol"]:
             bits.append(f"repeated correction(s) {', '.join(m['viol'][:4])}: re-read PERSONA section 4 before the next report")
         if m["selfask"]:
-            bits.append(f"{len(m['selfask'])} ask(s) a recorded decision already answered ({', '.join(sorted(set(m['selfask']))[:3])}): decide, do not ask")
+            bits.append(f"{len(m['selfask'])} ask(s) a recorded decision already answered ({', '.join(sorted(set(m['selfask']))[:3])}): check the record first")
         note = f"- {today} ({week}): " + "; ".join(bits)
     row = f"| {today} ({week}) | {len(m['viol'])} | {len(m['selfask'])} | {m['stale']} | {m['goals']} | {'yes' if note else 'no'} |"
     wrote = False if dry else insert_row(paths["SCORECARD"], week, row, note)
