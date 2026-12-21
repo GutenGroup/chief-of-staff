@@ -16,6 +16,7 @@ import dbsetup
 import dbbuild
 import dbsearch
 import dbshare
+import dbrecal
 
 
 def run_status() -> int:
@@ -127,11 +128,15 @@ def main(argv: List[str] = None) -> int:
 
     p_file = sub.add_parser("file", help="File inbox items")
     p_file.add_argument("--headless", action="store_true")
+    p_file.add_argument("--json", action="store_true", help="print one JSON summary line on stdout")
 
     p_share = sub.add_parser("share", help="Share a Personal file")
     dbshare.add_arguments(p_share)
 
     sub.add_parser("status", help="Show status")
+
+    p_recal = sub.add_parser("recalibrate", help="Plan (or --apply) re-sorting notes and rebuilding the information tree")
+    p_recal.add_argument("--apply", action="store_true", help="Move the planned notes (plan only by default)")
 
     p_uninstall = sub.add_parser("uninstall", help="Uninstall plugin integration")
     p_uninstall.add_argument("--yes", action="store_true")
@@ -158,7 +163,7 @@ def main(argv: List[str] = None) -> int:
     if args.command == "file":
         try:
             import dbfile
-            return dbfile.run(args.headless)
+            return dbfile.run(args.headless, args.json)
         except ImportError:
             print("Filing module not yet available (stage B).", file=sys.stderr)
             return 1
@@ -166,6 +171,12 @@ def main(argv: List[str] = None) -> int:
         return dbshare.run(args)
     if args.command == "status":
         return run_status()
+    if args.command == "recalibrate":
+        cfg = dblib.load_config()
+        if not cfg:
+            print("No Deep Brain config found. Run setup first.", file=sys.stderr)
+            return 1
+        return dbrecal.run_recalibrate(cfg, args.apply)
     if args.command == "uninstall":
         return run_uninstall(args)
     if args.command == "doctor":
