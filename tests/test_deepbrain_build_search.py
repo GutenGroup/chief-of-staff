@@ -25,7 +25,7 @@ class TestBuildSearch(DeepBrainTestCase):
         self.assertIn("welcome-note.md", manifest)
 
         start = (root / "Personal" / "START_HERE.md").read_text(encoding="utf-8")
-        self.assertIn("North star:", start)
+        self.assertNotIn("North star", start)
         self.assertIn("Inbox:", start)
 
     def test_build_idempotent(self):

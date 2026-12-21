@@ -196,3 +196,36 @@ def dataless_files(root: Path, limit: int = 200) -> List[Path]:
             except Exception:
                 pass
     return out
+
+
+def hydrate_files(paths: List[Path], timeout: float = 120.0) -> int:
+    """Read each online-only placeholder so Dropbox downloads it; return how many were read."""
+    import time
+    deadline = time.time() + timeout
+    n = 0
+    for p in paths:
+        if time.time() > deadline:
+            break
+        try:
+            with open(str(p), "rb") as f:
+                while f.read(1 << 20):
+                    pass
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def ensure_available(root: Path, limit: int = 200, wait: float = 30.0) -> List[Path]:
+    """Hydrate online-only files under root; return those still online-only after waiting."""
+    import time
+    left = dataless_files(root, limit=limit)
+    if not left:
+        return []
+    hydrate_files(left)
+    end = time.time() + wait
+    while True:
+        left = dataless_files(root, limit=limit)
+        if not left or time.time() >= end:
+            return left
+        time.sleep(2)

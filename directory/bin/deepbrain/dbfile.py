@@ -15,6 +15,7 @@ from dblib import (
     areas_from_config,
     atomic_write,
     config_dir,
+    today_iso,
     load_config,
     load_status,
     now_iso,
@@ -25,6 +26,7 @@ from dblib import (
 )
 
 import dbbuild
+import dbtree
 
 
 def _lock_path() -> Path:
@@ -99,18 +101,24 @@ def _build_prompt(
     prompt = ""
     if tmpl_path.exists():
         prompt = tmpl_path.read_text(encoding="utf-8")
+    learned = dbtree.read_categories(area_path)
+    known = "; ".join(
+        f"{c['name']} ({c['kind']})" for c in learned
+    ) or "none yet"
     context = [
         "",
         "---",
         f"BRAIN ROOT: {brain_root}",
         f"AREA: {area_name}",
         f"INBOX ITEM: {item_path.name}",
+        f"LEARNED CATEGORIES (read _CATEGORIES.md first; reuse a match before creating one): {known}",
         "",
         f"This item arrived in the {area_name} Inbox and must be filed only inside the {area_name} area.",
         "If this area is a Company, do not file it under Personal.",
         "If this area is Personal, do not file it under any Company folder.",
         "When you file the item, append any decision to the area's DECISIONS.md newest-first.",
-        "Print exactly one receipt line: FILED: <area>/<relative-path>",
+        "Print one receipt line per file you wrote or updated: FILED: <area>/<relative-path>",
+        "List the main note first. Every named person in the item also gets a People file (see the prompt).",
         "---",
         "",
         item_text,
@@ -139,12 +147,13 @@ def _claude_command(prompt: str, headless: bool) -> List[str]:
     return cmd
 
 
+def _parse_receipts(stdout: str) -> List[str]:
+    return [l.strip() for l in stdout.splitlines() if l.strip().startswith("FILED:")]
+
+
 def _parse_receipt(stdout: str) -> str:
-    for line in stdout.splitlines():
-        line = line.strip()
-        if line.startswith("FILED:"):
-            return line
-    return ""
+    r = _parse_receipts(stdout)
+    return r[0] if r else ""
 
 
 def _verify_receipt(receipt: str, brain_root: Path) -> bool:
@@ -175,7 +184,7 @@ def _write_failed_note(item: Path, reason: str) -> None:
     atomic_write(path, f"Filing failed for {item.name}\nReason: {reason}\n")
 
 
-def run(headless: bool = False) -> int:
+def run(headless: bool = False, as_json: bool = False) -> int:
     cfg = load_config()
     if not cfg:
         print("No Deep Brain config found. Run setup first.", file=sys.stderr)
@@ -191,6 +200,7 @@ def run(headless: bool = False) -> int:
         brain_root = Path(cfg["brain_root"])
         any_work = False
         filed = 0
+        files_written: List[str] = []
         failures = []
 
         for area_name, area_path in areas_from_config(cfg):
@@ -198,7 +208,6 @@ def run(headless: bool = False) -> int:
             processed = inbox / "processed"
             archive = area_path / "Archive"
             processed.mkdir(parents=True, exist_ok=True)
-            archive.mkdir(parents=True, exist_ok=True)
 
             if not inbox.exists():
                 continue
@@ -246,8 +255,9 @@ def run(headless: bool = False) -> int:
                     any_work = True
                     continue
 
-                receipt = _parse_receipt(result.stdout)
-                if not receipt or not _verify_receipt(receipt, brain_root):
+                receipts = [r for r in _parse_receipts(result.stdout) if _verify_receipt(r, brain_root)]
+                receipt = receipts[0] if receipts else ""
+                if not receipt:
                     status["file_attempts"][key] = attempts + 1
                     any_work = True
                     said = (result.stdout or result.stderr or "").strip().replace("\n", " ")[:200]
@@ -255,6 +265,12 @@ def run(headless: bool = False) -> int:
                     continue
 
                 # Success
+                archive.mkdir(parents=True, exist_ok=True)  # created on the first filed item only
+                for r in receipts:
+                    rest = r.split(":", 1)[1].strip()
+                    files_written.append(rest)
+                    rel_ = rest.split("/", 1)[1]
+                    dbtree.record_from_receipt(area_path, rel_, today_iso())
                 dest = _archive_dest(archive, item)
                 shutil.move(str(item), str(dest))
 
@@ -285,12 +301,18 @@ def run(headless: bool = False) -> int:
             print("Filed %d, failed %d:" % (filed, len(failures)), file=sys.stderr)
             for f in failures:
                 print("  " + f, file=sys.stderr)
+        elif as_json:
+            pass
         elif any_work:
             print("Filing complete (%d filed); rebuilding manifests." % filed)
         else:
             print("Nothing to file.")
 
         rc = dbbuild.run()
+        if as_json:
+            import json
+            print(json.dumps({"filed": filed, "failed": len(failures),
+                              "files": files_written, "failures": failures}))
         return 1 if failures else rc
     finally:
         _release_lock()
