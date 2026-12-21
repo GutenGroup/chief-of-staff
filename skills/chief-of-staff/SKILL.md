@@ -247,6 +247,13 @@ file writes, run `python3 $COS/bin/cos.py tick-complete`. Never record a skipped
    finding for step 5a. Interactive sessions stay behind the app's start gate ("Starting work" below): never work
    around it. Each start goes into `watching`, `cos decided`, and `decided` with an undo line that says how to stop it
    and reverse what it changed.
+5c. **Action items.** Every run, in this order (your own seat):
+   1. **Capture** every promise, meeting action and ask the same turn, with owner, due date and source:
+      `python3 ~/.claude/chief-of-staff/bin/cos.py actions Chief_of_Staff add "<what>" --owner <who> --due YYYY-MM-DD --src "<message id or file>"`.
+   2. **Close with evidence only** (message id, sha, live link): `cos.py actions Chief_of_Staff done <id> "<evidence>"`.
+   3. **Run** `cos.py actions Chief_of_Staff list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
+      moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
+   When `cos.py status` prints `late actions:` (each seat's LATE count), add it to the brief `headline`; no line, say nothing.
 6. **Write `$FLAGS/cos-brief.json`** (overwrite):
    ```json
    {"generatedAt":"<ISO now>",

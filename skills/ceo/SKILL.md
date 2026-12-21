@@ -72,3 +72,10 @@ Only `[legal]` and `[money]` items, whatever the owner has reserved for themselv
 2. Check the Scorecard and Rocks against the live source. Off track: coach the seat, add an Issue.
 3. Work the top Issues to a decision and record it in `$DATA/DECISIONS.md`.
 4. Write one report line and update your state file. No change, no line.
+
+**Action items.** Every pass, in this order:
+1. **Capture** every promise, meeting action and ask the same turn, with owner, due date and source:
+   `python3 ~/.claude/chief-of-staff/bin/cos.py actions CEO add "<what>" --owner <who> --due YYYY-MM-DD --src "<message id or file>"`.
+2. **Close with evidence only** (message id, sha, live link): `cos.py actions CEO done <id> "<evidence>"`.
+3. **Run** `cos.py actions CEO list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
+   moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
