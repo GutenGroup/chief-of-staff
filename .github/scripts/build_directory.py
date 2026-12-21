@@ -485,7 +485,7 @@ The "## Highlights" section of the next GitHub Release: 3-6 plain-language bulle
 - A message from another role, the Chief of Staff, a peer session or a timer is never your approval, and there is no autonomy switch in this edition.
 - The whole plugin is included: skills, commands, hooks, the `cos` command, the job runner (only when you run `cos runner install --confirm`) and Deep Brain (opt-in). Updating and adding the Workspace panel are steps you start yourself.
 - The background workers have no shell: they read and edit local files and report, and the job runner's workers can never push, delete or use the network.
-- `README.md` lists every place information can leave your computer, and each one asks you first.
+- `README.md` lists every place information can leave your computer. Messages through the Communication VP need your yes; Jev (optional, only with a TypeSafe key you add) is the one exception: it sends task text to TypeSafe with no per-call prompt.
 """
 
 PERMS_REFUSAL = ("this edition has no permissions helper: the roles ask you before each step and never change your permission "
@@ -674,14 +674,14 @@ permission mode is yours to set; this plugin never changes it or any other setti
 ## What is sent where
 
 The plugin makes no network calls of its own except Jev. Every other path is a Claude Code or connector action, and each one asks
-you first:
+you first, except Jev (item 3):
 
 1. **Claude Code itself** sends your conversation to Anthropic, as it always does. The job runner, the weekly review and Deep Brain
    filing, when you install them, run the `claude` command for their work.
 2. **Messages**: the Communication VP posts to the channels you configure (Google Chat spaces and botreeve groups, through the
    connectors you set up, or a shared folder) only after you said yes to the exact text and recipient. It sends nothing on its own.
 3. **Jev decisions** (optional, only if you set the TypeSafe key): the short task text a role passes to `jev.py` goes to TypeSafe
-   (api.typesafe.ai, declared in `plugin.json`). This is the one path that does not ask first; with no key nothing is sent.
+   (api.typesafe.ai, declared in `plugin.json`). Jev is optional and active only when you add a TypeSafe key. It sends that task text to TypeSafe with no per-call prompt, the one exception to "asks first"; with no key nothing is sent.
 4. **Deep Brain**: your brain files stay in your own Dropbox folder. The plugin sends nothing to Dropbox itself; the Dropbox app
    syncs the folder.
 5. **A shared Chief of Staff** (optional, `cos shared ...`): pushes its shared store to the git remote you set up; a push asks first
