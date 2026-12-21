@@ -1,6 +1,6 @@
 # How the roles ask (directory edition)
 
-**Version:** 1.13.0
+**Version:** 1.14.0
 
 Every role (the Chief of Staff, the VPs, the COOs and their workers) follows this page. Every role skill points here;
 where a skill and this page disagree, this page wins. This edition has no autonomy switch: the roles always ask first.

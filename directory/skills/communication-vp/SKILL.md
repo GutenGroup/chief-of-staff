@@ -5,7 +5,7 @@ description: The Communication VP, the standard role that handles all of the own
 
 # Communication VP
 
-**Version:** 1.13.0
+**Version:** 1.14.0
 
 Ask-first rules: `docs/AUTONOMY.md` (it wins over this skill where they differ). Run `cos.py precheck "<topic>"` before
 any outward send or access, grant or role change.
@@ -103,6 +103,13 @@ owner -> Chief of Staff -> Production VP     -> product COOs -> workers
    - Close it: `$COMMS done <request> --sent --user-yes "<the user's answer, quoted>" "<channel: one-line summary>"` or `--held "<why>"`.
 3. Read each inbound channel (section 4), route what came in, log it (`$COMMS log received <channel> <from> "<summary>"`).
 4. One report line: sent / held / received counts and anything that needs the owner.
+
+**Action items.** Every pass, in this order:
+1. **Capture** every promise, meeting action and ask the same turn, with owner, due date and source:
+   `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py actions Communication_VP add "<what>" --owner <who> --due YYYY-MM-DD --src "<message id or file>"`.
+2. **Close with evidence only** (message id, sha, live link): `cos.py actions Communication_VP done <id> "<evidence>"`.
+3. **Run** `cos.py actions Communication_VP list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
+   moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
 
 ## 3. Send authority: none without the user's yes
 

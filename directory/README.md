@@ -62,4 +62,4 @@ you first, except Jev (item 3):
 
 Nothing else leaves your computer. The Workspace panel makes no network calls.
 
-Version 1.13.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+Version 1.14.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/

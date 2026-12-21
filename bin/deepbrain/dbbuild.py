@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import dbtree
 from dblib import (
     areas_from_config,
     atomic_write,
@@ -56,10 +57,25 @@ def title_from_path(path: Path) -> str:
 def gather_files(area_path: Path) -> List[Path]:
     files = []
     for p in sorted(area_path.rglob("*.md")):
-        if p.name in ("MANIFEST.md", "START_HERE.md"):
+        if p.name in ("MANIFEST.md", "START_HERE.md", "TREE.md"):
             continue
         files.append(p)
     return files
+
+
+def folder_table(area_path: Path) -> List[str]:
+    """Markdown lines describing every folder: purpose, file count, newest files."""
+    lines = [
+        "",
+        "## Folders",
+        "",
+        "| Folder | Purpose | Files | Newest |",
+        "|--------|---------|-------|--------|",
+    ]
+    for rel, count, newest, purpose in dbtree.build_manifest_folders(area_path):
+        newest_txt = ", ".join(newest) if newest else "-"
+        lines.append(f"| {rel}/ | {purpose} | {count} | {newest_txt} |")
+    return lines
 
 
 def build_manifest(area_path: Path, area_name: str, cfg: Dict[str, Any]) -> str:
@@ -74,9 +90,16 @@ def build_manifest(area_path: Path, area_name: str, cfg: Dict[str, Any]) -> str:
         "---",
         f"# {area_name} Manifest",
         "",
+        "Where to look for each question: TREE.md.",
+    ]
+    lines.extend(folder_table(area_path))
+    lines.extend([
+        "",
+        "## Files",
+        "",
         "| Path | Title | Date | Summary |",
         "|------|-------|------|---------|",
-    ]
+    ])
     for p in gather_files(area_path):
         rel = p.relative_to(area_path).as_posix()
         title = title_from_path(p)
@@ -152,30 +175,6 @@ def inbox_count(area_path: Path) -> int:
     return len([p for p in inbox.iterdir() if p.is_file() and not p.name.startswith(".") and p.suffix != ".failed"])
 
 
-def north_star_text(cfg: Dict[str, Any], area_name: str, area_path: Path) -> str:
-    if area_name == "Personal":
-        ns = Path(cfg.get("north_star_path", area_path / "NORTH_STAR.md"))
-        if ns.exists():
-            _, body = read_frontmatter(ns)
-            for line in body.splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    return line[:300]
-            for line in body.splitlines():
-                line = line.strip()
-                if line.startswith("#"):
-                    return line.lstrip("#").strip()[:300]
-            return "(empty)"
-    rules = area_path / "RULES.md"
-    if rules.exists():
-        _, body = read_frontmatter(rules)
-        for line in body.splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                return line[:300]
-    return "(no north star)"
-
-
 def stale_warning(status: Dict[str, Any]) -> str:
     last_filing = status.get("last_filing")
     if not last_filing:
@@ -191,7 +190,6 @@ def stale_warning(status: Dict[str, Any]) -> str:
 
 
 def build_start_here(area_path: Path, area_name: str, cfg: Dict[str, Any], status: Dict[str, Any]) -> str:
-    ns = north_star_text(cfg, area_name, area_path)
     decisions = recent_decisions(area_path)
     opens = open_items(area_path)
     clients = touched_clients(area_path)
@@ -209,9 +207,9 @@ def build_start_here(area_path: Path, area_name: str, cfg: Dict[str, Any], statu
         "---",
         f"# START HERE — {area_name}",
         "",
-        f"**North star:** {ns}",
-        "",
         f"**Inbox:** {inbox} item(s)",
+        "",
+        "**Where to look:** TREE.md (question -> folder). **What is where:** MANIFEST.md (every folder).",
         "",
     ]
     if warning:
@@ -250,6 +248,7 @@ def build_area(area_path: Path, area_name: str, cfg: Dict[str, Any], status: Dic
     manifest = build_manifest(area_path, area_name, cfg)
     start = build_start_here(area_path, area_name, cfg, status)
     write_if_changed(area_path / "MANIFEST.md", manifest)
+    write_if_changed(area_path / "TREE.md", dbtree.build_tree_md(area_path, area_name))
     write_if_changed(area_path / "START_HERE.md", start)
 
 

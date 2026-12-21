@@ -31,8 +31,11 @@ class TestFile(DeepBrainTestCase):
             (root / "Personal" / "Inbox" / "processed" / "roadmap.md.receipt.md").exists()
         )
 
-        filed = list((root / "Personal" / "Clients" / "Acme Co" / "meetings").glob("*.md"))
+        filed = list((root / "Personal" / "Context" / "Acme Co").glob("*.md"))
         self.assertEqual(len(filed), 1)
+        self.assertFalse((root / "Personal" / "Clients").exists())
+        registry = (root / "Personal" / "_CATEGORIES.md").read_text(encoding="utf-8")
+        self.assertIn("- Acme Co | kind: context |", registry)
 
         decisions = (root / "Personal" / "DECISIONS.md").read_text(encoding="utf-8")
         self.assertIn("Chose roadmap", decisions)
@@ -57,17 +60,42 @@ class TestFile(DeepBrainTestCase):
         rc = dbfile.run(headless=True)
         self.assertEqual(rc, 0)
 
-        self.assertTrue(
-            list((root / "Acme Co" / "Clients" / "Acme Co" / "meetings").glob("*.md"))
-        )
-        self.assertFalse(
-            list((root / "Personal" / "Clients" / "Acme Co" / "meetings").glob("*.md"))
-        )
+        self.assertTrue(list((root / "Acme Co" / "Context" / "Acme Co").glob("*.md")))
+        self.assertFalse((root / "Personal" / "Context" / "Acme Co").exists())
 
-        self.assertTrue(list((root / "Personal" / "Clients" / "Self" / "notes").glob("*.md")))
-        self.assertFalse(
-            list((root / "Acme Co" / "Clients" / "Self" / "notes").glob("*.md"))
+        self.assertTrue(list((root / "Personal" / "Context" / "Self").glob("*.md")))
+        self.assertFalse((root / "Acme Co" / "Context" / "Self").exists())
+
+    def test_filing_reuses_existing_category_instead_of_creating_one(self):
+        root = Path(dblib.default_brain_root())
+        area = root / "Personal"
+        (area / "_CATEGORIES.md").write_text(
+            "---\ntype: categories\nentity: Personal\ntimestamp: 2026-01-01\n---\n"
+            "- Acme Co | kind: context | since: 2026-01-01 | holds: client work\n",
+            encoding="utf-8",
         )
+        inbox = area / "Inbox" / "reuse.md"
+        inbox.write_text("Client: Acme Co\nTopic: followup\nType: notes\nDecision: d\n", encoding="utf-8")
+        self.age_item(inbox)
+
+        self.assertEqual(dbfile.run(headless=True), 0)
+
+        registry = (area / "_CATEGORIES.md").read_text(encoding="utf-8")
+        self.assertEqual(registry.count("Acme Co"), 1)
+        self.assertEqual(len(list((area / "Context" / "Acme Co").glob("*.md"))), 1)
+
+    def test_filing_learns_new_person_category(self):
+        root = Path(dblib.default_brain_root())
+        area = root / "Personal"
+        inbox = area / "Inbox" / "mom.md"
+        inbox.write_text("Client: Family\nTopic: Mom call\nType: person\nDecision: none\n", encoding="utf-8")
+        self.age_item(inbox)
+
+        self.assertEqual(dbfile.run(headless=True), 0)
+
+        self.assertTrue(list((area / "People" / "Family").glob("*.md")))
+        registry = (area / "_CATEGORIES.md").read_text(encoding="utf-8")
+        self.assertIn("- Family | kind: person |", registry)
 
     def test_filing_retries_max_three_then_failed_note(self):
         root = Path(dblib.default_brain_root())
@@ -109,3 +137,37 @@ class TestFile(DeepBrainTestCase):
         self.assertEqual(rc, 1)
         self.assertIn("Not logged in", err.getvalue())
         self.assertTrue(inbox.exists())
+
+    def test_multi_receipt_and_json_summary(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        stub = self.tmpdir / "multi_stub.py"
+        stub.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "root = Path(sys.argv[0]).parent / 'brain'\n"
+            "import os\nroot = Path(os.environ['DB_TEST_ROOT'])\n"
+            "(root/'Personal'/'Context'/'Topics').mkdir(parents=True, exist_ok=True)\n"
+            "(root/'Personal'/'People'/'Friends').mkdir(parents=True, exist_ok=True)\n"
+            "(root/'Personal'/'Context'/'Topics'/'t.md').write_text('x')\n"
+            "(root/'Personal'/'People'/'Friends'/'Elena.md').write_text('x')\n"
+            "print('FILED: Personal/Context/Topics/t.md')\n"
+            "print('FILED: Personal/People/Friends/Elena.md')\n",
+            encoding="utf-8",
+        )
+        root = Path(dblib.default_brain_root())
+        inbox = root / "Personal" / "Inbox" / "m.md"
+        inbox.write_text("Lunch with Elena about the trip.\n", encoding="utf-8")
+        self.age_item(inbox)
+        from unittest import mock
+        out = io.StringIO()
+        env = {"DEEP_BRAIN_CLAUDE": "python3 " + str(stub), "DB_TEST_ROOT": str(root)}
+        with mock.patch.dict(os.environ, env), redirect_stdout(out):
+            rc = dbfile.run(headless=True, as_json=True)
+        self.assertEqual(rc, 0)
+        last = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(last["filed"], 1)
+        self.assertEqual(sorted(last["files"]), ["Personal/Context/Topics/t.md", "Personal/People/Friends/Elena.md"])
+        cats = (root / "Personal" / "_CATEGORIES.md").read_text(encoding="utf-8")
+        self.assertIn("Friends", cats)
+        self.assertIn("Topics", cats)

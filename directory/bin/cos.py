@@ -22,6 +22,9 @@ Setup and housekeeping
   cos.py actions <findings.json>    sort transcript findings into run (small, reversible, with an undo line) and held
                                     (everything else, one packet); writes needs-input/action-queue.json
   cos.py actions clear <key>...     drop held actions the owner answered
+  cos.py actions <seat> add "<what>" --owner W --due YYYY-MM-DD --src S | done ID "<evidence>" |
+                                    move ID YYYY-MM-DD "<why>" | note ID "<text>" | list [--due]
+                                    the seat's action item tracker: Context/<seat>/coo/actions.json and ACTIONS.md
   cos.py page --title T [--answer A] [--fact F]... [--table "H1 | H2" [--row "a | b"]...]...
               [--bar-chart T | --line-chart T [--unit U] [--point "Label = 12"]...]...
               [--decision Q | --decision-many Q [--option O]...]... [--spec FILE.json] [--out FILE] [--no-open]
@@ -550,6 +553,12 @@ def cmd_status():
         pass
     if ceo_line():
         print(ceo_line())
+    import cos_actions
+    late, unreadable = cos_actions.late_counts()
+    if late:
+        print("late actions: %s" % ", ".join("%s %d" % kv for kv in late.items()))
+    if unreadable:
+        print("action files unreadable: %s" % ", ".join(unreadable))
     print("owner reply: %s" % C.CONFIG.get("owner_reply"))
     print("mode: %s\nmachine: %s\nowner: %s\ndata root: %s\nfleet dir: %s\nprojects: %s\njobs: %s" % (
         C.MODE, C.MACHINE, C.OWNER, C.ROOT, C.FLEET, ", ".join(C.PROJECTS) or "(none)",
@@ -1820,6 +1829,10 @@ def main(argv):
     if cmd == "decided":
         return cmd_decided(rest)
     if cmd == "actions":
+        if len(rest) > 1 and rest[0] not in ("clear", "done"):
+            import cos_actions
+            if rest[1] in cos_actions.VERBS:
+                return cos_actions.main(rest[0], rest[1:])
         return cmd_actions(rest)
     if cmd == "overlay":
         return cmd_overlay(rest)

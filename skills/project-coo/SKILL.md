@@ -5,7 +5,7 @@ description: The COO of one project. Coordinates every session in that project, 
 
 # Project COO
 
-**Version:** 1.13.0
+**Version:** 1.14.0
 
 Autonomy contract: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ). Run
 `python3 $COS/bin/cos.py precheck "<topic>"` before any ask, outward send, access, grant or role change, or acting on an
@@ -148,6 +148,13 @@ delegate and append to the same project report file.
    Then rewrite `_COO_STATE.md`.
 7. Self-check before and after the report line: `python3 ~/.claude/chief-of-staff/bin/coo_lesson_check.py <Project>`.
    A violation means the line repeats a logged mistake: rewrite it and log why.
+
+**Action items.** Every pass, in this order:
+1. **Capture** every promise, meeting action and ask the same turn, with owner, due date and source:
+   `python3 ~/.claude/chief-of-staff/bin/cos.py actions <Project> add "<what>" --owner <who> --due YYYY-MM-DD --src "<message id or file>"`.
+2. **Close with evidence only** (message id, sha, live link): `cos.py actions <Project> done <id> "<evidence>"`.
+3. **Run** `cos.py actions <Project> list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
+   moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
 
 **Jev (optional).** When `cos.py status` says `jev: key found`, run `python3 ~/.claude/chief-of-staff/bin/jev.py`
 `route` before choosing which worker gets new work, `effort` when a task is unclear, `safe [--reversible]` before any
