@@ -188,6 +188,13 @@ verification read. Everything else goes to a worker with a clear done-check.
    A line the owner alone can act on is tagged `needs-owner[legal]:` or `needs-owner[money]:`; untagged lines go to the
    Chief of Staff only.
 
+**Action items.** Every pass, in this order:
+1. **Capture** every promise, meeting action and ask the same turn, with owner, due date and source:
+   `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py actions Production_VP add "<what>" --owner <who> --due YYYY-MM-DD --src "<message id or file>"`.
+2. **Close with evidence only** (message id, sha, live link): `cos.py actions Production_VP done <id> "<evidence>"`.
+3. **Run** `cos.py actions Production_VP list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
+   moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
+
 ## 10. When it stays quiet
 
 - **No product COOs yet:** nothing to supervise. The Chief of Staff does not start you; your files wait.
