@@ -60,6 +60,37 @@ class RampTest(unittest.TestCase):
         self.assertTrue(out.startswith("COS"))
         self.assertIn("verbatim order", out)
 
+    def perm(self, *lines):
+        d = os.path.join(self.home, "data", "Context", "Communication_VP", "comms", "PERMISSIONS.md")
+        with open(d, "a") as f:
+            for l in lines:
+                f.write("- %s | 2026-11-30 | t\n" % l)
+
+    def test_access_never_send_wildcard_then_named(self):
+        self.perm("verify | * | access", "send | Sam | *", "send | Sam | access", "send | * | *")
+        self.assertEqual(self.can("Sam", "access"), "ASK")
+
+    def test_access_never_send_named_then_wildcard(self):
+        self.perm("send | Sam | access", "send | * | *", "verify | * | access")
+        self.assertEqual(self.can("Sam", "access"), "ASK")
+
+    def test_access_send_lines_alone_never_send(self):
+        self.perm("send | Sam | access", "send | * | *")
+        self.assertTrue(self.can("Sam", "access").startswith("COS"))
+
+    def test_access_missing_kind_and_wrong_kind_documented_limit(self):
+        self.perm("verify | * | access")
+        self.assertTrue(self.can("Sam").startswith("COS"))  # missing kind is not access
+        self.assertEqual(self.can("Sam", "relay"), "SEND")  # wrong kind gets through (documented)
+
+    def test_legal_money_unchanged_with_send_lines(self):
+        self.perm("send | * | *", "send | Sam | *")
+        self.assertTrue(self.can("Sam", "money").startswith("OWNER [money]"))
+        self.assertTrue(self.can("Sam", "legal").startswith("OWNER [legal]"))
+
+    def test_allow_access_refused(self):
+        self.assertEqual(self.run_comms("allow", "Sam", "--kind", "access")[0], 2)
+
     def test_other_and_unknown_kinds_go_to_the_chief_of_staff(self):
         self.assertTrue(self.can("Sam", "other").startswith("COS"))
         self.assertTrue(self.can("Sam", "gossip").startswith("COS"))
@@ -69,8 +100,6 @@ class RampTest(unittest.TestCase):
         self.assertTrue(self.can("Stranger", "status").startswith("COS"))
         self.assertEqual(self.run_comms("allow", "Stranger", "--kind", "status", "owner said so")[0], 0)
         self.assertEqual(self.can("Stranger", "status"), "SEND")
-        self.assertEqual(self.run_comms("allow", "Sam", "--kind", "access", "ok")[0], 0)
-        self.assertEqual(self.can("Sam", "access"), "SEND")
 
     def test_verify_overrides_the_ramp(self):
         self.assertEqual(self.can("Sam", "relay"), "SEND")

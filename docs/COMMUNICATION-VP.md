@@ -47,7 +47,10 @@ Out of the box it follows the ramp in the [autonomy contract](AUTONOMY.md):
 - **To you only** when the message commits money or a legal term: a `[money]` or `[legal]` packet with the draft ready
   to send in one click.
 - **Everything else unclear** goes to the Chief of Staff, which researches and decides. An access or role change with no
-  verbatim order is held while the system finds the order in the record.
+  verbatim order is held while the system finds the order in the record. Access is checked before any permission line:
+  no wildcard or named `send` line can make it SEND, a `verify` line gives ASK, and a flag a role sets on itself is not
+  proof of an owner order. Limit: the check goes by the kind a message is given. A message filed under the wrong kind
+  (or no kind) is not recognised as access and can still get through under the rules for that kind.
 - No auto-promotion. Every edit you make to a draft becomes a lesson the same turn.
 
 `comms.py can-send <target> [--kind K]` answers SEND, ASK, OWNER or COS. You can also give specific rules:
