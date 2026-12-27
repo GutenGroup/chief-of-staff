@@ -439,14 +439,30 @@ def cmd_add_project(name, reports_to="vp"):
         print("usage: cos.py add-project <Name>")
         return 2
     path = C.config_path()
-    if name not in C.PROJECTS:
-        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-        lines = text.splitlines()
-        idx = next((i for i, l in enumerate(lines) if re.match(r"^projects\s*:", l)), None)
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    lines = text.splitlines()
+    idx = next((i for i, l in enumerate(lines) if re.match(r"^projects\s*:", l)), None)
+    inline = re.match(r"^(projects\s*:\s*)\[([^\]]*)\](.*)$", lines[idx]) if idx is not None else None
+    if inline:
+        # Flow list (projects: [A, B]): extend it in place, keep the rest of the line (spacing, trailing comment).
+        items = [x.strip() for x in inline.group(2).split(",") if x.strip()]
+        if name not in [x.strip("\"'") for x in items]:
+            if any(c in name for c in ",[]"):
+                print("project name may not contain , [ or ] in an inline projects list: %s" % name)
+                return 2
+            items.append(name)
+            lines[idx] = inline.group(1) + "[" + ", ".join(items) + "]" + inline.group(3)
+            atomic_write(path, "\n".join(lines) + "\n")
+        if name not in C.PROJECTS:
+            C.PROJECTS.append(name)
+    elif idx is not None and re.match(r"^projects\s*:\s*\[", lines[idx]):
+        print("projects list spans several lines; edit %s by hand (add-project only extends one-line lists)" % path)
+        return 2
+    elif name not in C.PROJECTS:
         if idx is None:
             lines += ["projects:", "  - " + name]
         else:
-            if lines[idx].split(":", 1)[1].strip() in ("[]", ""):
+            if lines[idx].split(":", 1)[1].strip() == "":
                 lines[idx] = "projects:"
             j = idx + 1
             while j < len(lines) and (lines[j].startswith((" ", "\t")) or not lines[j].strip()):
