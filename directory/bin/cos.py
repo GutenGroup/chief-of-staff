@@ -443,6 +443,8 @@ def cmd_add_project(name, reports_to="vp"):
     lines = text.splitlines()
     idx = next((i for i, l in enumerate(lines) if re.match(r"^projects\s*:", l)), None)
     inline = re.match(r"^(projects\s*:\s*)\[([^\]]*)\](.*)$", lines[idx]) if idx is not None else None
+    if inline and not inline.group(2).strip():
+        lines[idx], inline = "projects:", None   # an empty flow list becomes a block list, as it always has
     if inline:
         # Flow list (projects: [A, B]): extend it in place, keep the rest of the line (spacing, trailing comment).
         items = [x.strip() for x in inline.group(2).split(",") if x.strip()]
