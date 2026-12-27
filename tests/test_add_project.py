@@ -53,11 +53,11 @@ class AddProjectTest(unittest.TestCase):
         self.assertEqual(self.read_config(),
                          HEAD % {"home": self.home} + "projects:\n  - Acme\n  - Beta\n  - Gamma\nother_key: 1\n")
 
-    def test_empty_inline_list_becomes_one_item(self):
+    def test_empty_inline_list_becomes_a_block_list_as_before(self):
         self.write_config("projects: []\n")
         r = self.add("Acme")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.read_config(), HEAD % {"home": self.home} + "projects: [Acme]\n")
+        self.assertEqual(self.read_config(), HEAD % {"home": self.home} + "projects:\n  - Acme\n")
 
     def test_missing_key_appends_a_block_list(self):
         self.write_config("")
