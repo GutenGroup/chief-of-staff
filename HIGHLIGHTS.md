@@ -8,4 +8,4 @@ Update it in the same change as the feature. CI fails when there are fewer than 
 - `cos runner install` sets up the background job runner (and `cos runner install learning` the weekly review) only when you ask; the directory edition also needs `--confirm`.
 - Deep Brain is included: `/chief-of-staff:deep-brain-setup` builds your own Dropbox brain (Personal and Company areas) that every Claude session reads first; hooks, background jobs and the CLAUDE.md block are opt-in.
 - Deep Brain filing now tells you when it fails (exit code and Claude's own message) instead of saying it finished.
-- Includes 1.10.1: Chief of Staff is built for a Mac with Claude only.
+- Quiet mode: the Chief of Staff stays out of a COO you are working with (no replies to a COO's turn-end, no nudges while you typed there in the last 60 minutes). It steps in when a COO's ask to you has waited over 4 hours.

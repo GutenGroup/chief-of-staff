@@ -43,6 +43,12 @@ clear_at_cos: 150000
 clear_at_vp: 200000
 clear_at_coo: 150000
 
+# Quiet mode (docs/QUIET-MODE.md). The Chief of Staff stays out of a COO you are working with: a COO you typed to in the
+# last owner_active_window minutes is skipped entirely. It steps in on a COO's own ask only once that ask has waited
+# longer than owner_ask_timeout hours, and on [legal], [money] and [big] packets.
+owner_active_window: 60   # minutes
+owner_ask_timeout: 4      # hours
+
 # Optional Jev (TypeSafe) decisions: set the plugin's TypeSafe API key option (stored as a sensitive value) or TYPESAFE_API_KEY in your environment.
 # Never put the key in this file. See docs/JEV.md.
 
