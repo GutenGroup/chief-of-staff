@@ -27,6 +27,7 @@ Built and tuned for a product studio running several products (a COO per product
 - [How it works](HOW-IT-WORKS.md): the ladder, loops, auto-clear, dialogs, training
 - [How the roles ask](AUTONOMY.md): the user's yes before any push, merge, send, delete, install or access change, owner-ready packets, ambiguity as research
 - [Operating](OPERATING.md): memory and clearing, max context, models and effort, loops
+- [Quiet mode](QUIET-MODE.md): the Chief of Staff stays out of a COO you are working with; it steps in only on a stalled ask
 - [The Production VP](PRODUCTION-VP.md)
 - [The Communication VP](COMMUNICATION-VP.md): all your communication, learned send authority, botreeve as the bridge
 - [How it learns](HOW-IT-LEARNS.md)

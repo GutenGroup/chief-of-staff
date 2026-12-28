@@ -8,6 +8,13 @@
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
   cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
   cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
+  cos.py gate stall --asked-at ISO [--now ISO] [--timeout-h N]
+                                                           exit 0 only when an open ask to the owner has waited
+                                                           longer than owner_ask_timeout (default 4 h): the one time
+                                                           the Chief of Staff steps in on a COO's own ask
+  cos.py owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]
+                                                           exit 0 when the owner typed in the session within the window
+                                                           (default owner_active_window, 60 min): skip that COO entirely
 """
 import datetime
 import json
@@ -36,6 +43,44 @@ def may_archive(idle_hours, owner_started=False):
 def may_resume(weekly_pct=None, paused=False):
     """Unknown usage is a refusal: a resume needs a read figure, not a missing one."""
     return not paused and weekly_pct is not None and 0 <= weekly_pct < 100
+
+
+OWNER_ACTIVE_WINDOW_MIN = 60
+OWNER_ASK_TIMEOUT_H = 4
+
+
+def _when(text, now=None):
+    """An ISO time as an aware datetime; a naive one is read as UTC. None when it does not parse."""
+    if not text:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.replace(tzinfo=datetime.timezone.utc) if t.tzinfo is None else t
+
+
+def _now(now=None):
+    return _when(now) or datetime.datetime.now(datetime.timezone.utc)
+
+
+def owner_active(owner_at, now=None, window_min=OWNER_ACTIVE_WINDOW_MIN):
+    """True only when the owner's last typed message is no older than the window. Unknown or unreadable
+    time is False here; the caller decides what to do with an unknown signal (see docs/QUIET-MODE.md)."""
+    t = _when(owner_at)
+    if t is None:
+        return False
+    age = (_now(now) - t).total_seconds()
+    return 0 <= age <= window_min * 60
+
+
+def ask_stalled(asked_at, now=None, timeout_h=OWNER_ASK_TIMEOUT_H):
+    """True only when a COO's open ask to the owner has waited longer than the timeout. Unknown time = False:
+    an ask with no readable time is not escalated on a guess."""
+    t = _when(asked_at)
+    if t is None:
+        return False
+    return (_now(now) - t).total_seconds() > timeout_h * 3600
 
 
 def _words(text):
@@ -274,6 +319,18 @@ def main(args):
             why = recorded_pause(os.path.join(cosconfig.STATE, "cos-state.json"), target)
         ok = not why and may_resume(float(p) if p is not None else None, "--paused" in rest)
         print("resume: %s" % ("allowed" if ok else "refused (%s)" % (why or "weekly usage unknown or at 100%, or paused")))
+        return 0 if ok else 1
+    if sub == "stall":
+        asked = _opt(rest, "--asked-at")
+        if not asked or _when(asked) is None:
+            print("stall: needs --asked-at with the time the ask was made (ISO 8601)")
+            return 2
+        import cosconfig
+        h = _opt(rest, "--timeout-h")
+        timeout = float(h) if h is not None else float(cosconfig.CONFIG.get("owner_ask_timeout") or OWNER_ASK_TIMEOUT_H)
+        ok = ask_stalled(asked, _opt(rest, "--now"), timeout)
+        print("stall: %s" % ("escalate (open ask older than %g h)" % timeout if ok
+                             else "not stalled (owner_ask_timeout %g h, or ask time unreadable)" % timeout))
         return 0 if ok else 1
     if sub == "role" and len(rest) == 2:
         return 0 if role_match(rest[0], rest[1]) else 1

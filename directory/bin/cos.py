@@ -69,6 +69,11 @@ Chief of Staff tick guard (keeps the 30-minute loop and the sidebar ticker from 
   cos.py tick-check                 SKIP: a full pass finished < 5 min ago and nothing changed; RUN: otherwise
   cos.py tick-peek                  same answer, records nothing (used by the Workspace sidebar)
   cos.py tick-complete              record a finished full pass (call only after a complete pass)
+  cos.py owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]
+                                    exit 0 = the owner typed in that COO session within owner_active_window (default 60
+                                    min): skip it entirely (no nudge, relay or transcript read); exit 1 = not active.
+                                    No --owner-at: exit 1 and say so (docs/QUIET-MODE.md)
+  cos.py gate stall --asked-at ISO  exit 0 = a COO's open ask to the owner is older than owner_ask_timeout (4 h): step in
 
 Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folder every machine shares)
   cos.py submit <job.md> [--to M]   validate a job file and queue it in <fleet>/inbox/<M>/ (default: this machine)
@@ -235,6 +240,29 @@ def cmd_list_coos():
         n = len([f for f in ("PERSONA", "PLAYBOOK", "KNOWLEDGE", "LESSONS", "SCORECARD") if os.path.exists(os.path.join(coo, f + ".md"))])
         print("%-28s reports to %-15s five files %d/5   session title: %s" % (title, up, n, C.COS_TITLE if title == "Chief of Staff" else title))
     return 0
+
+
+def cmd_owner_active(rest):
+    """owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]: the owner-active guard (docs/QUIET-MODE.md).
+    The caller reads the owner's last typed time for <session> and passes it; without one the answer is no."""
+    import cos_gate
+    if not rest or rest[0].startswith("--"):
+        print("usage: cos owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]")
+        return 2
+    session = rest[0]
+    window = cos_gate._opt(rest, "--window-min")
+    try:
+        window = float(window) if window is not None else float(C.CONFIG.get("owner_active_window") or 60)
+    except (TypeError, ValueError):
+        window = 60.0
+    owner_at = cos_gate._opt(rest, "--owner-at")
+    if not owner_at:
+        print("owner-active: no (no owner-typed time given for %s; the COO is not skipped on an unknown signal)" % session)
+        return 1
+    active = cos_gate.owner_active(owner_at, cos_gate._opt(rest, "--now"), window)
+    print("owner-active: %s (%s, owner typed at %s, window %g min)"
+          % ("yes, skip this COO" if active else "no", session, owner_at, window))
+    return 0 if active else 1
 
 
 def cmd_layout():
@@ -1840,6 +1868,8 @@ def main(argv):
     if cmd == "gate":
         import cos_gate
         return cos_gate.main(rest)
+    if cmd == "owner-active":
+        return cmd_owner_active(rest)
     if cmd == "precheck":
         return cmd_precheck(rest)
     if cmd == "autonomy-drill":
