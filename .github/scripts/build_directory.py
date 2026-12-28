@@ -192,8 +192,8 @@ clear or archive, access or role change** (`$COS/docs/AUTONOMY.md` section 1). `
 - A turn may end on a question to the owner when a step needs a yes.""")
     t = sub(t, rel, "## Auto-clear (refresh a COO without replacing it)\n",
             "## Auto-clear (refresh a COO without replacing it)\n\nBefore any clear, show the user which sessions (title, id, tokens used) you will clear and wait for their yes. One yes covers those sessions only.\n")
-    t = sub(t, rel, "then `clear_session {session_id:\"self\"}`. Do not ask. The next tick rebuilds from\n  files.",
-            "then, after the user's yes to clearing this session, `clear_session {session_id:\"self\"}`. The next tick rebuilds from\n  files.")
+    t = sub(t, rel, "then `clear_session {session_id:\"self\"}`. Do not ask, do not announce it in chat. The next tick rebuilds from files.",
+            "then, after the user's yes to clearing this session, `clear_session {session_id:\"self\"}`. The next tick rebuilds from files.")
     t = blk(t, rel, "- **Stay on the current release.**",
             "- **Updates are the user's step.** `cos status` prints the installed plugin version. Never run a plugin update or install yourself. "
             "When a newer release of this plugin exists, tell the user once in the brief that they can run `/plugin update chief-of-staff` "
