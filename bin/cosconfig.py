@@ -54,6 +54,8 @@ DEFAULTS = {
     "clear_at_cos": 150000,
     "clear_at_vp": 200000,
     "clear_at_coo": 150000,
+    "owner_active_window": 60,   # minutes: the owner typed in a COO session this recently -> the Chief of Staff skips it
+    "owner_ask_timeout": 4,      # hours: a COO's open ask to the owner unanswered this long -> the Chief of Staff steps in
     "overlay_dir": "~/.claude/cos-overlay",
     "autonomy": "on",
     "owner_reply": "text",       # text | html: html = `cos.py page` when a dialog cannot carry the answer

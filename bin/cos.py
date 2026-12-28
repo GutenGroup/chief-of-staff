@@ -71,6 +71,13 @@ Chief of Staff tick guard (keeps the 30-minute loop and the sidebar ticker from 
   cos.py tick-check                 SKIP: a full pass finished < 5 min ago and nothing changed; RUN: otherwise
   cos.py tick-peek                  same answer, records nothing (used by the Workspace sidebar)
   cos.py tick-complete              record a finished full pass (call only after a complete pass)
+  cos.py owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]
+                                    exit 0 = the owner typed in that COO session within owner_active_window (default 60
+                                    min): skip it entirely (no nudge, relay or transcript read); exit 1 = not active.
+                                    No --owner-at: exit 1 and say so (docs/QUIET-MODE.md)
+  cos.py gate stall --asked-at ISO  exit 0 = a COO's open ask to the owner is older than owner_ask_timeout (4 h): step in
+  cos.py gate stall --coo <Project> exit 0 = the ask on that COO's newest unanswered needs-owner report line has stalled
+  cos.py stalls [--owner-at Project=ISO]...   list every COO with an unanswered ask, STALLED or waiting (reads coo-reports/)
 
 Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folder every machine shares)
   cos.py submit <job.md> [--to M]   validate a job file and queue it in <fleet>/inbox/<M>/ (default: this machine)
@@ -237,6 +244,29 @@ def cmd_list_coos():
         n = len([f for f in ("PERSONA", "PLAYBOOK", "KNOWLEDGE", "LESSONS", "SCORECARD") if os.path.exists(os.path.join(coo, f + ".md"))])
         print("%-28s reports to %-15s five files %d/5   session title: %s" % (title, up, n, C.COS_TITLE if title == "Chief of Staff" else title))
     return 0
+
+
+def cmd_owner_active(rest):
+    """owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]: the owner-active guard (docs/QUIET-MODE.md).
+    The caller reads the owner's last typed time for <session> and passes it; without one the answer is no."""
+    import cos_gate
+    if not rest or rest[0].startswith("--"):
+        print("usage: cos owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]")
+        return 2
+    session = rest[0]
+    window = cos_gate._opt(rest, "--window-min")
+    try:
+        window = float(window) if window is not None else float(C.CONFIG.get("owner_active_window") or 60)
+    except (TypeError, ValueError):
+        window = 60.0
+    owner_at = cos_gate._opt(rest, "--owner-at")
+    if not owner_at:
+        print("owner-active: no (no owner-typed time given for %s; the COO is not skipped on an unknown signal)" % session)
+        return 1
+    active = cos_gate.owner_active(owner_at, cos_gate._opt(rest, "--now"), window)
+    print("owner-active: %s (%s, owner typed at %s, window %g min)"
+          % ("yes, skip this COO" if active else "no", session, owner_at, window))
+    return 0 if active else 1
 
 
 def cmd_layout():
@@ -441,14 +471,32 @@ def cmd_add_project(name, reports_to="vp"):
         print("usage: cos.py add-project <Name>")
         return 2
     path = C.config_path()
-    if name not in C.PROJECTS:
-        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-        lines = text.splitlines()
-        idx = next((i for i, l in enumerate(lines) if re.match(r"^projects\s*:", l)), None)
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    lines = text.splitlines()
+    idx = next((i for i, l in enumerate(lines) if re.match(r"^projects\s*:", l)), None)
+    inline = re.match(r"^(projects\s*:\s*)\[([^\]]*)\](.*)$", lines[idx]) if idx is not None else None
+    if inline and not inline.group(2).strip():
+        lines[idx], inline = "projects:", None   # an empty flow list becomes a block list, as it always has
+    if inline:
+        # Flow list (projects: [A, B]): extend it in place, keep the rest of the line (spacing, trailing comment).
+        items = [x.strip() for x in inline.group(2).split(",") if x.strip()]
+        if name not in [x.strip("\"'") for x in items]:
+            if any(c in name for c in ",[]"):
+                print("project name may not contain , [ or ] in an inline projects list: %s" % name)
+                return 2
+            items.append(name)
+            lines[idx] = inline.group(1) + "[" + ", ".join(items) + "]" + inline.group(3)
+            atomic_write(path, "\n".join(lines) + "\n")
+        if name not in C.PROJECTS:
+            C.PROJECTS.append(name)
+    elif idx is not None and re.match(r"^projects\s*:\s*\[", lines[idx]):
+        print("projects list spans several lines; edit %s by hand (add-project only extends one-line lists)" % path)
+        return 2
+    elif name not in C.PROJECTS:
         if idx is None:
             lines += ["projects:", "  - " + name]
         else:
-            if lines[idx].split(":", 1)[1].strip() in ("[]", ""):
+            if lines[idx].split(":", 1)[1].strip() == "":
                 lines[idx] = "projects:"
             j = idx + 1
             while j < len(lines) and (lines[j].startswith((" ", "\t")) or not lines[j].strip()):
@@ -1877,6 +1925,11 @@ def main(argv):
     if cmd == "gate":
         import cos_gate
         return cos_gate.main(rest)
+    if cmd == "owner-active":
+        return cmd_owner_active(rest)
+    if cmd == "stalls":
+        import cos_gate
+        return cos_gate.main(["stalls"] + rest)
     if cmd == "precheck":
         return cmd_precheck(rest)
     if cmd == "autonomy-drill":

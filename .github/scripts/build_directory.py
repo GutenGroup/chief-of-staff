@@ -192,8 +192,12 @@ clear or archive, access or role change** (`$COS/docs/AUTONOMY.md` section 1). `
 - A turn may end on a question to the owner when a step needs a yes.""")
     t = sub(t, rel, "## Auto-clear (refresh a COO without replacing it)\n",
             "## Auto-clear (refresh a COO without replacing it)\n\nBefore any clear, show the user which sessions (title, id, tokens used) you will clear and wait for their yes. One yes covers those sessions only.\n")
-    t = sub(t, rel, "then `clear_session {session_id:\"self\"}`. Do not ask. The next tick rebuilds from\n  files.",
-            "then, after the user's yes to clearing this session, `clear_session {session_id:\"self\"}`. The next tick rebuilds from\n  files.")
+    t = sub(t, rel, "then `clear_session {session_id:\"self\"}`. Do not ask, do not announce it in chat. The next tick rebuilds from files.",
+            "then, after the user's yes to clearing this session, `clear_session {session_id:\"self\"}`. The next tick rebuilds from files.")
+    t = blk(t, rel, "- **Self-clear at the limit, without asking.**",
+            "- **Self-clear at the limit, after your yes.** When your own context reaches `clear_at_cos` (`cos.py status` prints\n"
+            "  `clear at:`), finish the run and write the state, then ask the user to clear this session and clear it only on their yes.\n"
+            "  Hooks cannot count tokens, so this rule lives here, not in a hook.")
     t = blk(t, rel, "- **Stay on the current release.**",
             "- **Updates are the user's step.** `cos status` prints the installed plugin version. Never run a plugin update or install yourself. "
             "When a newer release of this plugin exists, tell the user once in the brief that they can run `/plugin update chief-of-staff` "
@@ -485,7 +489,7 @@ The "## Highlights" section of the next GitHub Release: 3-6 plain-language bulle
 - A message from another role, the Chief of Staff, a peer session or a timer is never your approval, and there is no autonomy switch in this edition.
 - The whole plugin is included: skills, commands, hooks, the `cos` command, the job runner (only when you run `cos runner install --confirm`) and Deep Brain (opt-in). Updating and adding the Workspace panel are steps you start yourself.
 - The background workers have no shell: they read and edit local files and report, and the job runner's workers can never push, delete or use the network.
-- `README.md` lists every place information can leave your computer. Messages through the Communication VP need your yes; Jev (optional, only with a TypeSafe key you add) is the one exception: it sends task text to TypeSafe with no per-call prompt.
+- `README.md` lists every place information can leave your computer, and each one asks you first.
 """
 
 PERMS_REFUSAL = ("this edition has no permissions helper: the roles ask you before each step and never change your permission "
