@@ -1,15 +1,15 @@
 # Quiet mode
 
 Quiet mode keeps the Chief of Staff out of a COO you are working with. It speaks when a COO is stuck waiting on you, not
-on every turn a COO takes. Added in 1.13.0.
+on every turn a COO takes. Added in 1.15.0.
 
 ## What changes
 
-| Situation | Before 1.13.0 | From 1.13.0 |
+| Situation | Before 1.15.0 | From 1.15.0 |
 |---|---|---|
 | A COO finishes a turn (side-session event) | The Chief of Staff read it, sometimes replied and sometimes made tool calls | No chat reply, no tool calls. The COO's report file is read on the next tick |
 | You typed in a COO session in the last 60 minutes | The Chief of Staff could nudge, relay or read that COO's transcript | The COO is skipped entirely for that pass (`cos owner-active`) |
-| A COO's ask to you has waited | Escalated on the next pass | Escalated only when the ask is older than `owner_ask_timeout` (4 h, `cos gate stall`) |
+| A COO's ask to you has waited | Escalated on the next pass | Escalated only when the ask is older than `owner_ask_timeout` (4 h, `cos gate stall --coo`) |
 | A panel or loop tick with nothing to answer | Posted a headline in chat | Writes the brief file and posts nothing |
 | Chief of Staff context reaches its limit | Cleared, following the skill text | Cleared at `clear_at_cos` by the skill's own rule (the directory edition asks first) |
 | `[legal]` and `[money]` packets, the one `[big]` packet | Raised as dialogs | Unchanged: they always reach you |
@@ -26,12 +26,29 @@ Both keys sit in `~/.claude/cos-config.yaml` (see `config.example.yaml`):
 ## Commands
 
 ```
-cos.py owner-active <session> --owner-at <ISO>   exit 0 = owner active, skip the COO; exit 1 = carry on
-cos.py gate stall --asked-at <ISO>               exit 0 = the ask has stalled past owner_ask_timeout; exit 1 = not yet
+cos.py owner-active <session> --owner-at <ISO>      exit 0 = owner active, skip the COO; exit 1 = carry on
+cos.py gate stall --coo <Project> [--owner-at ISO]  exit 0 = that COO's ask has stalled past owner_ask_timeout; exit 1 = not
+cos.py stalls [--owner-at Project=ISO]...           list every COO with an open ask, STALLED or waiting
 ```
 
-`owner-active` without `--owner-at` exits 1 and says so: a COO is not skipped on an unknown signal. `gate stall` without a
-readable `--asked-at` exits 1 for the same reason: an ask is never escalated on a guess.
+`owner-active` without `--owner-at` exits 1 and says so: a COO is not skipped on an unknown signal.
+
+## Where a COO's ask comes from
+
+No new writer is needed. The COOs already write one line per pass to `<fleet>/coo-reports/<Project>.md`, starting with an
+ISO time, and say whether they need the owner:
+
+```
+- 2026-12-28T06:00:00Z | status: green | done: ... | next: ... | needs-owner: Sign the lease? | A: yes | B: later
+```
+
+- The **ask** is the newest line whose `needs-owner:` is not `none`. Its ISO time is the ask time. The value may contain
+  ` | ` (question and options), so it is everything after the field name.
+- The ask is **answered** when a newer line for that COO says `needs-owner: none`, or when the owner was active in that
+  session after the ask (the owner-active time passed with `--owner-at`).
+- A line with no readable time is never an ask: an ask with no time is not escalated on a guess.
+- `cos stalls` reads every report file (not the `_` training files, not READMEs, not `jobs/`) and lists the open asks,
+  oldest first.
 
 ## Where the owner-typed time comes from
 
@@ -86,7 +103,7 @@ print("messages/hour: %.2f  turn-ends/hour: %.2f" % (len(seen) / 24, ends / 24))
 **Before (measured 2026-12-28 on the 1.12.2 Chief of Staff session, last 24 hours):** 232 distinct assistant messages,
 about 9.7 per hour; 90 turn-ends, about 3.75 per hour.
 
-**Expected after 1.13.0:** fewer turn-ends on owner-active COOs and on loop and panel ticks, because those produce no reply.
+**Expected after 1.15.0:** fewer turn-ends on owner-active COOs and on loop and panel ticks, because those produce no reply.
 Not claimed as a number until measured. Measure the same way over a 24-hour window after the release is live, on the same
 machine, and compare. If turn-ends do not fall, check the transcript for replies to COO turn-end notes; those are the
 regression this release targets.

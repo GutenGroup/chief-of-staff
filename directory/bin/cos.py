@@ -74,6 +74,8 @@ Chief of Staff tick guard (keeps the 30-minute loop and the sidebar ticker from 
                                     min): skip it entirely (no nudge, relay or transcript read); exit 1 = not active.
                                     No --owner-at: exit 1 and say so (docs/QUIET-MODE.md)
   cos.py gate stall --asked-at ISO  exit 0 = a COO's open ask to the owner is older than owner_ask_timeout (4 h): step in
+  cos.py gate stall --coo <Project> exit 0 = the ask on that COO's newest unanswered needs-owner report line has stalled
+  cos.py stalls [--owner-at Project=ISO]...   list every COO with an unanswered ask, STALLED or waiting (reads coo-reports/)
 
 Fleet mode (opt-in; fleet_mode: lead | member in the config, fleet_dir = a folder every machine shares)
   cos.py submit <job.md> [--to M]   validate a job file and queue it in <fleet>/inbox/<M>/ (default: this machine)
@@ -1870,6 +1872,9 @@ def main(argv):
         return cos_gate.main(rest)
     if cmd == "owner-active":
         return cmd_owner_active(rest)
+    if cmd == "stalls":
+        import cos_gate
+        return cos_gate.main(["stalls"] + rest)
     if cmd == "precheck":
         return cmd_precheck(rest)
     if cmd == "autonomy-drill":
