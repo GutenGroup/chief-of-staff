@@ -12,11 +12,17 @@
                                                            exit 0 only when an open ask to the owner has waited
                                                            longer than owner_ask_timeout (default 4 h): the one time
                                                            the Chief of Staff steps in on a COO's own ask
+  cos.py gate stall --coo <Project> [--owner-at ISO] [--now ISO] [--timeout-h N]
+                                                           the same test on the COO's newest unanswered needs-owner
+                                                           line in <fleet>/coo-reports/<Project>.md (its ISO line time is the ask time)
+  cos.py stalls [--owner-at Project=ISO]... [--now ISO] [--timeout-h N]
+                                                           list every COO with an unanswered ask and whether it has stalled
   cos.py owner-active <session> [--owner-at ISO] [--now ISO] [--window-min N]
                                                            exit 0 when the owner typed in the session within the window
                                                            (default owner_active_window, 60 min): skip that COO entirely
 """
 import datetime
+import glob
 import json
 import os
 import re
@@ -81,6 +87,69 @@ def ask_stalled(asked_at, now=None, timeout_h=OWNER_ASK_TIMEOUT_H):
     if t is None:
         return False
     return (_now(now) - t).total_seconds() > timeout_h * 3600
+
+
+# A COO report line: "- <ISO time> | status: ... | needs-owner: <none | question | options>". The needs-owner value may
+# itself contain " | " (question | options), so it is everything after the field name.
+REPORT_LINE_RX = re.compile(r"^-\s+(\S+)\s*\|.*?\bneeds-owner:\s*(.*)$")
+
+
+def report_entries(text):
+    """(time, needs-owner value) for each report line that starts with an ISO time and carries needs-owner:,
+    oldest first. Lines without a readable time are skipped: an ask with no time is never escalated."""
+    out = []
+    for line in str(text or "").splitlines():
+        m = REPORT_LINE_RX.match(line.strip())
+        t = _when(m.group(1)) if m else None
+        if t is not None:
+            out.append((t, m.group(2).strip()))
+    return sorted(out, key=lambda e: e[0])
+
+
+def _is_none(needs):
+    return not needs or re.match(r"none\b", needs, re.I) is not None
+
+
+def open_ask(entries, owner_at=None):
+    """The COO's newest unanswered ask as (time, text), or None. The newest ask is answered when a newer report line
+    says needs-owner: none, or when the owner was active in that session after the ask (owner_at, from the guard)."""
+    asks = [e for e in entries if not _is_none(e[1])]
+    if not asks:
+        return None
+    t, text = asks[-1]
+    if any(when > t and _is_none(needs) for when, needs in entries):
+        return None
+    owner = _when(owner_at)
+    if owner is not None and owner > t:
+        return None
+    return t, text
+
+
+def reports_dir():
+    import cosconfig
+    return os.path.join(cosconfig.FLEET, "coo-reports")
+
+
+def read_report(project):
+    """The text of <fleet>/coo-reports/<Project>.md, or "" when there is none. The name must be one file name, no path."""
+    if not project or os.path.basename(project) != project or project.startswith("_"):
+        return ""
+    try:
+        with open(os.path.join(reports_dir(), project + ".md"), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def coo_asks(reports, owners=None, now=None, timeout_h=OWNER_ASK_TIMEOUT_H):
+    """reports: {Project: report text}. Returns [(Project, ask time or None, ask text, stalled)] for each COO with an
+    open ask, oldest ask first. owners: {Project: owner-active ISO time} from the guard."""
+    rows = []
+    for project, text in reports.items():
+        ask = open_ask(report_entries(text), (owners or {}).get(project))
+        if ask is not None:
+            rows.append((project, ask[0], ask[1], ask_stalled(ask[0].isoformat(), now, timeout_h)))
+    return sorted(rows, key=lambda r: r[1])
 
 
 def _words(text):
@@ -287,11 +356,42 @@ def _opt(args, flag):
     return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
 
 
+def _all_opts(args, flag):
+    """Every value given for a repeated flag, e.g. --owner-at Project=ISO."""
+    return [args[i + 1] for i, a in enumerate(args[:-1]) if a == flag]
+
+
+def _coo_reports():
+    """{Project: text} for every <fleet>/coo-reports/<Project>.md; READMEs, _coo-training files and jobs/ are not COOs."""
+    out = {}
+    for path in glob.glob(os.path.join(reports_dir(), "*.md")):
+        name = os.path.basename(path)[:-3]
+        if not name.startswith("_") and name != "README":
+            out[name] = read_report(name)
+    return out
+
+
 def main(args):
     if not args:
         print(__doc__)
         return 2
     sub, rest = args[0], args[1:]
+    if sub == "stalls":
+        import cosconfig
+        h = _opt(rest, "--timeout-h")
+        timeout = float(h) if h is not None else float(cosconfig.CONFIG.get("owner_ask_timeout") or OWNER_ASK_TIMEOUT_H)
+        owners = {}
+        for pair in _all_opts(rest, "--owner-at"):
+            name, _, when = pair.partition("=")
+            if name and when:
+                owners[name] = when
+        rows = coo_asks(_coo_reports(), owners, _opt(rest, "--now"), timeout)
+        if not rows:
+            print("stalls: no COO has an unanswered ask")
+        for project, asked, text, stalled in rows:
+            print("%s: %s since %s (%s); %s" % (project, "STALLED" if stalled else "waiting", asked.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                             "over %g h" % timeout if stalled else "within %g h" % timeout, text[:160]))
+        return 0
     if sub == "archive":
         h = _opt(rest, "--idle-hours")
         ok = may_archive(float(h) if h is not None else None, "--owner-started" in rest)
@@ -321,13 +421,20 @@ def main(args):
         print("resume: %s" % ("allowed" if ok else "refused (%s)" % (why or "weekly usage unknown or at 100%, or paused")))
         return 0 if ok else 1
     if sub == "stall":
-        asked = _opt(rest, "--asked-at")
-        if not asked or _when(asked) is None:
-            print("stall: needs --asked-at with the time the ask was made (ISO 8601)")
-            return 2
         import cosconfig
         h = _opt(rest, "--timeout-h")
         timeout = float(h) if h is not None else float(cosconfig.CONFIG.get("owner_ask_timeout") or OWNER_ASK_TIMEOUT_H)
+        if _opt(rest, "--coo"):
+            ask = open_ask(report_entries(read_report(_opt(rest, "--coo"))), _opt(rest, "--owner-at"))
+            if ask is None:
+                print("stall: not stalled (no unanswered needs-owner line in %s's report)" % _opt(rest, "--coo"))
+                return 1
+            asked = ask[0].strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            asked = _opt(rest, "--asked-at")
+            if not asked or _when(asked) is None:
+                print("stall: needs --asked-at with the time the ask was made (ISO 8601), or --coo <Project>")
+                return 2
         ok = ask_stalled(asked, _opt(rest, "--now"), timeout)
         print("stall: %s" % ("escalate (open ask older than %g h)" % timeout if ok
                              else "not stalled (owner_ask_timeout %g h, or ask time unreadable)" % timeout))
