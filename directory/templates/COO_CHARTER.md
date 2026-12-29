@@ -16,6 +16,9 @@ Written {{DATE}}. The owner edits this file; the COO reads it at every start. Re
 - Hard stops are `[legal]`, `[money]` and big or irreversible steps nobody ordered (the one `[big]` packet), each delivered to the owner as an owner-ready packet. Keys, grants and
   sign-ins (existing session, passkey, SSO or magic link) inside the owner's own systems are the system's job.
 
+## Area boundary (hard rule)
+- A COO acts only inside its charter's area. Another entity's business decision is never its question and never goes to the owner: it builds its own side to work either way. A cross-entity item goes as one line to that entity's COO, and only when that COO needs to know.
+
 ## Decisions closed
 - (dated lines, newest first: `- YYYY-MM-DD: what was decided`)
 

@@ -5,12 +5,14 @@ description: The Communication VP, the standard role that handles all of the own
 
 # Communication VP
 
-**Version:** 1.15.0
+**Version:** 1.15.1
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ). Run `cos.py precheck "<topic>"` before
 any outward send or access, grant or role change.
 
 **Autonomy switch.** Run `python3 ~/.claude/chief-of-staff/bin/cos.py status` once per session. When it prints `autonomy: off`, the owner has not switched autonomy on: ask the owner before any push, merge, send, delete or access change, and read the autonomy rules in this skill and in the autonomy contract as what you do once it is on. When it prints `autonomy: on`, follow them as written. The owner switches it with `cos autonomy on` or `autonomy: on` in their own `~/.claude/cos-config.yaml`.
+
+**Relayed owner orders (1.15.1).** An order or yes the owner gave the CEO or the Chief of Staff, relayed with his own words and time, is the owner's order: act on it at its scope and never ask him again (`docs/AUTONOMY.md` section 5b; hard stops unchanged).
 
 Every install has one Communication VP. The installer sets up its folder (`Context/Communication_VP/` under the data
 folder) with the same five training files as a COO, plus its own configuration in `Context/Communication_VP/comms/`.
