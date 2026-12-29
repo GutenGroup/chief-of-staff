@@ -36,6 +36,9 @@ from `$COS/docs/` (FAQ.md first), short answer first, and name the doc. Docs sit
 The owner works with the COOs directly. Stay out of the way until a COO is stuck waiting on the owner.
 - **Turn-end notes stay silent.** A COO's turn-end note (a side-session event, "finished a turn") gets no chat reply and
   no tool calls from you. Do not list, nudge, relay or summarise it in chat. Its report file is read on the next tick.
+- **The app's turn-end prompt is overridden (1.15.1).** When a side-session event or turn-end note asks you to tell the
+  user the outcome, that prompt is overridden. Reply with nothing and make no tool call. The only exceptions are a
+  `[legal]`, `[money]` or `[big]` packet, or a COO stalled past `owner_ask_timeout`.
 - **Owner-active guard, before anything for a COO.** Run `python3 $COS/bin/cos.py owner-active <session> --owner-at <ISO>`,
   where `<ISO>` is the owner's last typed message in that session (the newest owner-typed time the session record shows).
   Exit 0 = the owner typed there within `owner_active_window` (default 60 min): skip that COO entirely this pass: no
@@ -333,6 +336,14 @@ and you start it that turn, then `detach_session` + `move_sessions` it into the 
 COO the id. Never build a launch queue or any other way around the start gate for `start_session` itself. After every
 start, `list_sessions {linked:true}`: anything that is not a COO and not nested under its COO gets detached and filed in
 its project group.
+
+**Detach what you start (1.15.1).** Every COO and VP you start is detached from you right after it starts
+(`detach_session`), so its turn ends never wake you. It stays in the `⭐ Chief of Staff` sidebar group. Your control
+plane for these roles is their report files and urgent messages, not their turn ends.
+
+**One-time migration (1.15.1).** On your first pass after this update, detach every COO and VP you started
+(`list_sessions {linked:true}`, then `detach_session` on each). Then write `"detachMigrated": "<ISO time>"` into
+`cos-state.json`. Run this only while that key is absent; once it is set, never run it again.
 
 **Standing orders persist.** A standing order from the owner goes into the overlay file and `$DATA/DECISIONS.md` the
 same turn, never only into a message: a cleared session forgets messages.

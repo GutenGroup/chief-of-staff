@@ -107,3 +107,14 @@ about 9.7 per hour; 90 turn-ends, about 3.75 per hour.
 Not claimed as a number until measured. Measure the same way over a 24-hour window after the release is live, on the same
 machine, and compare. If turn-ends do not fall, check the transcript for replies to COO turn-end notes; those are the
 regression this release targets.
+
+## The app's turn-end prompt (1.15.1)
+
+Every COO and VP is started and then detached from the Chief of Staff (`detach_session`), so its turn ends do not wake
+the Chief of Staff. Before 1.15.1 they still did, because the app's side-session text asks the session to tell the user
+the outcome, and that text outranked the quiet rule.
+
+The Chief of Staff now overrides that prompt: it replies with nothing and makes no tool call. The only exceptions are a
+`[legal]`, `[money]` or `[big]` packet, or a COO stalled past `owner_ask_timeout`. A one-time migration on the first pass
+after the update detaches the COOs and VPs already started, and records `detachMigrated` in `cos-state.json` so it runs
+once.
