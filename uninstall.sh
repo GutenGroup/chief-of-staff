@@ -34,7 +34,6 @@ if [ -f "$CLAUDE_DIR/settings.json" ]; then
 import json, os, shutil, sys, time
 path, repo = sys.argv[1:3]
 d = json.load(open(path))
-shutil.copy2(path, "%s.bak-cos-%s" % (path, time.strftime("%Y%m%d-%H%M%S")))
 d.get("extraKnownMarketplaces", {}).pop("cos-mods", None)
 d.get("enabledPlugins", {}).pop("workspace-sidebar@cos-mods", None)
 hook = os.path.join(repo, "hooks", "peer-bare-command-drop.sh")
