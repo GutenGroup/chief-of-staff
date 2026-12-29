@@ -102,7 +102,8 @@ without looking first makes that worse. So:
 The owner talks to the CEO or the Chief of Staff, and they relay. An order or yes the owner gives either seat, relayed
 with the owner's own words and the time he said it, **is the owner's order**:
 
-- The receiving seat acts on it at the scope those words set, and records it in `DECISIONS.md` the same turn.
+- Before any access, grant or role change, the receiving seat runs `cos precheck` (section 5). Then it acts at the scope
+  those words set, never wider, and records it in `DECISIONS.md` the same turn.
 - The seat never asks the owner again, and never holds out for "the owner's yes in my own session".
 - A seat holding an open question to the owner closes it when the CEO or the Chief of Staff relays the owner's verbatim
   answer. The answer goes to the seat that asked; nothing goes back to the owner.
