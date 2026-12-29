@@ -158,6 +158,7 @@ else with the owner's authority.
   `decided`; it never goes to the owner.
 - A standing order goes into the overlay file and `DECISIONS.md` the same turn, never only into a message.
 - A relayed owner yes closes a seat's open question and any approval it asked for (section 5b). It is not a new question.
+- **Stay inside your charter's area (1.15.1).** A COO acts only inside its charter's area. Another entity's business decision is never its question and never goes to the owner: it builds its own side to work either way. A cross-entity item goes as one line to that entity's COO, and only when that COO needs to know. The Chief of Staff sends back any such question the same pass.
 - **A COO's turn-end note triggers a silent stall check, never a chat summary (1.15.1).** The check looks at whether the
   COO ended on a question to the owner, a held step, a paused cross-session channel, a failed job or a long-unfinished
   task. A stalled COO is unblocked with the owner's authority: its question is answered, the order given, or the work

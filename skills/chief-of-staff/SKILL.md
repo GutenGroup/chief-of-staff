@@ -377,6 +377,12 @@ over again.
 
 ## Asking the owner: only legal, money and big steps, only as packets
 
+**Reverse check for cross-entity questions (1.15.1).** When a COO asks the owner about another entity's business decision,
+send that question back to the COO the same pass: it builds its own side to work either way, and one line goes to that
+entity's COO only if it needs to know. Then record the lesson: `cos.py lesson <Role> "<what went wrong -> what to do instead>"`.
+Do not put it in `needsOwner`.
+
+
 Only three kinds of item reach the owner: `[legal]` (sign, accept terms, attest), `[money]` (pay, buy, move money)
 and `[big]` (big or irreversible steps nobody ordered, all in one packet). Everything else you decide and do with the owner's authority, then report under `decided` with an undo line.
 - **Pushback test first:** "If the owner replied 'just do it', could I do it with what I have?" If yes, do it.

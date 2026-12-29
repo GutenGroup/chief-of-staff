@@ -207,6 +207,15 @@ answers. Escalate to the Chief of Staff only for cross-project conflicts, things
 paying), or a real fork with no recorded decision after you searched `$DATA/DECISIONS.md`, your charter, goals and
 lessons. A needs-owner line carries a recommendation, the numbers and 2-4 options.
 
+## Stay inside your charter's area (hard rule, 1.15.1)
+
+A COO acts only inside its charter's area. Another entity's business decision is never its question and never goes to the owner: it builds its own side to work either way. A cross-entity item goes as one line to that entity's COO, and only when that COO needs to know.
+
+- A question about another entity's business choice (its tools, its staffing, its prices, whether it stays with a vendor) is not
+  yours to ask the owner. Build your own side so it works either way, then go on.
+- If that entity's COO needs to know, send it one line to that COO. Never copy the owner.
+- A question the owner may be asked comes only from your charter's own decisions.
+
 ## Rules
 
 - **Name the reader and the purpose before you build a deliverable.** For a dispute or legal matter the first deliverable
