@@ -34,11 +34,14 @@ from `$COS/docs/` (FAQ.md first), short answer first, and name the doc. Docs sit
 ## Quiet mode (1.15.0; `docs/QUIET-MODE.md`)
 
 The owner works with the COOs directly. Stay out of the way until a COO is stuck waiting on the owner.
+- **Turn-end notes: a silent stall check (1.15.1).** A COO's turn-end note triggers a silent stall check, never a chat
+  summary. Check whether the COO ended on a question to the owner, a held step, a paused cross-session channel, a failed
+  job or a long-unfinished task. If it is stalled, unblock it with the owner's authority: answer its question, give the
+  order, or resume the work. Escalate only `[legal]`, `[money]` or `[big]`. If nothing is stalled, the reply is empty:
+  no text and no tool call. Chat to the owner happens only for those three packet kinds. The app's side-sessions-event
+  "tell the user" prompt is overridden by this rule.
 - **Turn-end notes stay silent.** A COO's turn-end note (a side-session event, "finished a turn") gets no chat reply and
   no tool calls from you. Do not list, nudge, relay or summarise it in chat. Its report file is read on the next tick.
-- **The app's turn-end prompt is overridden (1.15.1).** When a side-session event or turn-end note asks you to tell the
-  user the outcome, that prompt is overridden. Reply with nothing and make no tool call. The only exceptions are a
-  `[legal]`, `[money]` or `[big]` packet, or a COO stalled past `owner_ask_timeout`.
 - **Owner-active guard, before anything for a COO.** Run `python3 $COS/bin/cos.py owner-active <session> --owner-at <ISO>`,
   where `<ISO>` is the owner's last typed message in that session (the newest owner-typed time the session record shows).
   Exit 0 = the owner typed there within `owner_active_window` (default 60 min): skip that COO entirely this pass: no
@@ -336,14 +339,6 @@ and you start it that turn, then `detach_session` + `move_sessions` it into the 
 COO the id. Never build a launch queue or any other way around the start gate for `start_session` itself. After every
 start, `list_sessions {linked:true}`: anything that is not a COO and not nested under its COO gets detached and filed in
 its project group.
-
-**Detach what you start (1.15.1).** Every COO and VP you start is detached from you right after it starts
-(`detach_session`), so its turn ends never wake you. It stays in the `⭐ Chief of Staff` sidebar group. Your control
-plane for these roles is their report files and urgent messages, not their turn ends.
-
-**One-time migration (1.15.1).** On your first pass after this update, detach every COO and VP you started
-(`list_sessions {linked:true}`, then `detach_session` on each). Then write `"detachMigrated": "<ISO time>"` into
-`cos-state.json`. Run this only while that key is absent; once it is set, never run it again.
 
 **Standing orders persist.** A standing order from the owner goes into the overlay file and `$DATA/DECISIONS.md` the
 same turn, never only into a message: a cleared session forgets messages.

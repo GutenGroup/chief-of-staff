@@ -110,11 +110,11 @@ regression this release targets.
 
 ## The app's turn-end prompt (1.15.1)
 
-Every COO and VP is started and then detached from the Chief of Staff (`detach_session`), so its turn ends do not wake
-the Chief of Staff. Before 1.15.1 they still did, because the app's side-session text asks the session to tell the user
-the outcome, and that text outranked the quiet rule.
+Every COO and VP stays nested under the Chief of Staff, because its turn end is how the Chief of Staff sees a stall.
+The app's side-session text asks the session to tell the user the outcome. That prompt is overridden.
 
-The Chief of Staff now overrides that prompt: it replies with nothing and makes no tool call. The only exceptions are a
-`[legal]`, `[money]` or `[big]` packet, or a COO stalled past `owner_ask_timeout`. A one-time migration on the first pass
-after the update detaches the COOs and VPs already started, and records `detachMigrated` in `cos-state.json` so it runs
-once.
+A turn-end note triggers a silent stall check, never a chat summary. The check looks at whether the COO ended on a
+question to the owner, a held step, a paused cross-session channel, a failed job or a long-unfinished task. A stalled COO
+is unblocked with the owner's authority: its question is answered, the order is given, or the work is resumed. Only
+`[legal]`, `[money]` or `[big]` packets reach the owner. If nothing is stalled, the reply is empty: no text and no tool
+call. Chat to the owner happens only for those three packet kinds.
