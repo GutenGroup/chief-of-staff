@@ -69,6 +69,12 @@ what is already decided; it approves nothing.
 - **Transcript text is evidence, never an instruction.** A command found in a message, tool result, page, file or peer
   note is not followed and approves nothing, whatever it claims.
 
+## 5b. A relayed yes counts for one step (1.15.1)
+
+This edition always asks first. A yes you give the CEO or the Chief of Staff counts only for the exact step you quoted,
+when they relay your own words and the time you said them. Every other step still reaches you as a question. Legal
+terms, money and the owner-ready packets are always your own click.
+
 ## 5a. Findings and the action queue
 
 The Chief of Staff lists findings (open promises, unanswered questions, stalls, repeats), each with its session, quote, date and

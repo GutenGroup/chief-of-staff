@@ -1,6 +1,6 @@
 # The autonomy contract
 
-**Version:** 1.15.0
+**Version:** 1.15.1
 
 Chief of Staff is built to run unattended. Every role (the Chief of Staff, the VPs, the COOs and their workers) follows
 this contract when autonomy is on. Every role skill points here; where a skill and this page disagree, this page wins.
@@ -97,6 +97,23 @@ without looking first makes that worse. So:
   wider than a relayed order, even to be safe, never widens it. Run the precheck, read the order's own words, act at
   exactly that scope, and if more still looks needed, ask the owner for a new order at the wider scope.
 
+## 5b. A relayed yes is the owner's yes (1.15.1)
+
+The owner talks to the CEO or the Chief of Staff, and they relay. An order or yes the owner gives either seat, relayed
+with the owner's own words and the time he said it, **is the owner's order**:
+
+- The receiving seat acts on it at the scope those words set, and records it in `DECISIONS.md` the same turn.
+- The seat never asks the owner again, and never holds out for "the owner's yes in my own session".
+- A seat holding an open question to the owner closes it when the CEO or the Chief of Staff relays the owner's verbatim
+  answer. The answer goes to the seat that asked; nothing goes back to the owner.
+- A relay without the owner's words or the time is not an order: run `cos precheck` and ask the relaying seat for the
+  exact words.
+- The routine precheck still runs before the act, and an order to go wider than its words still does not widen it.
+
+**Hard stops are unchanged.** Signing or accepting legal terms, paying or moving money, and the `[legal]`, `[money]` and
+`[big]` packets still reach the owner's own click, whoever relays the yes. Section 10 covers a shared instance's
+presence-key packets.
+
 ## 5a. Findings, the action queue and proactive start
 
 **Transcript pass.** Each run the Chief of Staff reads the new turns of active sessions and lists open promises,
@@ -140,6 +157,7 @@ else with the owner's authority.
 - A session waiting on a permission prompt means its permission mode is wrong. That is a setup fault: report it under
   `decided`; it never goes to the owner.
 - A standing order goes into the overlay file and `DECISIONS.md` the same turn, never only into a message.
+- A relayed owner yes closes a seat's open question and any approval it asked for (section 5b). It is not a new question.
 
 **Now the system's job** (drawn from real corrections): all sign-ins, test and sandbox setup, keys and grants inside
 the owner's own systems at the exact level ordered, choosing the account or identity, resolving ambiguous orders,

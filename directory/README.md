@@ -62,4 +62,4 @@ you first:
 
 Nothing else leaves your computer. The Workspace panel makes no network calls.
 
-Version 1.15.0. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/
+Version 1.15.1. License: MIT. Made by Guten Group, https://guten.group/ai/chief-of-staff/

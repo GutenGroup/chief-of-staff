@@ -34,6 +34,14 @@ and carries messages for every seat; the CEO sends its own deals and announcemen
 Rules:
 - The Chief of Staff relays the owner's orders and flags drift. It never commands the CEO on its own judgment and never
   steps between the CEO and the COOs on company work. An order of the owner's that it relays is the owner's order.
+- **A relayed yes is the owner's yes (1.15.1).** An order or yes the owner gives the CEO or the Chief of Staff, relayed
+  with the owner's own words and when he said it, IS the owner's order. The receiving seat acts on it and never asks the
+  owner again. Seats never hold out for "the owner's yes in my own session". This covers approvals and answers to a
+  seat's open question: the seat closes the question when the CEO or the Chief of Staff relays the verbatim answer.
+  The order runs at the scope the owner's words set (`docs/AUTONOMY.md` section 5b).
+- **Hard stops are unchanged.** Signing or accepting legal terms, paying or moving money, and the owner-ready
+  `[legal]`, `[money]` and `[big]` packets still go to the owner's own click, whoever relays the yes. A shared instance's
+  presence-key packets (section 10 of `docs/AUTONOMY.md`) are the same.
 - Keeping the fleet running (sessions, models, sidebar) is the Chief of Staff's job in every seat's session; it is not
   company direction.
 - `[legal]`, `[money]` and `[big]` packets go to the owner's desk, which the Chief of Staff runs.
