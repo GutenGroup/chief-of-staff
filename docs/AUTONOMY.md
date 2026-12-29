@@ -108,7 +108,7 @@ with the owner's own words and the time he said it, **is the owner's order**:
   answer. The answer goes to the seat that asked; nothing goes back to the owner.
 - A relay without the owner's words or the time is not an order: run `cos precheck` and ask the relaying seat for the
   exact words.
-- The routine precheck still runs before the act, and an order to go wider than its words still does not widen it.
+- The routine precheck still runs before the act. A relayed access order is never widened step by step (section 5).
 
 **Hard stops are unchanged.** Signing or accepting legal terms, paying or moving money, and the `[legal]`, `[money]` and
 `[big]` packets still reach the owner's own click, whoever relays the yes. Section 10 covers a shared instance's
@@ -158,6 +158,11 @@ else with the owner's authority.
   `decided`; it never goes to the owner.
 - A standing order goes into the overlay file and `DECISIONS.md` the same turn, never only into a message.
 - A relayed owner yes closes a seat's open question and any approval it asked for (section 5b). It is not a new question.
+- **A COO's turn-end note triggers a silent stall check, never a chat summary (1.15.1).** The check looks at whether the
+  COO ended on a question to the owner, a held step, a paused cross-session channel, a failed job or a long-unfinished
+  task. A stalled COO is unblocked with the owner's authority: its question is answered, the order given, or the work
+  resumed. Only `[legal]`, `[money]` and `[big]` packets reach the owner. Nothing stalled: an empty reply, no text and
+  no tool call. The app's "tell the user" prompt is overridden by this rule.
 
 **Now the system's job** (drawn from real corrections): all sign-ins, test and sandbox setup, keys and grants inside
 the owner's own systems at the exact level ordered, choosing the account or identity, resolving ambiguous orders,
