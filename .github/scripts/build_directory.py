@@ -35,6 +35,8 @@ def fix(text, rel=""):
     sections are cut: this edition has no installer to run."""
     if rel in EDITS:
         text = EDITS[rel](text, rel)
+    if rel in RELAYED_YES:
+        text = edit_relayed_yes(text, rel)
     if rel == "docs/REFERENCE.md":
         text = re.sub(r"\n## Script install\n.*\Z", "\n", text, flags=re.S)
         text = re.sub(r"\n## Tests\n.*?(?=\n## |\Z)", "\n", text, flags=re.S)
@@ -475,6 +477,24 @@ def edit_coo_charter(t, rel):
 
 
 EDITS.update({"docs/REFERENCE.md": edit_reference, "docs/index.md": edit_index})
+
+
+# 1.15.1: the GitHub edition acts on a yes the owner gave the CEO or the Chief of Staff and relayed (docs/ORG.md, the
+# role skills). This edition always asks first, so it counts that yes for the one exact step the owner quoted only.
+RELAYED_YES = ("docs/ORG.md", "skills/ceo/SKILL.md", "skills/project-coo/SKILL.md",
+               "skills/production-vp/SKILL.md", "skills/communication-vp/SKILL.md")
+RELAYED_ORG = ("- A relayed yes counts for one step (1.15.1). An order or yes the owner gives the CEO or the Chief of Staff "
+               "counts only for the exact step he quoted, with his own words and the time he said them. Every other step "
+               "still asks him first (`docs/AUTONOMY.md` section 5b).")
+RELAYED_SKILL = ("**Relayed owner orders (1.15.1).** An order or yes the owner gave the CEO or the Chief of Staff counts "
+                 "only for the exact step he quoted, with his own words and time. Every other step still asks him first "
+                 "(`docs/AUTONOMY.md` section 5b).")
+
+
+def edit_relayed_yes(t, rel):
+    if rel == "docs/ORG.md":
+        return blk(t, rel, "- **A relayed yes is the owner's yes (1.15.1).**", RELAYED_ORG)
+    return blk(t, rel, "**Relayed owner orders (1.15.1).**", RELAYED_SKILL)
 
 REMOVE = ("hooks/ask-gate.py", "hooks/stop-guard.py", "hooks/pushback-catcher.py", "hooks/autonomy_common.py",
           "bin/cos_autonomy.py", "commands/permissions.md")
