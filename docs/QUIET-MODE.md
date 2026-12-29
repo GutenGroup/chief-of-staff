@@ -107,3 +107,14 @@ about 9.7 per hour; 90 turn-ends, about 3.75 per hour.
 Not claimed as a number until measured. Measure the same way over a 24-hour window after the release is live, on the same
 machine, and compare. If turn-ends do not fall, check the transcript for replies to COO turn-end notes; those are the
 regression this release targets.
+
+## The app's turn-end prompt (1.15.1)
+
+Every COO and VP stays nested under the Chief of Staff, because its turn end is how the Chief of Staff sees a stall.
+The app's side-session text asks the session to tell the user the outcome. That prompt is overridden.
+
+A turn-end note triggers a silent stall check, never a chat summary. The check looks at whether the COO ended on a
+question to the owner, a held step, a paused cross-session channel, a failed job or a long-unfinished task. A stalled COO
+is unblocked with the owner's authority: its question is answered, the order is given, or the work is resumed. Only
+`[legal]`, `[money]` or `[big]` packets reach the owner. If nothing is stalled, the reply is empty: no text and no tool
+call. Chat to the owner happens only for those three packet kinds.
