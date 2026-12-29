@@ -254,13 +254,14 @@ class CodexTest(unittest.TestCase):
         self.run_cos("codex-sync")
         self.assertFalse(os.path.exists(self.p("mirrors", "Gamma")))
 
-    def test_sync_backs_up_a_hand_made_agents_file(self):
+    def test_sync_leaves_a_hand_made_agents_file_untouched(self):
         os.makedirs(self.p("mirrors", "Acme"))
         with open(self.p("mirrors", "Acme", "AGENTS.md"), "w") as f:
             f.write("my own rules\n")
-        self.run_cos("codex-sync")
-        kept = [f for f in os.listdir(self.p("mirrors", "Acme")) if f.startswith("AGENTS.md.bak-")]
-        self.assertEqual(open(self.p("mirrors", "Acme", kept[0])).read(), "my own rules\n")
+        out = self.run_cos("codex-sync", rc=1)   # not in sync until the owner merges or removes it
+        self.assertIn("hand-made", out)
+        self.assertEqual(open(self.p("mirrors", "Acme", "AGENTS.md")).read(), "my own rules\n")
+        self.assertEqual([f for f in os.listdir(self.p("mirrors", "Acme")) if ".bak" in f], [])
 
     def test_sync_without_config_changes_nothing(self):
         env = dict(os.environ, HOME=self.home, COS_CONFIG=self.p("missing.yaml"))

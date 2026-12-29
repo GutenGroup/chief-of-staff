@@ -29,7 +29,7 @@ python3 bin/cos.py codex-sync --dry-run  # show what would change
 - Projects are registered through Codex's app server (`codex app-server`, `project/create`, `project/list`,
   `project/delete`; experimental API, tested with codex-cli 0.164 and 0.171). They carry the metadata
   `managedBy: chief-of-staff`; only those are ever changed or removed. Your own projects are left alone, and a
-  hand-written `AGENTS.md` in a mirror folder is copied to `AGENTS.md.bak-<time>` before it is replaced.
+  hand-written `AGENTS.md` in a mirror folder is left untouched (no backup copies); merge or remove it, then re-run.
 - The desktop app may need a restart to list a new project.
 
 Run it from any hourly job. A removed COO (taken out of `projects`) loses its mirror at the next run.

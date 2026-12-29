@@ -71,13 +71,9 @@ def atomic_write(path: Path, content: str) -> None:
 
 
 def safe_backup(path: Path) -> Optional[Path]:
-    if not path.exists():
-        return None
-    backup = path.with_name(path.name + ".deep-brain-backup")
-    if backup.exists():
-        return backup
-    shutil.copy2(path, backup)
-    return backup
+    """Kept for callers; makes NO copy (no backups, 2026-12-29). Edits are in place
+    and atomic; Dropbox version history / git cover rollback."""
+    return None
 
 
 def find_dropbox() -> Optional[Path]:

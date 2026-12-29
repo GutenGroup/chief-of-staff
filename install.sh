@@ -101,7 +101,7 @@ fi
 chmod u+x "$REPO/bin/"*.py "$REPO/hooks/"*.sh
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) say "note: add ~/.local/bin to PATH to use the 'cos' command" ;; esac
 
-# 7. Settings: the Workspace mod (directory marketplace) and the peer-message and autonomy hooks. Backed up first.
+# 7. Settings: the Workspace mod (directory marketplace) and the peer-message and autonomy hooks. Edited in place, no backup copy.
 if [ "$SETTINGS" -eq 1 ]; then
   python3 - "$CLAUDE_DIR/settings.json" "$REPO" <<'PY'
 import json, os, shutil, sys, time
@@ -109,7 +109,6 @@ path, repo = sys.argv[1:3]
 data = {}
 if os.path.exists(path):
     data = json.load(open(path))
-    shutil.copy2(path, "%s.bak-cos-%s" % (path, time.strftime("%Y%m%d-%H%M%S")))
 changed = False
 mk = data.setdefault("extraKnownMarketplaces", {})
 want = {"source": {"source": "directory", "path": os.path.join(repo, "mods")}}
@@ -168,7 +167,6 @@ if [ "$RUNNER" -eq 1 ]; then
   if [ "$(uname -s)" = "Darwin" ]; then
     plist="$HOME/Library/LaunchAgents/com.chiefofstaff.job-runner.plist"
     mkdir -p "$(dirname "$plist")" "$HOME/Library/Logs"
-    [ -f "$plist" ] && cp -p "$plist" "$plist.bak-cos-$(date +%Y%m%d-%H%M%S)"
     sed "s|__HOME__|$HOME|g" "$REPO/launchd/com.chiefofstaff.job-runner.plist" > "$plist"
     launchctl bootout "gui/$(id -u)/com.chiefofstaff.job-runner" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
