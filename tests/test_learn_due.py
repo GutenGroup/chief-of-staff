@@ -67,6 +67,36 @@ class LearnDueTest(unittest.TestCase):
         self.assertIn("Alpha: BAD CHECK LINE", out)
         self.assertRegex(out, r"- Bravo: \d{4}-")
 
+    def report(self, name, text):
+        with open(os.path.join(self.data, "fleet", "coo-reports", name + ".md"), "w") as f:
+            f.write(text)
+
+    def test_done_line_with_open_pr_and_no_action_is_flagged(self):
+        self.coo("Alpha", GOOD)
+        self.report("Alpha", "- 2026-12-30T10:00Z | status: ok | done: PR 12 opened, PASS | next: none\n")
+        r = self.run_script("coo_lesson_check.py", "Alpha")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("[done-open-pr]", r.stdout)
+
+    def test_done_line_with_open_pr_is_clean_with_action_or_live_evidence(self):
+        self.coo("Alpha", GOOD)
+        self.report("Alpha", "- 2026-12-30T10:00Z | done: PR 12 opened, action a3 open until live\n"
+                             "- 2026-12-30T11:00Z | done: PR 12 merged, live at sha abc1234\n"
+                             "- 2026-12-30T12:00Z | status: PR 13 open, waiting on review\n")
+        r = self.run_script("coo_lesson_check.py", "Alpha")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("done-open-pr", r.stdout)
+
+    def test_onboard_seeds_the_nobody_owns_check(self):
+        sys.path.insert(0, BIN)
+        try:
+            import coo_onboard
+        finally:
+            sys.path.remove(BIN)
+        src = open(os.path.join(BIN, "coo_onboard.py")).read()
+        self.assertIn("CHECK nobody-owns", src)
+        self.assertTrue(hasattr(coo_onboard, "BUILD"))
+
     def test_single_project_check_still_exits_2(self):
         self.coo("Bravo", GOOD + BAD)
         r = self.run_script("coo_lesson_check.py", "Bravo")
