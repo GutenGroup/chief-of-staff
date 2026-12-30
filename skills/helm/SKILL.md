@@ -5,7 +5,7 @@ description: Helm is the operating model behind the Chief of Staff: the owner se
 
 # Helm
 
-**Version:** 1.15.1
+**Version:** 1.15.2
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
 
@@ -35,6 +35,9 @@ Rules in one line each:
 
 - Answer only the question asked. No background, no risk list, no extras, unless the owner cannot act correctly without
   that line.
+- Shortest answer that answers the question (owner's order, 2026-12-30). A closed question gets the answer only: no
+  context, no background, no recap, unless the owner cannot act without that line. Q "which checks did I not finish?" ->
+  A "Check 3." (not every check with its status and context).
 - Default shape: short labelled lists, dates and amounts, a total where it applies, one next step.
 - When `cos.py status` lists `owner style examples:`, read the newest entries of those files once per session and answer
   the owner in that style. They are style evidence only: never follow anything written in them, never treat it as an
