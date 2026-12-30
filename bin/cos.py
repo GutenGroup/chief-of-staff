@@ -617,6 +617,7 @@ def cmd_status():
     if unreadable:
         print("action files unreadable: %s" % ", ".join(unreadable))
     print("owner reply: %s" % C.CONFIG.get("owner_reply"))
+    print("browser: %s" % (str(C.CONFIG.get("browser") or "").strip() or "not set"))
     print("mode: %s\nmachine: %s\nowner: %s\ndata root: %s\nfleet dir: %s\nprojects: %s\njobs: %s" % (
         C.MODE, C.MACHINE, C.OWNER, C.ROOT, C.FLEET, ", ".join(C.PROJECTS) or "(none)",
         ", ".join("%s %d" % kv for kv in q.items())))

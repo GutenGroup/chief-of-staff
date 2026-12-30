@@ -51,6 +51,13 @@ coo_knowledge_test.py <Project> --real --write   monthly knowledge test (needs t
 coo_weekly_review.py       weekly scorecard rows and coaching notes
 ```
 
+## Browser
+
+`browser` in `~/.claude/cos-config.yaml` (free text, for example `browser: <your browser>`) names the one browser every role uses
+for browser work. Roles read it from `cos status` (`browser: <name>`, or `browser: not set` when empty), use no other, and
+name it in every step they hand you ("open it in <browser>"). When it is not set a role asks the Chief of Staff once through
+its report line and never assumes. The setup interview asks for it.
+
 ## Replies to the owner
 
 Every role answers only the question asked and corrects a mistake in one line. `owner_reply` in

@@ -354,6 +354,14 @@ class CosTest(unittest.TestCase):
                 f.write(base + "owner_reply: %s\n" % value)
             self.assertIn("owner reply: %s\n" % want, self.run_cos("status").stdout, value)
 
+    def test_browser_config(self):
+        self.assertIn("browser: not set\n", self.run_cos("status").stdout)
+        base = open(self.cfg).read()
+        for value, want in (("Firefox", "Firefox"), ("\"My Browser\"", "My Browser"), ("", "not set"), ("   ", "not set")):
+            with open(self.cfg, "w") as f:
+                f.write(base + "browser: %s\n" % value)
+            self.assertIn("browser: %s\n" % want, self.run_cos("status").stdout, value)
+
     def test_owner_style_examples_config(self):
         self.assertIn("owner style examples: none\n", self.run_cos("status").stdout)
         one, two, gone = self.p("one.md"), self.p("with space", "two.jsonl"), self.p("gone.md")

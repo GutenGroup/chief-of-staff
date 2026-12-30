@@ -59,6 +59,7 @@ DEFAULTS = {
     "overlay_dir": "~/.claude/cos-overlay",
     "owner_reply": "text",       # text | html: html = `cos.py page` when a dialog cannot carry the answer
     "owner_style_examples": [],  # files of messages the owner approved: house style for answers to the owner
+    "browser": "",               # the browser every role uses for browser work (free text); empty = not set
     "knowledge_sources": [],     # folders and files `cos precheck` searches besides the data root
 }
 
