@@ -165,6 +165,22 @@ def entries(report_path):
         yield cur
 
 
+# Built-in check "done-open-pr" (Done means live): a report line that says done or PASS while it names a PR that is
+# still open, and names no action, is a violation. A PR is not done; the line needs an action id or "merged"/"live".
+_DONE_RX = re.compile(r"(?i)\b(?:done|pass|passed)\b")
+_PR_RX = re.compile(r"(?i)(?:\bPR\s*#?\d+|/pull/\d+)")
+_OPEN_RX = re.compile(r"(?i)\b(?:unmerged|not merged|awaiting (?:merge|review)|draft|still open|open PR|PR open|opened)\b|\bPR\s*#?\d+\s+(?:is\s+)?open\b")
+_SAFE_RX = re.compile(r"(?i)\b(?:merged|live|shipped|closed|action\s*#?\w+|actions?\s+(?:open|added|opened))\b")
+
+
+def done_open_pr(text):
+    """Return the offending line when a done/PASS line names a still-open PR with no action and no live evidence."""
+    for line in text.splitlines():
+        if _DONE_RX.search(line) and _PR_RX.search(line) and _OPEN_RX.search(line) and not _SAFE_RX.search(line):
+            return line.strip()
+    return None
+
+
 def run(key, as_of=None, since_override=None, limit=0):
     folder, rname = PROJECTS[key]
     miss = missing_files(key)
@@ -193,6 +209,10 @@ def run(key, as_of=None, since_override=None, limit=0):
             continue
         scanned += 1
         text = head + "\n" + "".join(body)
+        bad = done_open_pr(text)
+        if bad and (since_override or stamp >= BASELINE):
+            viol += 1
+            print(f"VIOLATION {key} [done-open-pr] entry {stamp}: ...{bad[:90]}... (a PR is not done: name the action that closes it with a live sha, link or message id)")
         for cid, since, rx, why, src in checks:
             lo = norm(since_override) if since_override else since
             if stamp < lo:
@@ -224,6 +244,8 @@ def run_private(c, as_of=None):
                 continue
             scanned += 1
             text = head + "\n" + "".join(body)
+            if stamp >= BASELINE and done_open_pr(text):
+                viol += 1
             for cid, since, rx, why, src in checks:
                 if stamp >= since and stamp >= BASELINE and rx.search(text):
                     viol += 1

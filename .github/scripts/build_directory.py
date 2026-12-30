@@ -238,6 +238,7 @@ def edit_coo(t, rel):
             "  started are never touched. Never delete a session. No secrets in chat or files.")
     t = sub(t, rel, "`safe [--reversible]` before any\naction without the owner (act alone only when `act_alone` is true),",
             "`safe [--reversible]` before any\nlocal, reversible action (advice only: it never replaces the user's yes for a push, merge, send, delete, install or access change),")
+    t = sub(t, rel, "and merges on green. Money, auth,", "and is ready for the user's merge once checks are green (the user says yes to the exact PR first). Money, auth,")
     return t
 
 
@@ -297,6 +298,7 @@ def edit_pvp(t, rel):
     t = blk(t, rel, "- Ask the owner for a key or setup step the system already holds",
             "- Ask the owner for a key or setup step the system already holds, or ask in text: a question that needs the user's yes goes\n"
             "  into the `needs-owner[...]` field or a dialog, with the exact targets of the step.")
+    t = sub(t, rel, "Low-risk PRs ship on green;", "Low-risk PRs with green checks are made ready for the user's merge;")
     return t
 
 
@@ -460,6 +462,7 @@ EDITS = {
 
 def edit_reference(t, rel):
     t = sub(t, rel, "comms.py outbox|permissions|allow|verify|channels", "comms.py outbox|permissions|verify|channels")
+    t = sub(t, rel, "opens ready and merges on green.", "opens ready and is ready for the user's merge once checks are green.")
     t = sub(t, rel, "An instance has its own autonomy off\nswitch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its\nlisted sessions.",
             "An instance has its own job switch (`<state folder>/cos-jobs-off`).")
     t = sub(t, rel, "install the background job runner with `cos runner install` (after you say yes).",

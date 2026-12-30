@@ -5,7 +5,7 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 # Production VP
 
-**Version:** 1.15.3
+**Version:** 1.16.0
 
 Ask-first rules: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ).
 
@@ -181,7 +181,8 @@ verification read. Everything else goes to a worker with a clear done-check.
 1. `python3 ${CLAUDE_PLUGIN_ROOT}/bin/coo_lesson_check.py Production_VP` and `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py
    lessons 20`. Read your state file and newest reports. A correction to you becomes `cos.py lesson VP "..."` the same
    turn (see `docs/HOW-IT-LEARNS.md`).
-2. `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py list-coos`, then for each product COO read its newest lines in
+2. Daily, check EVERY product's open PRs and open requests against production, not only the heads COOs send up. Low-risk PRs with green checks are made ready for the user's merge; anything older than 24 hours with no next step gets one (ship, fix, or close with a reason).
+   `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py list-coos`, then for each product COO read its newest lines in
    `$REPORTS/<Project>.md` and its `_COO_STATE.md`. Stalled (no report in 6 hours with open work)? One nudge naming
    the next step.
 3. Have a cheap worker query live state: production build id versus main tip per product, CI and runner health, per
