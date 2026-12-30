@@ -317,6 +317,7 @@ def lessons(d):
             f"Raw dated correction log: ../COO_LESSONS.md. Promoted rules: PERSONA section 4. Below: the machine-checked rules.\n\n"
             "## CHECK lines (format: - CHECK <id> | since <date> | forbid /<regex>/ | <why>)\n"
             f"- CHECK text-question | since {now().strftime('%Y-%m-%d')} | forbid /(?i)\\b(want me to|shall I|should I|let me know if)\\b/ | questions to the owner go up as needs-owner lines with options, never as text\n"
+            f"- CHECK nobody-owns | since {now().strftime('%Y-%m-%d')} | forbid /(?i)\\b(nobody|no one|no-one) owns\\b/ | the COO owns every request in its project until it is live; never write or say that nobody owns it\n"
             f"- CHECK reply-preamble | since {now().strftime('%Y-%m-%d')} | forbid /(?im)^\\s*(background|context|recap)\\s*:/ | the owner gets the shortest answer that answers the question; no background, context or recap block\n"
             + (f"- CHECK no-handtyped-timestamp | since {now().strftime('%Y-%m-%d')} | forbid /(?<!\\d)\\d{{2}}:[xX?]{{2}}(?!\\w)/ | timestamps come from `date -u`; a placeholder time like 14:xx was typed by hand\n"
                if d["name"] == "Production_VP" else "")
