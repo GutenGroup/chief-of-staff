@@ -777,6 +777,7 @@ class CosTest(unittest.TestCase):
         self.run_cos("init")
         les = open(self.p("data", "Context", "Production_VP", "coo", "LESSONS.md")).read()
         self.assertIn("CHECK text-question", les)
+        self.assertIn("CHECK reply-preamble", les)
         self.assertIn("CHECK no-handtyped-timestamp", les)
 
 

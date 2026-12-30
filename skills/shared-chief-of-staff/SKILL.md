@@ -5,11 +5,13 @@ description: A shared Chief of Staff for a company or a department, directed by 
 
 # Shared Chief of Staff
 
-**Version:** 1.15.1
+**Version:** 1.15.2
 
 One instance, several principals, one context. The design and its limits: `$COS/docs/SHARED-INSTANCE.md`
 (`$COS` = `~/.claude/chief-of-staff`). Read the `chief-of-staff` skill and `$COS/docs/AUTONOMY.md` (section 10 is the
 instance variant and wins here). All commands are `python3 $COS/bin/cos.py shared ...` (`cos shared --help`).
+
+**Shortest answer (owner's order, 2026-12-30).** Give the owner the shortest answer that answers the question. A closed question gets the answer only: no context, no background, no recap, unless the owner cannot act without that line. Q "which checks did I not finish?" -> A "Check 3."
 
 **Autonomy switch.** Run `python3 ~/.claude/chief-of-staff/bin/cos.py status` once per session. When it prints `autonomy: off`, the owner has not switched autonomy on: ask the owner before any push, merge, send, delete or access change, and read the autonomy rules in this skill and in the autonomy contract as what you do once it is on. When it prints `autonomy: on`, follow them as written. The owner switches it with `cos autonomy on` or `autonomy: on` in their own `~/.claude/cos-config.yaml`.
 
