@@ -34,6 +34,177 @@ PRECHECK_MAX_AGE = 15 * 60
 ANSWERS_RX = re.compile(r"^[ \t>*_]*answers go to:.*(?:\n|$)", re.I | re.M)
 
 
+# Owner sign-in asks (docs/AUTONOMY.md section 4): the system has its own access, so the owner is never told to sign in.
+# The verbs, as told to somebody. "sign-in page", "the login page" and "Sign the agreement" do not match.
+_CODE = r"(?:2fa|mfa|two[- ]factor|verification|one[- ]time|otp|authenticator|sms)(?:\s+code\b|\s+passcode\b)"
+SIGNIN_RX = re.compile(
+    r"\b(?:sign|log)(?:\s+back)?\s+(?:in|into|on|onto)\b|\b(?:sign|log)into\b|\b(?:login|sign-in|log-in)\s+to\b"
+    r"|\bre-?connect\b|\bre-?auth(?:enticate|orize|orise)?\b"
+    r"|\bauthori[sz]e\s+(?:[\w.&'-]+\s+){0,5}?connector\b"
+    r"|\b(?:enter|send|paste|type|give|share|read|forward|provide|need)s?\s+(?:[\w']+\s+){0,3}?" + _CODE +
+    r"|\bopen\s+(?:(?:the|your)\s+)?(?:[\w.&'-]+\s+){0,3}?(?:console|dashboard)\b(?=[^.\n]{0,80}?(?:\band\b|\bthen\b|, ))",
+    re.I)
+# Who is told: a verb counts only at the start of a sentence or clause, or after words that address the owner.
+_ADDRESSED = (r"\bplease|\bkindly|\byou\b(?:\s+(?:will|would|now|just|first))?(?:\s+(?:need|have)\s+to|\s+must|\s+should)?"
+              r"|\byou'll\s+need\s+to|\b(?:can|could|will|would)\s+you|\bneeds?\s+you\s+to"
+              r"|\bowner\s+(?:to|must|should|needs\s+to|has\s+to)")
+ADDRESSED_RX = re.compile(r"(?:^|[.!?:;,|()\[\]\u2014\"]|\band|\bthen|\bfirst|\bis to|"
+                          + _ADDRESSED + r")\s*(?:(?:please|first|now|just|then|also)\s+)*$", re.I)
+# In a turn-end report only an explicit "please / you need to" or a needs-owner line is an ask.
+ASKED_RX = re.compile(r"(?:\bplease|\bkindly|\byou\s+(?:need|have)\s+to|\byou'll\s+need\s+to|\byou\s+must"
+                      r"|\b(?:can|could|will|would)\s+you|\bneeds?\s+you\s+to)\s*(?:(?:first|now|just|also)\s+)*$", re.I)
+NEEDS_OWNER_RX = re.compile(r"needs-owner(?:\[\w+\])?\s*:(?!\s*none\b)", re.I)
+# What only the owner can do, so the ask passes: a legal click, a money click, a biometric step.
+OWNER_ONLY_RX = re.compile(
+    r"\b(?:accept|sign(?![\s-]*(?:in|into|on|up)\b))\b[^.\n]{0,60}?\b(?:agreements?|terms|licen[cs]e|contract|eula|dpa|msa|nda)\b"
+    r"|\blicen[cs]e\s+agreements?\b|\b(?:pay|buy|purchase)\b|\bmove\s+(?:the\s+)?money\b|\btransfer\s+(?:money|funds)\b"
+    r"|\b(?:passkey|bankid|biometric|fingerprint|touch\s?id|face\s?id|security\s+key|yubikey)\b", re.I)
+SIGNIN_REFUSED = "Owner sign-in ask refused (docs/AUTONOMY.md section 4): \"%s\". "
+SIGNIN_GENERIC = ("Use the system's own API key/CLI/browser session; owner-only steps are legal and money clicks and "
+                  "biometrics.")
+
+
+def config_value(key):
+    try:
+        with open(where()["config"], encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^%s\s*:\s*(.*)$" % re.escape(key), line)
+                if m:
+                    v = m.group(1).strip()
+                    q = re.match(r"([\"'])(.*?)\1", v)
+                    return q.group(2) if q else v.split(" #", 1)[0].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _plain(v):
+    v = v.strip()
+    q = re.match(r"([\"'])(.*)\1\s*(?:#.*)?$", v)
+    return q.group(2) if q else v.split(" #", 1)[0].strip()
+
+
+def _value(v):
+    v = v.strip()
+    m = re.match(r"\[(.*)\]\s*(?:#.*)?$", v)
+    return [_plain(x) for x in m.group(1).split(",") if x.strip()] if m else _plain(v)
+
+
+def parse_registry(text):
+    """The registry without PyYAML: JSON, or the YAML shape in docs/REFERENCE.md (top-level lists; the items are
+    strings or flat mappings whose values are a string, an inline list or a nested "- item" list)."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    out, top, item, sublist, dash = {}, None, None, None, None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if indent == 0 and not line.startswith("-"):
+            k, _, v = line.partition(":")
+            v = _value(v)
+            top, item, dash = k.strip(), None, None
+            out[top] = v if v else []
+        elif top is None:
+            continue
+        elif line.startswith("- ") and (dash is None or indent <= dash):
+            dash, body = indent, line[2:].strip()
+            m = re.match(r"([\w-]+)\s*:(?:\s+(.*))?$", body)
+            item, sublist = ({} if m else None), None
+            out[top].append(item if m else _plain(body))
+            if m:
+                item[m.group(1)] = _value(m.group(2) or "")
+        elif line.startswith("- ") and item is not None and sublist:
+            if not isinstance(item.get(sublist), list):
+                item[sublist] = []
+            item[sublist].append(_plain(line[2:]))
+        elif item is not None:
+            k, _, v = line.partition(":")
+            sublist = k.strip()
+            item[sublist] = _value(v)
+    return out
+
+
+def access_registry():
+    """The optional `access_registry:` file of the config, or {} (unset, missing or unreadable)."""
+    path = os.path.expanduser(config_value("access_registry"))
+    if not path:
+        return {}
+    path = os.path.join(os.path.dirname(where()["config"]), path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        try:
+            import yaml  # type: ignore
+            data = yaml.safe_load(text)
+        except Exception:
+            data = parse_registry(text)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _list(v):
+    return v if isinstance(v, list) else []
+
+
+def _strings(v):
+    return [s for s in (v if isinstance(v, list) else [v]) if isinstance(s, str) and s.strip()]
+
+
+def _says(text, phrase):
+    return re.search(r"(?<!\w)%s(?!\w)" % re.escape(phrase.strip()), text, re.I) is not None
+
+
+def signin_refusal(text, report=False):
+    """Why this ask tells the owner to sign in (the refusal to show), or "". `text` is one ask; with report=True it is a
+    turn-end message, where only needs-owner lines and explicit "please / you need to" sentences are asks."""
+    text = re.sub(r"[*_`]+", "", str(text or "")).replace("\u2019", "'")
+    asks = []
+    if report:
+        for line in text.splitlines():
+            if NEEDS_OWNER_RX.search(line):
+                asks.append((line, ADDRESSED_RX))
+            else:
+                asks.append((line, ASKED_RX))
+    else:
+        asks.append((text, ADDRESSED_RX))
+    registry = None
+    for ask, addressed in asks:
+        hit = None
+        for m in SIGNIN_RX.finditer(ask):
+            before = ask[:m.start()].split("\n")[-1]
+            before = re.sub(r"^\s*(?:[-*>#]+|\d+[.)])\s*", "", before)
+            if addressed.search(before):
+                hit = m
+                break
+        if not hit:
+            continue
+        if registry is None:
+            registry = access_registry()
+        services = [s for s in _list(registry.get("services")) if isinstance(s, dict)]
+        unnamed = ask  # a service called "... Pay" is not a money click
+        for name in (n for s in services for n in _strings(s.get("names"))):
+            unnamed = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(name.strip()), " ", unnamed, flags=re.I)
+        if OWNER_ONLY_RX.search(unnamed):
+            continue
+        only = [p for k, v in registry.items() if str(k).endswith("_only") for p in _strings(v)]
+        if any(_says(ask, p) for p in only):
+            continue
+        routes = []
+        for s in services:
+            if not s.get("route"):
+                continue
+            if any(_says(ask, n) for n in _strings(s.get("names")) + _strings(s.get("id"))):
+                routes.append("%s: %s" % (s.get("id") or _strings(s.get("names"))[0], s["route"]))
+        said = " ".join(ask[hit.start():].split())[:80]
+        return SIGNIN_REFUSED % said + ("Use your own access route. " + " | ".join(routes) if routes else SIGNIN_GENERIC)
+    return ""
+
+
 def strip_answers_line(text):
     return ANSWERS_RX.sub("", str(text or ""))
 

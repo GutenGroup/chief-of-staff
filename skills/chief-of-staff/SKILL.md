@@ -395,9 +395,10 @@ and `[big]` (big or irreversible steps nobody ordered, all in one packet). Every
 - **Ambiguity is research:** search `knowledge_sources`, `$DATA/DECISIONS.md`, the charters, `cos-state.json` notes, the
   live thread and the calendar (`cos precheck` does the file part). Take the best-supported reading; if two are equally
   supported, the one easier to undo. Report the reading and its source.
-- **Sign-ins are the system's job:** an existing signed-in session, then a passkey, OAuth/SSO or a magic link from the
-  mailbox the system reads. No agent types a password or a one-time code. If neither route works, the owner gets one
-  line, "sign in at <link>", with everything else done.
+- **Sign-ins are the system's job:** the system's own API key or CLI profile, then an existing signed-in session, then a
+  passkey, OAuth/SSO or a magic link from the mailbox the system reads. No agent types a password or a one-time code.
+  Never ask the owner to sign in, reconnect, re-authorize, send a code or open a console; if no route works, record the
+  setup fault. Legal clicks, money clicks and biometric steps stay the owner's (`$COS/docs/AUTONOMY.md` section 4).
 - **Never hand the owner a key, credential, login, permission, click or machine-setup step the system can do.** Check
   the install's secret store, keychain or password manager and the machines you can reach, and send the step back to
   the COO to do.

@@ -3,7 +3,7 @@
 The "## Highlights" section of the next GitHub Release: 3-6 plain-language bullets of what users can now do.
 Update it in the same change as the feature. CI fails when there are fewer than 3 or more than 6 bullets.
 
-- GitHub edition: autonomy is your switch (`autonomy: on|off` in your own config, `cos autonomy on|off`). Off, the roles ask before they push, merge, send, delete or change access.
+- GitHub edition: autonomy is your switch (`autonomy: on|off` in your own config, `cos autonomy on|off`). Off, the roles ask before they push, merge, send, delete or change access. On, they can no longer ask you to sign in or send a code: the ask is refused and pointed at their own access (`access_registry:` names each service's route).
 - The Claude directory edition always asks first: it never sends, pushes, merges, deletes, installs, clears or archives unless you said yes to that exact step, and it has no autonomy switch. Its Communication VP records a send only with your quoted yes, its workers have no shell, and its README lists every outbound path.
 - `cos runner install` sets up the background job runner (and `cos runner install learning` the weekly review) only when you ask; the directory edition also needs `--confirm`.
 - Deep Brain is included: `/chief-of-staff:deep-brain-setup` builds your own Dropbox brain (Personal and Company areas) that every Claude session reads first; hooks, background jobs and the CLAUDE.md block are opt-in. Filing now says when it fails (exit code and Claude's own message) instead of claiming it finished.

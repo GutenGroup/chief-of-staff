@@ -50,6 +50,12 @@ def handler(data, session):
         if hit:
             A.ledger(session, "ask-gate", "ask", "allow", summary, tagged=False, reason=reason)
             return None
+    for q in qs:
+        refusal = A.signin_refusal(texts(q))
+        if refusal:
+            A.ledger(session, "ask-gate", "ask", "deny", summary, reason="owner-signin",
+                     tagged=bool(A.TAG_RX.search(texts(q))))
+            return deny(refusal)
     tagged = all(A.TAG_RX.search(A.strip_answers_line(q.get("question")) + " " + str(q.get("header") or "")) for q in qs)
     if not tagged:
         A.ledger(session, "ask-gate", "ask", "deny", summary, tagged=False, reason="untagged")

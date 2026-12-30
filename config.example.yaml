@@ -42,6 +42,8 @@ owner_style_examples: []
 # Who the autonomy hooks (ask gate, stop guard, pushback catcher; docs/AUTONOMY.md section 7) apply to.
 #   roles = only the sessions listed in ~/.claude/needs-input/roles.json: {"sessions": {"<session id>": "<role>"}}
 #   all   = every session on this computer. Touch ~/.claude/cos-autonomy-off to switch the hooks off.
+# Optional, also read by these hooks: a file naming each service's own access route, shown when an owner sign-in ask is
+# refused (docs/REFERENCE.md). Example: access_registry: ~/Notes/access.yaml
 autonomy_scope: roles
 
 # Folders and files `cos precheck` searches (.md, .txt, .yaml) before any ask, send or access change: your notes,

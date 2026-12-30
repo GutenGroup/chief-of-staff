@@ -27,6 +27,10 @@ def handler(data, session):
         if hit:
             A.ledger(session, "stop-guard", "stop", "pass", summary, reason=reason)
             return None
+    refusal = A.signin_refusal(A.strip_answers_line(data.get("last_assistant_message")), report=True)
+    if refusal:
+        A.ledger(session, "stop-guard", "stop", "block", summary, reason="owner-signin")
+        return {"decision": "block", "reason": refusal}
     if offer and not A.TAG_RX.search(tail):
         A.ledger(session, "stop-guard", "stop", "block", summary, tagged=False, reason="untagged-offer")
         return {"decision": "block", "reason": A.UNTAGGED}
