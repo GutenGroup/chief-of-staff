@@ -58,6 +58,15 @@ for browser work. Roles read it from `cos status` (`browser: <name>`, or `browse
 name it in every step they hand you ("open it in <browser>"). When it is not set a role asks the Chief of Staff once through
 its report line and never assumes. The setup interview asks for it.
 
+## Done means live
+
+Every role treats a request as open until it is live. A COO owns each request in its project, adds a ledger action
+(`cos.py actions <Project> add`) the same turn and closes it only with a live sha, link or message id. A pull request
+is not done; low-risk work opens ready and merges on green. A switch left off gets an action with an owner and a date.
+The Production VP checks every product's open PRs and requests against production each day, and anything older than
+24 hours with no next step gets one. `coo_lesson_check.py` flags a report line that says done or PASS while a PR is
+still open and no action is named (`done-open-pr`); `coo_onboard.py` seeds a `nobody-owns` check.
+
 ## Replies to the owner
 
 Every role answers only the question asked and corrects a mistake in one line. `owner_reply` in
