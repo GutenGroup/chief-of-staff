@@ -58,6 +58,23 @@ for browser work. Roles read it from `cos status` (`browser: <name>`, or `browse
 name it in every step they hand you ("open it in <browser>"). When it is not set a role asks the Chief of Staff once through
 its report line and never assumes. The setup interview asks for it.
 
+## Access registry
+
+Optional. `access_registry:` in `cos-config.yaml` points at a YAML or JSON file (`~` works; a relative path is read from
+the config file's folder). When the ask gate or the stop guard refuses an owner sign-in ask
+([AUTONOMY.md](AUTONOMY.md) section 4) and the ask names a service (its `id` or one of its `names`), the refusal shows
+that service's `route`. Any top-level list whose key ends in `_only` (`owner_only:`) holds phrases for steps only the
+owner can do; an ask that contains one passes. With no file, or one that cannot be read, the refusal is generic.
+
+```yaml
+services:
+  - id: example-cloud
+    names: [Example Cloud, ExCloud]
+    route: "use the CLI profile `ops`; do not open the console"
+owner_only:
+  - tax portal
+```
+
 ## Done means live
 
 Every role treats a request as open until it is live. A COO owns each request in its project, adds a ledger action

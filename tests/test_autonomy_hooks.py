@@ -308,6 +308,77 @@ class HookTest(unittest.TestCase):
                     self.assertEqual(h["timeout"] <= 30, True)
                     self.assertTrue(all(a.startswith("${CLAUDE_PLUGIN_ROOT}/") for a in h["args"]))
 
+    # ---- owner sign-in asks are refused; legal, money and biometric steps pass (docs/AUTONOMY.md section 4)
+    def refused(self, text):
+        out = self.ask([{"question": text, "options": []}])
+        if self.ledger()[-1].get("reason") != "owner-signin":
+            return None
+        self.assertEqual(self.decision(out), "deny")
+        return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def registry(self, name, text):
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+        with open(os.path.join(self.home, ".claude", name), "w") as f:
+            f.write(text)
+        with open(os.path.join(self.home, ".claude", "cos-config.yaml"), "w") as f:
+            f.write("access_registry: %s\n" % name)
+
+    def test_sign_in_asks_refused(self):
+        self.precheck()
+        for text in ("Please sign in to Stripe and turn on Radar rules",
+                     "Open the AWS console, go to Bedrock model access and submit the use-case form",
+                     "Can you log in to the registrar?", "Sign into Acme.", "Login to the admin panel.",
+                     "You need to reconnect Gmail.", "Please re-authorize the app.", "Reauthorize Slack.",
+                     "Authorize the Google Drive connector.", "Send me the 2FA code.",
+                     "Enter the verification code from your phone.",
+                     "[money] Fees. Recommend: yes. Verify: 1. Do it: https://x.example.com. Then sign in to Acme."
+                     .replace("Fees", "Fee rules")):
+            reason = self.refused(text)
+            self.assertTrue(reason and "own API key/CLI/browser session" in reason, text)
+
+    def test_owner_only_steps_and_mentions_pass(self):
+        self.precheck()
+        for text in ("Sign the Stripe services agreement: packet[legal]",
+                     "The login page now loads in 300 ms",
+                     "Users can now sign in to the app with Google.",
+                     "Log in to App Store Connect and accept the Apple license agreement.",
+                     "Sign in to the bank and pay the invoice.",
+                     "Please sign in with BankID."):
+            self.assertIsNone(self.refused(text), text)
+
+    def test_option_text_counts(self):
+        q = {"question": "Radar rules?", "options": [{"label": "Do it", "description": "Sign in to Stripe."}]}
+        self.ask([q])
+        self.assertEqual(self.ledger()[-1]["reason"], "owner-signin")
+
+    def test_yaml_registry_names_the_route(self):
+        self.registry("access.yaml", "services:\n  - id: acme-pay\n    names: [Acme Pay, AcmePay]\n"
+                                     "    route: \"use the acme CLI profile\"\nowner_only:\n  - tax portal\n")
+        self.assertIn("acme-pay: use the acme CLI profile", self.refused("Please sign in to Acme Pay."))
+        self.assertIsNone(self.refused("Please sign in to the tax portal."))
+
+    def test_json_registry_and_other_only_key(self):
+        self.registry("access.json", json.dumps({"services": [{"id": "acme", "names": ["Acme"], "route": "API key"}],
+                                                 "boss_only": ["payroll vault"]}))
+        self.assertIn("acme: API key", self.refused("Sign in to Acme."))
+        self.assertIsNone(self.refused("Sign in to the payroll vault."))
+
+    def test_missing_registry_is_generic(self):
+        self.registry("there.yaml", "services: []\n")
+        os.remove(os.path.join(self.home, ".claude", "there.yaml"))
+        self.assertIn("own API key/CLI/browser session", self.refused("Sign in to Acme."))
+
+    def test_stop_guard_refuses_a_sign_in_ask(self):
+        stop = lambda msg: self.call("stop-guard.py", {"session_id": SID, "last_assistant_message": msg})
+        for msg in ("Done. Please sign in to Stripe and turn on Radar rules.",
+                    "needs-owner[money]: Sign in to AWS and submit the form."):
+            out = stop(msg)
+            self.assertEqual(out["decision"], "block", msg)
+            self.assertTrue(out["reason"].startswith("Owner sign-in ask refused"), msg)
+        for msg in ("The login page now loads in 300 ms.", "Sign in to the app now works.", "needs-owner: none",
+                    "needs-owner[legal]: Sign the services agreement."):
+            self.assertIsNone(stop(msg), msg)
+
 
 class CosAutonomyTest(unittest.TestCase):
     def setUp(self):

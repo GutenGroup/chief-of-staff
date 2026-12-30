@@ -73,12 +73,20 @@ answering it is the final step. Nothing in it runs before the answer.
 ## 4. Sign-ins are the system's job
 
 Take these routes in order:
-1. An existing signed-in session.
-2. A passkey, OAuth or SSO, or a magic link from the mailbox the system reads.
+1. The system's own API key or CLI profile.
+2. An existing signed-in session.
+3. A passkey, OAuth or SSO, or a magic link from the mailbox the system reads.
 
-No agent types a password or a one-time code. If neither route works, the sign-in reaches the owner as one line,
-"sign in at <link>", with everything else already done. A push approval on the owner's phone arrives the same way:
-"approve the prompt on your phone now". Keys, grants and sign-ins inside the owner's own systems are the system's job.
+No agent types a password or a one-time code. **The owner is never asked to sign in, log in, reconnect, re-authorize,
+authorize a connector, send a 2FA or verification code, or open a service's console or dashboard to do a step.** The
+ask gate and the stop guard refuse such an ask (section 7). If no route works, that is a setup fault: report it to the
+Chief of Staff. What only the owner can do still passes: a legal click (sign or accept an agreement), a money click
+(pay, buy, move money) and a biometric step (passkey, Touch ID, BankID). Name it in the ask. A push approval on the
+owner's phone arrives as "approve the prompt on your phone now". Keys, grants and sign-ins inside the owner's own
+systems are the system's job.
+
+`access_registry:` in `cos-config.yaml` can name each service's own route, which the refusal then shows
+([REFERENCE.md](REFERENCE.md)).
 
 ## 5. Look first
 
@@ -179,8 +187,8 @@ stops when `~/.claude/cos-autonomy-off` exists. `autonomy_scope` in `cos-config.
 
 | Hook | Event | What it does |
 |---|---|---|
-| Ask gate | `PreToolUse` on `AskUserQuestion` | Allows the setup interview. Allows a `[legal]` or `[money]` packet with `Recommend:`, `Verify:`, an `https://` link and a precheck under 15 minutes old. Allows one `[big]` question with `Recommend:`, `Verify:`, `Undo:` and the same precheck. Denies everything else with the reason. |
-| Stop guard | `Stop` | Blocks a turn that ends on an offer or question ("want me to", "shall I", a closing "?") with no `[legal]`/`[money]`/`[big]` tag, once. |
+| Ask gate | `PreToolUse` on `AskUserQuestion` | Allows the setup interview. Refuses an owner sign-in ask (section 4). Allows a `[legal]` or `[money]` packet with `Recommend:`, `Verify:`, an `https://` link and a precheck under 15 minutes old. Allows one `[big]` question with `Recommend:`, `Verify:`, `Undo:` and the same precheck. Denies everything else with the reason. |
+| Stop guard | `Stop` | Blocks a turn that ends on an offer or question ("want me to", "shall I", a closing "?") with no `[legal]`/`[money]`/`[big]` tag, once. Also blocks a `needs-owner` line or a "please sign in" sentence that is an owner sign-in ask (section 4), once. |
 | Pushback catcher | `UserPromptSubmit` | When the owner types "just do it", "why are you asking", "stop asking" and the like, tells the session to do it now and record the over-ask lesson. |
 
 Every call is logged to `~/.claude/needs-input/ask-ledger.jsonl`; the weekly review reads it. The hooks only deny and
