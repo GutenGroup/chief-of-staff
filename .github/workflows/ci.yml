@@ -35,6 +35,8 @@ jobs:
         run: python3 .github/scripts/build_editions.py --check
       - name: Directory edition up to date (directory/)
         run: python3 .github/scripts/build_directory.py --check
+      - name: Cloud edition up to date (cloud/)
+        run: python3 .github/scripts/build_cloud.py --check
       - uses: actions/setup-node@v4
         with:
           node-version: 24

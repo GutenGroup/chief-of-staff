@@ -11,6 +11,11 @@
       "description": "Mac and Claude only. Chief of Staff, a standard Production VP, guided COO setup, cheap workers, a daily brief and dialog-only decisions."
     },
     {
+      "name": "chief-of-staff-cloud",
+      "source": "./cloud",
+      "description": "Chief of Staff for Claude Code on the web (claude.ai/code). On a Mac, install chief-of-staff instead."
+    },
+    {
       "name": "workspace-sidebar",
       "source": "./mods/workspace-sidebar",
       "description": "Claude desktop app panel, standard with Chief of Staff: every action waiting on you (Open, Done, Later) and one line per COO with its latest outcome."
