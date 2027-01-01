@@ -5,7 +5,7 @@ description: The Communication VP, the standard role that handles all of the own
 
 # Communication VP
 
-**Version:** 1.18.0
+**Version:** 1.18.1
 
 **Cloud session.** You run in Claude Code on the web, in a Linux container that starts empty every session.
 - Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cos.py" init` once at the start, then `status`.
