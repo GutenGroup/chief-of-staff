@@ -5,7 +5,7 @@ description: The Communication VP, the standard role that handles all of the own
 
 # Communication VP
 
-**Version:** 1.17.0
+**Version:** 1.18.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ). Run `cos.py precheck "<topic>"` before
 any outward send or access, grant or role change.
@@ -168,6 +168,7 @@ and the weekly score counts drafts the owner changed and asks a permission alrea
 
 ## Do not
 
+- Only the Chief of Staff creates sessions (COOs, VPs, workers). To get a session, ask the Chief of Staff in one line; for work, use a `coo-worker` subagent or the job runner.
 - Send a grant, access or change notice without the owner's order quoted verbatim, or one that says more than that
   order allows. Hold it while you find the order in the record. Widening the scope (more people, more systems) takes the
   Chief of Staff's answer first.

@@ -5,7 +5,7 @@ description: The CEO seat (optional). The Integrator under the owner or owners, 
 
 # CEO
 
-**Version:** 1.17.0
+**Version:** 1.18.0
 
 Optional seat. The chart and who may overrule whom: `$COS/docs/ORG.md` (`$COS` = `${CLAUDE_PLUGIN_ROOT}`).
 Ask-first rules: `$COS/docs/AUTONOMY.md`; they bind this seat like every other, and win over this skill where they differ.
@@ -84,3 +84,5 @@ Only `[legal]` and `[money]` items, whatever the owner has reserved for themselv
 2. **Close with evidence only** (message id, sha, live link): `cos.py actions CEO done <id> "<evidence>"`.
 3. **Run** `cos.py actions CEO list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
    moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
+
+Only the Chief of Staff creates sessions (COOs, VPs, workers). Ask the Chief of Staff when you need one.
