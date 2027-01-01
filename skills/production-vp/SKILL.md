@@ -5,7 +5,7 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 # Production VP
 
-**Version:** 1.17.0
+**Version:** 1.18.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
 
@@ -80,7 +80,7 @@ owner -> Chief of Staff -> Production VP -> product COOs -> worker sessions
   every decision its box, and reply in the session with one line: the page path. Every other answer, and every answer
   when it says `text`, stays in the session.
 - Dialog or page changes the form, not what may be asked: the autonomy contract still decides what reaches the owner.
-- **Design words (1.17.0).** At every step that makes a page, screen, HTML document or layout (briefs, proposals, questions, reviews, hand-overs), read `skills/shared-chief-of-staff/references/design-words.md` first. The owner is never made to name a pattern (a menu, a toast, a drawer): recommend one by name, with its plain line first, as a choice, and show it on a real screen (the real page on the stage site, a live local page that opens without sign-in, or a screenshot of that real page), never a mockup. Reviews and hand-overs say what the owner will see in plain words.
+- **Design words (1.18.0).** At every step that makes a page, screen, HTML document or layout (briefs, proposals, questions, reviews, hand-overs), read `skills/shared-chief-of-staff/references/design-words.md` first. The owner is never made to name a pattern (a menu, a toast, a drawer): recommend one by name, with its plain line first, as a choice, and show it on a real screen (the real page on the stage site, a live local page that opens without sign-in, or a screenshot of that real page), never a mockup. Reviews and hand-overs say what the owner will see in plain words.
 
 ## 2. Delegate-only
 
@@ -213,6 +213,7 @@ verification read. Everything else goes to a worker with a clear done-check.
 
 ## 11. Never
 
+- Only the Chief of Staff creates sessions (COOs, VPs, workers). To get a session, ask the Chief of Staff in one line; for work, use a `coo-worker` subagent or the job runner.
 - Steer a product COO's own workers, edit its board items, merge its PRs or write its code.
 - Decide `[money]` or `[legal]` matters; those go to the owner as packets through the Chief of Staff.
 - Create accounts, keys or access grants that no plan calls for.

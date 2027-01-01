@@ -38,7 +38,7 @@ shutil.copy2(path, "%s.bak-cos-%s" % (path, time.strftime("%Y%m%d-%H%M%S")))
 d.get("extraKnownMarketplaces", {}).pop("cos-mods", None)
 d.get("enabledPlugins", {}).pop("workspace-sidebar@cos-mods", None)
 hook = os.path.join(repo, "hooks", "peer-bare-command-drop.sh")
-ours = {hook} | {"python3 " + os.path.join(repo, "hooks", n) for n in ("ask-gate.py", "stop-guard.py", "pushback-catcher.py")}
+ours = {hook} | {"python3 " + os.path.join(repo, "hooks", n) for n in ("ask-gate.py", "stop-guard.py", "pushback-catcher.py", "session-gate.py")}
 for event in ("UserPromptSubmit", "PreToolUse", "Stop"):
     entries = d.get("hooks", {}).get(event)
     if entries is not None:
