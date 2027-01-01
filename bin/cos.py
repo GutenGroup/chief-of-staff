@@ -9,7 +9,7 @@ Setup and housekeeping
   cos.py list-coos                  the Production VP, the Communication VP and every COO with its report line and onboarding state
   cos.py layout                     print the expected sidebar layout: the Chief of Staff title, the group, every role title
   cos.py sidebar                    write ~/.claude/needs-input/sidebar.json for the Workspace panel
-  cos.py whoami [--claim]           print this session's ids; --claim records it as the Chief of Staff (step 0 of its run)
+  cos.py whoami [--claim [--replace ID]]   print this session's ids; --claim records it as the Chief of Staff (step 0 of its run)
   cos.py gate <archive|resume|role|goals|pass> ...   code-enforced rules for the pass (see cos_gate.py)
   cos.py precheck "<topic>" [--session ID] [--days 14]
                                     look before any ask, send or access change: no model call; searches DECISIONS.md,
@@ -45,7 +45,6 @@ Setup and housekeeping
   cos.py permissions [--apply|--remove]  OPTIONAL: list the named permissions the roles use; --apply adds them to YOUR allow-list after you say yes once
   cos.py autonomy [on|off]          show or set the autonomy switch in your own cos-config.yaml (off = roles ask first)
   cos.py runner install|remove      install or remove the background job runner (macOS launchd, every 5 minutes)
-  cos.py whoami [--claim]           print this session's ids; --claim records it as the Chief of Staff (step 0 of the Chief of Staff run)
   cos.py status                     print permission mode, autonomy state, mode, machine, folders, projects and queue counts
   cos.py overlay init               create your private rules overlay in ~/.claude/cos-overlay: one starter file per
                                     skill (never overwrites); sets overlay_dir when it is not set yet (docs/OVERLAY.md)
@@ -594,7 +593,8 @@ def _role_key(role):
 
 def cmd_whoami(rest):
     """Print this session's ids. --claim: make this session the Chief of Staff in cos-state.json (cosSessionId) and
-    roles.json, when either names another session. Refused from a session roles.json lists as a COO or a VP."""
+    roles.json. Refused from any session roles.json lists with another role, and from an unlisted session while another
+    session holds the seat, unless --replace <that exact id> is given. Every claim and refusal is logged to ask-ledger.jsonl."""
     host = os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or ""
     cli = session_id_env()
     me = host or cli
@@ -611,18 +611,40 @@ def cmd_whoami(rest):
         roles = {}
     rows = roles.get("sessions", roles)
     rows = dict(rows) if isinstance(rows, dict) else {}
-    for sid, role in rows.items():
-        k = _role_key(role)
-        if re.sub(r"^local_", "", sid) in (bare, re.sub(r"^local_", "", cli)) and k != "chiefofstaff" \
-                and (k.endswith("coo") or k.endswith("vp")):
-            print("whoami --claim refused: this session is listed as %r, not the Chief of Staff" % role, file=sys.stderr)
-            return 1
+    strip = lambda x: re.sub(r"^local_", "", str(x or ""))
+    mine = {bare, strip(cli)} - {""}
     state_path = os.path.join(FLAGS, "cos-state.json")
     state = _read_json(state_path, {})
     if not isinstance(state, dict):
         state = {}
+    old_state = strip(state.get("cosSessionId"))
+    cos_rows = [sid for sid, role in rows.items() if _role_key(role) == "chiefofstaff"]
+    current = ({old_state} | {strip(x) for x in cos_rows}) - {""}
+    replace = rest[rest.index("--replace") + 1] if "--replace" in rest and rest.index("--replace") + 1 < len(rest) else ""
+    ledger_path = os.path.join(FLAGS, "ask-ledger.jsonl")
+
+    def log(decision, old, why=""):
+        row = {"ts": now(), "hook": "whoami", "type": "claim", "decision": decision, "session": me,
+               "summary": "%s -> %s%s" % (old or "none", me, " (%s)" % why if why else "")}
+        os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
+        with open(ledger_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def refuse(why):
+        log("refused", old_state or (sorted(current)[0] if current else ""), why)
+        print("whoami --claim refused: " + why, file=sys.stderr)
+        return 1
+
+    for sid, role in rows.items():
+        if strip(sid) in mine and _role_key(role) != "chiefofstaff":
+            return refuse("this session is listed as %r, not the Chief of Staff" % role)
+    if current and not (mine & current):
+        if not replace:
+            return refuse("another session holds the Chief of Staff seat; claim it only with --replace <its exact id>")
+        if strip(replace) not in current:
+            return refuse("--replace names %r, which is not the current Chief of Staff id" % replace)
     changed = []
-    if re.sub(r"^local_", "", str(state.get("cosSessionId") or "")) != bare:
+    if old_state != bare:
         state["cosSessionId"] = me
         atomic_write(state_path, json.dumps(state, indent=1))
         changed.append("cos-state.json")
@@ -631,6 +653,8 @@ def cmd_whoami(rest):
     if want != rows:
         atomic_write(roles_path, json.dumps({"sessions": want}, indent=1))
         changed.append("roles.json")
+    if changed:
+        log("claim", old_state or (sorted(current)[0] if current else ""))
     print("claimed: %s" % (", ".join(changed) if changed else "already current"))
     return 0
 

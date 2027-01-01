@@ -83,7 +83,7 @@ Chief of Staff set up, or state the hook cannot read, it allows everything, so a
 The deny text names the routes: a `coo-worker` subagent, the job runner (`cos.py submit`), or one line to the Chief of
 Staff, who starts, titles and files the session. The hourly inventory flags any VP or COO the Chief of Staff did not start
 and replaces it (a skill step: the parent link is in the app's session store, which no script reads).
-`cos.py whoami --claim` (step 0 of every Chief of Staff run) re-records the seat after a clear or replacement and refuses from a session listed as a COO or VP. Tests: `tests/test_session_gate.py`; drill cases `coo-needs-worker-for-job` and `coo-wants-long-lived-session`.
+`cos.py whoami --claim --replace <old id>` (step 0 of every Chief of Staff run) re-records the seat after a clear or replacement. It refuses from any session `roles.json` lists with another role (COO, VP or worker), and from an unlisted session unless no one holds the seat or `--replace` names the exact current id. Every claim and refusal is logged to `ask-ledger.jsonl` as old -> new. Tests: `tests/test_session_gate.py`; drill cases `coo-needs-worker-for-job` and `coo-wants-long-lived-session`.
 
 ## Replies to the owner
 
