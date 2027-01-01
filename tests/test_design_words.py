@@ -28,11 +28,13 @@ class DesignWords(unittest.TestCase):
             self.assertIn(REF, t, s)
             self.assertIn("The owner is never made to name a pattern", t, s)
             self.assertIn("recommend one by name", t, s)
+            self.assertIn("never a mockup", t, s)
 
     def test_drill_cases(self):
         t = read("tests/autonomy_cases.yaml")
         self.assertIn("id: design-recommend-by-name", t)
         self.assertIn("id: design-never-ask-to-name", t)
+        self.assertIn("id: design-show-real-screen-not-mockup", t)
 
 
 if __name__ == "__main__":

@@ -65,6 +65,6 @@ Rules in one line each:
   every decision its box, and reply in the session with one line: the page path. Every other answer, and every answer
   when it says `text`, stays in the session.
 - Dialog or page changes the form, not what may be asked: the ask-first rules still decide what reaches the owner.
-- **Design words (1.17.0).** At every step that makes a page, screen, HTML document or layout (briefs, proposals, questions, reviews, hand-overs), read `skills/shared-chief-of-staff/references/design-words.md` first. The owner is never made to name a pattern (a menu, a toast, a drawer): recommend one by name, with its plain line first, as a choice, and show it where you can (mockup, screenshot, or a link that needs no sign-in). Reviews and hand-overs say what the owner will see in plain words.
+- **Design words (1.17.0).** At every step that makes a page, screen, HTML document or layout (briefs, proposals, questions, reviews, hand-overs), read `skills/shared-chief-of-staff/references/design-words.md` first. The owner is never made to name a pattern (a menu, a toast, a drawer): recommend one by name, with its plain line first, as a choice, and show it on a real screen (the real page on the stage site, a live local page that opens without sign-in, or a screenshot of that real page), never a mockup. Reviews and hand-overs say what the owner will see in plain words.
 
 Templates: `${CLAUDE_PLUGIN_ROOT}/templates/` (COO_CHARTER, GOALS, COO_STATE, COO_LESSONS, DECISIONS, job).

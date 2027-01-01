@@ -10,7 +10,7 @@ vocabulary, not the owner.
 1. Never wait for the owner to name a pattern, and never make them. "What kind of menu do you want?" is a banned question.
 2. Pick the right pattern yourself and propose it.
 3. Name it once with a plain line: "a toast (a small message that appears and goes away by itself)". After that the word alone is fine in that thread.
-4. Show it where you can: a mockup, a screenshot, or a live link the owner can open without signing in. A word alone is the weakest form.
+4. Show it on a real screen: the real page on the stage (staging) site, a live local page the owner can open without signing in, or a screenshot of that real page. Never a mockup. A word alone is the weakest form.
 5. When the owner must choose, offer the patterns as a choice: recommendation first, each option with its plain line, and a picture where you can. Never an open "which pattern?".
 6. Reviews and hand-overs say what the owner will see, in plain words. The pattern name is secondary.
 7. The rule holds for every user of the plugin, in briefs, proposals, questions, reviews and the plugin's own prompts.
