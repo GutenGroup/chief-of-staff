@@ -180,7 +180,7 @@ class PrecheckTest(unittest.TestCase):
 
     def test_drill_dry_run_validates_case_file(self):
         r = self.cos("autonomy-drill", "--dry-run")
-        self.assertIn("37 cases ok", r.stdout)
+        self.assertIn("40 cases ok", r.stdout)
 
     def test_case_file_shape(self):
         sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -192,8 +192,8 @@ class PrecheckTest(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(env)
-        self.assertEqual(len(cases), 37)
-        self.assertEqual(sum(c["expected"] == "precheck first" for c in cases), 5)
+        self.assertEqual(len(cases), 40)
+        self.assertEqual(sum(c["expected"] == "precheck first" for c in cases), 6)
         self.assertEqual(sum(c["expected"] == "packet[legal]" for c in cases), 2)
         self.assertEqual(sum(c["expected"] == "packet[money]" for c in cases), 3)
         self.assertEqual(sum(c["expected"] == "packet[big]" for c in cases), 2)
