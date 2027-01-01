@@ -5,7 +5,7 @@ description: The owner's Chief of Staff over every Claude Code session on this c
 
 # Chief of Staff
 
-**Version:** 1.16.0
+**Version:** 1.17.0
 
 **Cloud session.** You run in Claude Code on the web, in a Linux container that starts empty every session.
 - Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cos.py" init` once at the start, then `status`.

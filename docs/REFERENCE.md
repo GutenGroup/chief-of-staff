@@ -67,6 +67,13 @@ The Production VP checks every product's open PRs and requests against productio
 24 hours with no next step gets one. `coo_lesson_check.py` flags a report line that says done or PASS while a PR is
 still open and no action is named (`done-open-pr`); `coo_onboard.py` seeds a `nobody-owns` check.
 
+## Design words
+
+Every page, screen, HTML document or layout a role makes (briefs, proposals, questions, reviews, hand-overs) follows
+`skills/shared-chief-of-staff/references/design-words.md`: the role proposes the pattern by name with a plain line, shows it
+where it can, offers choices recommendation first, and never asks the owner to name a pattern. The file also holds the
+21 form details proposed by default. The autonomy drill has two cases for it (`design-*` in `tests/autonomy_cases.yaml`).
+
 ## Replies to the owner
 
 Every role answers only the question asked and corrects a mistake in one line. `owner_reply` in
