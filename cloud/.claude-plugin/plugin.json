@@ -1,0 +1,24 @@
+{
+  "name": "chief-of-staff-cloud",
+  "version": "1.16.0",
+  "description": "Chief of Staff for Claude Code on the web (claude.ai/code): the same Chief of Staff, Production VP, Communication VP and COO roles as the Mac plugin, for cloud sessions. On a Mac, install chief-of-staff instead.",
+  "author": {
+    "name": "Guten Group"
+  },
+  "homepage": "https://guten.group/ai/chief-of-staff/",
+  "repository": "https://github.com/GutenGroup/chief-of-staff",
+  "license": "MIT",
+  "keywords": [
+    "chief-of-staff",
+    "coordination",
+    "sessions",
+    "delegation",
+    "productivity",
+    "agents"
+  ],
+  "network": {
+    "hosts": [
+      "api.typesafe.ai"
+    ]
+  }
+}
