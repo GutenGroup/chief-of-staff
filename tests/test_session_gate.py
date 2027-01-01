@@ -151,7 +151,7 @@ class ClaimTest(unittest.TestCase):
     def test_claim_rewrites_stale_id_and_row(self):
         open(os.path.join(self.ni, "cos-state.json"), "w").write(json.dumps({"cosSessionId": "local_old1", "x": 1}))
         open(os.path.join(self.ni, "roles.json"), "w").write(json.dumps({"sessions": {"local_old1": "Chief of Staff", "c1": "Acme COO"}}))
-        r = self.run_cos("local_new1", "--claim")
+        r = self.run_cos("local_new1", "--claim", "--replace", "local_old1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.read("cos-state.json"), {"cosSessionId": "local_new1", "x": 1})
         self.assertEqual(self.read("roles.json")["sessions"], {"c1": "Acme COO", "local_new1": "Chief of Staff"})
@@ -164,6 +164,44 @@ class ClaimTest(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("refused", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.ni, "cos-state.json")))
+
+    def seed(self, state=None, rows=None):
+        if state is not None:
+            open(os.path.join(self.ni, "cos-state.json"), "w").write(json.dumps(state))
+        if rows is not None:
+            open(os.path.join(self.ni, "roles.json"), "w").write(json.dumps({"sessions": rows}))
+
+    def ledger(self):
+        p = os.path.join(self.ni, "ask-ledger.jsonl")
+        return [json.loads(l) for l in open(p).read().splitlines()] if os.path.exists(p) else []
+
+    def test_worker_refused(self):
+        self.seed({"cosSessionId": "local_cos1"}, {"local_cos1": "Chief of Staff", "local_w1": "Acme worker"})
+        r = self.run_cos("local_w1", "--claim", "--replace", "local_cos1")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.read("cos-state.json")["cosSessionId"], "local_cos1")
+
+    def test_unlisted_with_cos_present_refused_and_logged(self):
+        self.seed({"cosSessionId": "local_cos1"}, {"local_cos1": "Chief of Staff"})
+        self.assertEqual(self.run_cos("local_x1", "--claim").returncode, 1)
+        self.assertEqual(self.run_cos("local_x1", "--claim", "--replace", "local_wrong").returncode, 1)
+        self.assertEqual(self.read("cos-state.json")["cosSessionId"], "local_cos1")
+        rows = self.ledger()
+        self.assertEqual([r["decision"] for r in rows], ["refused", "refused"])
+        self.assertEqual(rows[0]["summary"].split(" (")[0], "cos1 -> local_x1")
+
+    def test_replace_with_right_id_succeeds_and_logs_old_to_new(self):
+        self.seed({"cosSessionId": "local_cos1"}, {"local_cos1": "Chief of Staff"})
+        r = self.run_cos("local_x1", "--claim", "--replace", "cos1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read("cos-state.json")["cosSessionId"], "local_x1")
+        self.assertEqual(self.read("roles.json")["sessions"], {"local_x1": "Chief of Staff"})
+        last = self.ledger()[-1]
+        self.assertEqual((last["decision"], last["summary"]), ("claim", "cos1 -> local_x1"))
+
+    def test_unlisted_claims_when_no_seat_holder(self):
+        self.assertEqual(self.run_cos("local_x1", "--claim").returncode, 0)
+        self.assertEqual(self.read("cos-state.json")["cosSessionId"], "local_x1")
 
     def test_whoami_without_claim_writes_nothing(self):
         self.assertEqual(self.run_cos("local_a1").returncode, 0)
