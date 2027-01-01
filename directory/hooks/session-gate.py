@@ -7,10 +7,12 @@ The Chief of Staff is the session named by `cosSessionId` in cos-state.json, or 
 "Chief of Staff" (the star session). It fails open: no Chief of Staff set up, unreadable state, or any error = allow,
 so a public user without a Chief of Staff is never locked out. Standard library only.
 """
+import datetime
 import json
 import os
 import re
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin"))
 try:
@@ -64,7 +66,7 @@ def cos_ids():
     rows = roles.get("sessions", roles) if isinstance(roles, dict) else {}
     if isinstance(rows, dict):
         for sid, role in rows.items():
-            if re.sub(r"[^a-z]", "", str(role).lower()).endswith("chiefofstaff"):
+            if re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", str(role)).lower()) == "chiefofstaff":
                 ids.add(strip_id(sid))
     return ids, True
 
@@ -82,7 +84,7 @@ def handler(data, session):
         return None
     try:
         with open(ni("ask-ledger.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"hook": "session-gate", "type": "create-session", "decision": "deny",
+            f.write(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "hook": "session-gate", "type": "create-session", "decision": "deny",
                                 "session": session, "summary": str(data.get("tool_name"))[:80]}) + "\n")
     except OSError:
         pass

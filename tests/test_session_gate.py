@@ -63,6 +63,37 @@ class SessionGateTest(unittest.TestCase):
         self.assertIsNone(self.call(START, session="star")[0])
         self.assertEqual(self.call(START, session="coo1")[0], "deny")
 
+    def test_stale_state_id_with_new_roles_row_allowed(self):
+        self.write("cos-state.json", {"cosSessionId": "local_old1"})
+        self.write("roles.json", {"sessions": {"local_new1": "Chief of Staff"}})
+        self.assertIsNone(self.call(START, session="new1")[0])
+        self.assertEqual(self.call(START, session="old2")[0], "deny")
+
+    def test_role_match_is_exact_and_unicode_aware(self):
+        star = "\u2b50 \U0001d402\U0001d407\U0001d408\U0001d404\U0001d405 \U0001d40e\U0001d405 \U0001d412\U0001d413\U0001d400\U0001d405\U0001d405 \u2b50"
+        self.write("cos-state.json", {"setupDoneAt": "2026-01-01T00:00Z"})
+        self.write("roles.json", {"sessions": {"star1": star, "dep1": "Deputy Chief of Staff", "sh1": "Shared Chief of Staff"}})
+        self.assertIsNone(self.call(START, session="star1")[0])
+        self.assertEqual(self.call(START, session="dep1")[0], "deny")
+        self.assertEqual(self.call(START, session="sh1")[0], "deny")
+
+    def test_local_prefixed_state_id_bare_host_id(self):
+        self.cos()
+        self.assertIsNone(self.call(START, session="cli-other", host="cos1")[0])
+
+    def test_deny_writes_ledger_row(self):
+        self.cos()
+        self.call(START)
+        rows = [json.loads(l) for l in open(os.path.join(self.ni, "ask-ledger.jsonl"))]
+        self.assertEqual([(r["hook"], r["decision"], r["summary"]) for r in rows], [("session-gate", "deny", START)])
+        self.assertTrue(rows[0]["ts"])
+        self.call(START, session="cos1")
+        self.assertEqual(len(open(os.path.join(self.ni, "ask-ledger.jsonl")).readlines()), 1)
+
+    def test_deny_text_does_not_name_claim(self):
+        self.cos()
+        self.assertNotIn("claim", self.call(START)[1]["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_no_chief_of_staff_set_up_allows(self):
         self.assertIsNone(self.call(START)[0])  # no state file at all
         self.write("cos-state.json", {"setupDoneAt": "2026-01-01T00:00Z"})
@@ -92,6 +123,51 @@ class SessionGateTest(unittest.TestCase):
         self.assertEqual(len(m), 1)
         for t in (START, HAND, "Agent"):
             self.assertIn(t, m[0])
+
+
+
+
+class ClaimTest(unittest.TestCase):
+    COS = os.path.join(HERE, "bin", "cos.py")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.ni = os.path.join(self.home, ".claude", "needs-input")
+        os.makedirs(self.ni)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cos(self, host, *args):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_HOST_SESSION_ID=host)
+        for k in ("COS_CONFIG", "COS_STATE_DIR"):
+            env.pop(k, None)
+        return subprocess.run([sys.executable, self.COS, "whoami"] + list(args), capture_output=True, text=True, env=env, timeout=30)
+
+    def read(self, name):
+        return json.load(open(os.path.join(self.ni, name)))
+
+    def test_claim_rewrites_stale_id_and_row(self):
+        open(os.path.join(self.ni, "cos-state.json"), "w").write(json.dumps({"cosSessionId": "local_old1", "x": 1}))
+        open(os.path.join(self.ni, "roles.json"), "w").write(json.dumps({"sessions": {"local_old1": "Chief of Staff", "c1": "Acme COO"}}))
+        r = self.run_cos("local_new1", "--claim")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read("cos-state.json"), {"cosSessionId": "local_new1", "x": 1})
+        self.assertEqual(self.read("roles.json")["sessions"], {"c1": "Acme COO", "local_new1": "Chief of Staff"})
+        self.assertIn("already current", self.run_cos("local_new1", "--claim").stdout)
+
+    def test_claim_refused_from_listed_coo_or_vp(self):
+        open(os.path.join(self.ni, "roles.json"), "w").write(json.dumps({"sessions": {"local_c1": "Acme COO", "local_v1": "Production VP"}}))
+        for sid in ("local_c1", "local_v1"):
+            r = self.run_cos(sid, "--claim")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("refused", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.ni, "cos-state.json")))
+
+    def test_whoami_without_claim_writes_nothing(self):
+        self.assertEqual(self.run_cos("local_a1").returncode, 0)
+        self.assertEqual(os.listdir(self.ni), [])
 
 
 if __name__ == "__main__":

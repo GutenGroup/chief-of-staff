@@ -162,6 +162,11 @@ and the title of every VP and COO. Compare the live sessions against it.
 
 ## Each run
 
+**Step 0: claim your seat.** Before anything else, run `python3 $COS/bin/cos.py whoami --claim`. It reads your own session id and, when
+`cosSessionId` in `cos-state.json` or the "Chief of Staff" row in `roles.json` names another session (after a clear, a replacement or
+a fork), rewrites both to you. It refuses (exit 1) from a session `roles.json` lists as a COO or VP: then stop and report. Until it
+succeeds, the session gate treats you as any other role and denies you session creation.
+
 **Lease first (fleet mode; docs/LEASES.md).** Every Chief of Staff and COO on any device is a full delegate; a lease,
 not rank, stops a double run. At the start of every recurring run (loop tick, inventory, scheduled run) run
 `python3 $COS/bin/cos.py lease take chief-of-staff --every 30` (inventory: `chief-of-staff-inventory`; always pass the job's real loop interval in minutes). Exit 0 = continue;

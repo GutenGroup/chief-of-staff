@@ -82,8 +82,8 @@ Staff is the session in `cosSessionId` of `cos-state.json`, or the one `roles.js
 Chief of Staff set up, or state the hook cannot read, it allows everything, so a user without one is never locked out.
 The deny text names the routes: a `coo-worker` subagent, the job runner (`cos.py submit`), or one line to the Chief of
 Staff, who starts, titles and files the session. The hourly inventory flags any VP or COO the Chief of Staff did not start
-and replaces it (a skill step: the parent link is in the app's session store, which no script reads). Tests:
-`tests/test_session_gate.py`; drill cases `coo-needs-worker-for-job` and `coo-wants-long-lived-session`.
+and replaces it (a skill step: the parent link is in the app's session store, which no script reads).
+`cos.py whoami --claim` (step 0 of every Chief of Staff run) re-records the seat after a clear or replacement and refuses from a session listed as a COO or VP. Tests: `tests/test_session_gate.py`; drill cases `coo-needs-worker-for-job` and `coo-wants-long-lived-session`.
 
 ## Replies to the owner
 
