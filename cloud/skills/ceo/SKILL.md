@@ -5,7 +5,7 @@ description: The CEO seat (optional). The Integrator under the owner or owners, 
 
 # CEO
 
-**Version:** 1.17.0
+**Version:** 1.18.0
 
 **Cloud session.** You run in Claude Code on the web, in a Linux container that starts empty every session.
 - Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cos.py" init` once at the start, then `status`.
@@ -92,3 +92,5 @@ Only `[legal]` and `[money]` items, whatever the owner has reserved for themselv
 2. **Close with evidence only** (message id, sha, live link): `cos.py actions CEO done <id> "<evidence>"`.
 3. **Run** `cos.py actions CEO list --due`. Nothing stays LATE without a chase note (`note <id> "<text>"`) or a
    moved date with a reason (`move <id> YYYY-MM-DD "<why>"`).
+
+Only the Chief of Staff creates sessions (COOs, VPs, workers). Ask the Chief of Staff when you need one.

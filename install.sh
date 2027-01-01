@@ -130,6 +130,12 @@ for event, matcher, script in (("PreToolUse", "AskUserQuestion", "ask-gate.py"),
     if not any(h.get("command", "").endswith(script) for e in entries for h in e.get("hooks", [])):
         entries.append({"matcher": matcher, "hooks": [{"type": "command",
                         "command": "python3 " + os.path.join(repo, "hooks", script), "timeout": 5}]}); changed = True
+# Only the Chief of Staff creates sessions: deny start_session, hand_off_to_session and remote Agent elsewhere.
+entries = data["hooks"].setdefault("PreToolUse", [])
+if not any(h.get("command", "").endswith("session-gate.py") for e in entries for h in e.get("hooks", [])):
+    entries.append({"matcher": "mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session|Agent",
+                    "hooks": [{"type": "command", "command": "python3 " + os.path.join(repo, "hooks", "session-gate.py"),
+                               "timeout": 5}]}); changed = True
 if changed:
     tmp = path + ".tmp"
     with open(tmp, "w") as f:

@@ -5,7 +5,7 @@ description: A shared Chief of Staff for a company or a department, directed by 
 
 # Shared Chief of Staff
 
-**Version:** 1.17.0
+**Version:** 1.18.0
 
 **Cloud session.** You run in Claude Code on the web, in a Linux container that starts empty every session.
 - Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cos.py" init` once at the start, then `status`.
@@ -29,6 +29,7 @@ to the instance and wins where the two differ.
 
 ## Rules that never bend
 
+- Only the Chief of Staff creates sessions (COOs, VPs, workers).
 - Never type, ask for, read or store a password or one-time code. A person signs in. A person types the passphrase or
   touches the security key for the presence key, in their own terminal.
 - Never run `approve` or `confirm` yourself, and never try to make a presence key usable without its owner (no agent

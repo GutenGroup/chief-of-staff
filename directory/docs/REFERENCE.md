@@ -74,6 +74,17 @@ Every page, screen, HTML document or layout a role makes (briefs, proposals, que
 where it can, offers choices recommendation first, and never asks the owner to name a pattern. The file also holds the
 21 form details proposed by default. The autonomy drill has two cases for it (`design-*` in `tests/autonomy_cases.yaml`).
 
+## Only the Chief of Staff creates sessions
+
+The `session-gate` hook (`hooks/session-gate.py`, a `PreToolUse` hook) denies `start_session`, `hand_off_to_session` and an
+`Agent` call with isolation `remote` (each creates a session) in every session that is not the Chief of Staff. The Chief of
+Staff is the session in `cosSessionId` of `cos-state.json`, or the one `roles.json` lists as "Chief of Staff". With no
+Chief of Staff set up, or state the hook cannot read, it allows everything, so a user without one is never locked out.
+The deny text names the routes: a `coo-worker` subagent, the job runner (`cos.py submit`), or one line to the Chief of
+Staff, who starts, titles and files the session. The hourly inventory flags any VP or COO the Chief of Staff did not start
+and replaces it (a skill step: the parent link is in the app's session store, which no script reads). Tests:
+`tests/test_session_gate.py`; drill cases `coo-needs-worker-for-job` and `coo-wants-long-lived-session`.
+
 ## Replies to the owner
 
 Every role answers only the question asked and corrects a mistake in one line. `owner_reply` in
