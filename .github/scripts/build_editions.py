@@ -96,6 +96,8 @@ def markdown_tree(dest):
     for name in sorted(os.listdir(os.path.join(ROOT, "agents"))):
         fields, body = split_front(open(os.path.join(ROOT, "agents", name), encoding="utf-8").read())
         write(os.path.join(dest, "agents", name), quoted_front(fields) + body)
+    ref = os.path.join(ROOT, "skills", "shared-chief-of-staff", "references", "design-words.md")
+    write(os.path.join(dest, "skills", "shared-chief-of-staff", "references", "design-words.md"), open(ref, encoding="utf-8").read())
     os.makedirs(os.path.join(dest, "assets"), exist_ok=True)
     shutil.copyfile(os.path.join(ROOT, "assets", "icon.png"), os.path.join(dest, "assets", "icon.png"))
 
