@@ -41,11 +41,13 @@ knowledge_sources: []
 
 claude_bin: claude        # the Claude Code CLI used by job runners and the knowledge test
 
-# When each role clears its context (tokens). State lives in files, so a clear loses nothing; clearing far below the
-# model's maximum keeps answers sharp and cost low. See docs/OPERATING.md.
-clear_at_cos: 150000
-clear_at_vp: 200000
-clear_at_coo: 150000
+# When each role clears its context (tokens), fitted to Opus 5.6 (Chief of Staff, Production VP) and Sonnet 5.6 (COOs,
+# workers). Both models have a 1M window, but answers degrade long before it fills. State lives in files, so a clear
+# loses nothing, and a role at or over its limit is cleared with no question to anyone. See docs/OPERATING.md, docs/REFERENCE.md.
+clear_at_cos: 100000
+clear_at_vp: 125000
+clear_at_coo: 100000
+clear_at_worker: 100000   # an interactive worker session; subagent workers start clean every job
 
 # Quiet mode (docs/QUIET-MODE.md). The Chief of Staff stays out of a COO you are working with: a COO you typed to in the
 # last owner_active_window minutes is skipped entirely. It steps in on a COO's own ask only once that ask has waited

@@ -51,9 +51,10 @@ DEFAULTS = {
     "lead_machine": "",
     "projects": [],
     "claude_bin": "claude",
-    "clear_at_cos": 150000,
-    "clear_at_vp": 200000,
-    "clear_at_coo": 150000,
+    "clear_at_cos": 100000,
+    "clear_at_vp": 125000,
+    "clear_at_coo": 100000,
+    "clear_at_worker": 100000,
     "owner_active_window": 60,   # minutes: the owner typed in a COO session this recently -> the Chief of Staff skips it
     "owner_ask_timeout": 4,      # hours: a COO's open ask to the owner unanswered this long -> the Chief of Staff steps in
     "overlay_dir": "~/.claude/cos-overlay",
@@ -171,4 +172,5 @@ def _int(name):
         return DEFAULTS[name]
 
 
-CLEAR_AT = {"cos": _int("clear_at_cos"), "vp": _int("clear_at_vp"), "coo": _int("clear_at_coo")}
+CLEAR_AT = {"cos": _int("clear_at_cos"), "vp": _int("clear_at_vp"), "coo": _int("clear_at_coo"),
+            "worker": _int("clear_at_worker")}

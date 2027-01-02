@@ -128,8 +128,9 @@ whether an action is safe to take alone, and whether to retry after a failure. W
 the roles use their own judgment. We recommend connecting one: see [With and without Jev](JEV.md).
 
 ### When do sessions clear, and can I change it?
-The Chief of Staff and COOs clear at 150,000 tokens, the Production VP at 200,000, far below the model's maximum, to
-keep cost and quality in check. Change `clear_at_cos`, `clear_at_vp` and `clear_at_coo` in `~/.claude/cos-config.yaml`.
+The Chief of Staff and COOs clear at 100,000 tokens, the Production VP at 125,000 and interactive workers at 100,000,
+far below the 1M window of Opus 5.6 and Sonnet 5.6, because answers degrade as the window fills. Nobody asks you first.
+Change `clear_at_cos`, `clear_at_vp`, `clear_at_coo` and `clear_at_worker` in `~/.claude/cos-config.yaml`.
 See [Operating](OPERATING.md).
 
 ### Where do I get help or report a bug?

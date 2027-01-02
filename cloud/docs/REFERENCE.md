@@ -236,3 +236,36 @@ have is left alone), writes the config only if missing, registers the Workspace 
 `~/.claude/settings.json` after a backup, and puts a `cos` command in `~/.local/bin`. Non-interactive:
 `./install.sh --yes --owner Alex`; skip the settings change with `--no-settings`. Running it again is safe. Use one of
 the two install paths, not both.
+
+## Context limits per role and model
+
+Current models: Opus 5.6 = `claude-opus-5-6`, Sonnet 5.6 = `claude-sonnet-5-6`, Haiku 5.5 = `claude-haiku-5-5`. Opus 5.6
+and Sonnet 5.6 have a 1M-token window and 128k maximum output; a `[1m]` alias adds nothing. The limits below come from
+research published by the model maker (context windows, context rot, compaction, context editing) and are the defaults
+from 1.19.0 (before: 150k / 200k / 150k).
+
+| Role | Model | Key | Default | Reasoning |
+|---|---|---|---|---|
+| Chief of Staff | Opus 5.6 | `clear_at_cos` | 100,000 | Long-lived and reads everything, so it must stay sharp. State is in files, so a clear is free. |
+| Production VP | Opus 5.6 | `clear_at_vp` | 125,000 | A pass reads several COOs' reports and diffs, so a little more room; also cleared at a phase boundary. |
+| COO | Sonnet 5.6 | `clear_at_coo` | 100,000 | Sonnet loses retrieval accuracy faster than Opus as the window fills. Its 3-hourly pass is stateless by design (`_COO_STATE.md`). |
+| Interactive worker | Sonnet 5.6 or Haiku 5.5 | `clear_at_worker` | 100,000 | Short jobs; subagent workers and runner jobs start clean every job and never reach it. |
+
+Why far below 1M: quality drops progressively as context fills (published retrieval measurements fall from about 90%
+at 256k to about 66% at 1M for a Sonnet-class model, and from about 93% to about 76% for an Opus-class one), every turn
+re-reads the whole window (cost), and the model maker's own compaction trigger defaults to 150k tokens, 15% of a 1M
+window. Below 100k a role gains nothing from a clear, so 50,000 is the floor (`_int` in `bin/cosconfig.py`).
+
+Compaction versus clear: compaction replaces history with a summary the model wrote; a clear restarts from state files a
+person can read and correct. Clear is the default for every role here; compaction is only the fallback for an
+uninterrupted task, or while a clear keeps failing.
+
+Auto-clear rules (1.19.0): it never asks the owner and never waits on an approval dialog or `AskUserQuestion`. The order
+is state file, then stop what blocks (`cos gate clear --role ... --tokens N [--state-ready] [--blocker ...]`: exit 0 clear
+now, 1 below the limit, 3 write state, 4 live work blocks), then `clear_session`, retried on every tick until it lands.
+Crons and background tasks are ended by the session itself (`CronDelete`, `TaskStop`) because only the Chief of Staff
+skill reaches the app's session tools; `cos.py` holds the decision and the limits, not the session store. The Chief of
+Staff clears itself with `clear_session {session_id:"self"}`, the app's only self route (it also stops the session's
+loops, so it re-arms its own loop first thing after). The app asks to approve every `clear_session` call unless
+`mcp__ccd_session_mgmt__clear_session` is in the allow-list (`/chief-of-staff:permissions` adds it) or the mode is auto
+or bypass. Tests: `tests/test_clear_gate.py`; eval cases `auto-clear-never-asks-owner` and `blocked-clear-retries-after-stopping-crons` in `tests/autonomy_cases.yaml`.

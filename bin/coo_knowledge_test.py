@@ -12,7 +12,7 @@ Real-test options:
   --period P       rotation seed, default the ISO week (YYYY-Www); the monthly run passes YYYY-MM
   --write          append one row to SCORECARD section 4 (public COOs only)
   --inject-wrong K replace the answer to question K with a deliberately false one (proves the grader marks it wrong; implies no --write)
-  --answerer M / --grader M   claude models (default claude-haiku-5-5 answers, claude-sonnet-5-5 grades; never the same model)
+  --answerer M / --grader M   claude models (default claude-haiku-5-5 answers, claude-sonnet-5-6 grades; never the same model)
 Questions are written by the grader model from a fact line, so the answerer never sees the fact. The test uses the Claude CLI (`claude -p`).
 A private COO (~/.claude/coo-private.json) prints
 aggregates only and writes nothing to git, shared folders or logs.
@@ -189,7 +189,7 @@ def run_private_real(c, o):
 
 
 def main(argv):
-    o = {"engine": "claude", "n": 4, "period": None, "write": False, "inject": None, "answerer": "claude-haiku-5-5", "grader": "claude-sonnet-5-5"}
+    o = {"engine": "claude", "n": 4, "period": None, "write": False, "inject": None, "answerer": "claude-haiku-5-5", "grader": "claude-sonnet-5-6"}
     real = False
     args, i = [], 0
     while i < len(argv):

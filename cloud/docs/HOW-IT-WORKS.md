@@ -55,9 +55,10 @@ Every role can be cleared at any moment without losing anything, because its mem
 
 ## Auto-clear
 
-When a COO's context passes its limit (150k tokens, 200k for the VP) the Chief of Staff asks it to write its state file,
-then clears it in place. The session keeps its id, title and workers, re-reads its files and carries on. The Chief of
-Staff clears itself the same way at 150k. Limits, the full sequence and why clearing beats compaction:
+When a COO's context passes its limit (100k tokens, 125k for the VP) the Chief of Staff asks it to write its state file,
+then clears it in place; you are not asked. Live crons or background tasks do not stop it: they are ended first and the
+clear is retried until it lands. The session keeps its id, title and workers, re-reads its files and carries on. The
+Chief of Staff clears itself the same way at 100k. Limits, the full sequence and why clearing beats compaction:
 [Operating](OPERATING.md).
 
 ## Proactive start

@@ -8,6 +8,10 @@
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
   cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
   cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
+  cos.py gate clear --role cos|vp|coo|worker --tokens N [--state-ready] [--blocker crons|background|queued|busy|owner-active]...
+                                                           the auto-clear decision, never an ask: exit 0 = clear now;
+                                                           1 = below the limit; 3 = write state first; 4 = live work
+                                                           blocks it: stop the crons and background tasks (or retry next tick)
   cos.py gate stall --asked-at ISO [--now ISO] [--timeout-h N]
                                                            exit 0 only when an open ask to the owner has waited
                                                            longer than owner_ask_timeout (default 4 h): the one time
@@ -53,6 +57,24 @@ def may_resume(weekly_pct=None, paused=False):
 
 OWNER_ACTIVE_WINDOW_MIN = 60
 OWNER_ASK_TIMEOUT_H = 4
+
+
+STOPPABLE = ("crons", "background")   # live work a role can end itself; the rest only passes with time
+
+
+def clear_decision(role, tokens, limit, state_ready, blockers):
+    """(exit code, line). The one auto-clear rule for every role. It never asks the owner and never waits on a dialog:
+    at or over the limit the order is state file, stop what blocks, clear."""
+    if tokens < limit:
+        return 1, "not needed (%s at %d of %d tokens)" % (role, tokens, limit)
+    if not state_ready:
+        return 3, "over the limit (%d of %d): write the state file first, complete and dated, then clear; no question goes to the owner" % (tokens, limit)
+    found = sorted(set(blockers))
+    if found:
+        todo = [b for b in found if b in STOPPABLE]
+        return 4, ("live work blocks the clear (%s): %s; then clear; retry every tick until it clears; no question goes to the owner"
+                   % (", ".join(found), ("stop its " + " and ".join(todo)) if todo else "nothing to stop, it passes"))
+    return 0, "clear now (%s at %d of %d tokens, state written, nothing blocks)" % (role, tokens, limit)
 
 
 def _when(text, now=None):
@@ -439,6 +461,16 @@ def main(args):
         print("stall: %s" % ("escalate (open ask older than %g h)" % timeout if ok
                              else "not stalled (owner_ask_timeout %g h, or ask time unreadable)" % timeout))
         return 0 if ok else 1
+    if sub == "clear":
+        role, tokens = _opt(rest, "--role"), _opt(rest, "--tokens")
+        import cosconfig
+        if role not in cosconfig.CLEAR_AT or not (tokens or "").isdigit():
+            print("clear: needs --role cos|vp|coo|worker and --tokens N")
+            return 2
+        code, text = clear_decision(role, int(tokens), cosconfig.CLEAR_AT[role], "--state-ready" in rest,
+                                    _all_opts(rest, "--blocker"))
+        print("clear: %s" % text)
+        return code
     if sub == "role" and len(rest) == 2:
         return 0 if role_match(rest[0], rest[1]) else 1
     if sub == "goals" and rest:

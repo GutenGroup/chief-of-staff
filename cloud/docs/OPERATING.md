@@ -28,26 +28,33 @@ Because of that, any role can be cleared at any moment and pick up where it left
 
 | Role | Clears at | Config key |
 |---|---|---|
-| Chief of Staff | 150,000 | `clear_at_cos` |
-| Production VP | 200,000 | `clear_at_vp` |
-| Each COO | 150,000 | `clear_at_coo` |
+| Chief of Staff (Opus 5.6) | 100,000 | `clear_at_cos` |
+| Production VP (Opus 5.6) | 125,000 | `clear_at_vp` |
+| Each COO (Sonnet 5.6) | 100,000 | `clear_at_coo` |
+| Interactive worker session | 100,000 | `clear_at_worker` |
 
+Subagent workers and job-runner jobs start clean every job, so they never reach a limit. The numbers and their reasons
+are in [Reference](REFERENCE.md#context-limits-per-role-and-model).
 Change them in `~/.claude/cos-config.yaml`; `cos status` shows the values in use (50,000 is the floor).
 
 **The clear sequence for a COO or the VP** (the Chief of Staff runs it hourly):
 
 1. It reads the session's usage. At or over its limit, it asks the session to write its state file, complete and
-   dated, and reply `state written, ready to clear`.
-2. It clears only when the session said ready (or its state file is newer than the request), is idle, is not open on
-   your screen, has no queued message and has no live cron. A cron would block the clear, so the session deletes its
-   own crons first.
+   dated, and reply `state written, ready to clear`. It never asks you, and no approval dialog sits in the way
+   (`/chief-of-staff:permissions` lists the one rule that stops the app's own prompt).
+2. It clears as soon as the session said ready (or its state file is newer than the request). Live work does not stop
+   the clear: a live cron or background task is ended first (the session deletes its own crons and stops its tasks),
+   a queued message or running turn passes, and the Chief of Staff retries on every tick until the clear lands
+   (`cos gate clear` gives the decision).
 3. A pinned session is unpinned, cleared and re-pinned.
 4. Right after the clear it sends: "You were cleared. Re-read your skill and your state file, re-arm your loop, report
    one line." The session keeps its id, title, sidebar group and worker links.
 
 **The Chief of Staff clears itself.** At its own limit it finishes the pass, writes `cos-state.json` with
 `selfClearedAt`, and clears its own session. The Workspace panel wakes it about two minutes later, and it rebuilds
-from its files. Without the panel, its next loop tick does the same.
+from its files. Without the panel, its next loop tick does the same. The clear also stops its loop, so its first turn
+after the clear re-arms `/chief-of-staff`. The app's route is `clear_session` with `session_id: "self"`; it offers no
+other self-clear, and if a call is refused the Chief of Staff repeats it on the next tick; you are not asked.
 
 **Why clearing beats compaction.** Compaction squeezes a long conversation into a summary the model wrote for itself:
 details drop out without anyone deciding which, old mistakes can survive as "facts", and the summary still costs
@@ -56,7 +63,7 @@ the role wrote down on purpose.
 
 ## Max context
 
-Claude models come with a 200k or a 1M token window. A role could keep going until the window is full. It doesn't,
+Opus 5.6 and Sonnet 5.6 both come with a 1M token window (128k maximum output). A role could keep going until the window is full. It doesn't,
 for two reasons:
 
 - **Cost.** Every turn re-reads the whole context. A role at 600k tokens pays about four times as much per turn as the
@@ -64,7 +71,7 @@ for two reasons:
 - **Quality.** Models attend less well to the middle of a very long context. A fresh role reading a 2-page state file
   makes better calls than one digging through 600k tokens of old turns.
 
-So the limits sit far below the maximum, on either window size. The VP gets a little more (200k) because one of its
+So the limits sit far below the maximum. The VP gets a little more (125k) because one of its
 passes reads several product COOs' reports and diffs. Raise a limit only if a role clears more than about once a day
 and you can see it losing the thread. Lower one if your usage is high.
 

@@ -613,7 +613,8 @@ class CosTest(unittest.TestCase):
         out = self.run_cos("status").stdout
         self.assertIn("Production VP 300000", out)
         self.assertIn("COOs 50000", out)  # floor
-        self.assertIn("Chief of Staff 150000", out)
+        self.assertIn("Chief of Staff 100000", out)
+        self.assertIn("workers 100000", out)
 
     def test_overlay_none_by_default(self):
         self.assertIn("overlay: none", self.run_cos("status").stdout)

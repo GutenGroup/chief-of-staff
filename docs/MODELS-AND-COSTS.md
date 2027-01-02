@@ -5,6 +5,9 @@ Claude usage of the sessions it runs.
 
 ## Which model does what
 
+Current models: Opus 5.6 (`claude-opus-5-6`), Sonnet 5.6 (`claude-sonnet-5-6`), Haiku 5.5 (`claude-haiku-5-5`). The table
+says "Opus", "Sonnet" and "Haiku" for the current release of each.
+
 | Role or task | Model | Effort |
 |---|---|---|
 | Chief of Staff | Opus | medium |

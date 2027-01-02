@@ -64,6 +64,6 @@ it in the weekly review like any COO.
 
 ## Tuning it
 
-- Clear limit: `clear_at_vp` in `~/.claude/cos-config.yaml` (default 200,000 tokens). See [Operating](OPERATING.md).
+- Clear limit: `clear_at_vp` in `~/.claude/cos-config.yaml` (default 125,000 tokens). See [Operating](OPERATING.md).
 - Charter: edit `Context/Production_VP/COO_CHARTER.md`; the VP reads it at every start.
 - With a Jev key it asks `route`, `effort`, `safe` and `retry` before it acts. See [With and without Jev](JEV.md).

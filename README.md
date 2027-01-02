@@ -50,8 +50,8 @@ you
   work itself.
 - **Cheap workers.** Each job goes to the cheapest model that can do it: Haiku for search, Sonnet for code, Opus only
   for design and judgment. The Chief of Staff audits this and corrects drift.
-- **Auto-clear.** A COO with a full context window writes its state file and gets cleared in place. It keeps the same
-  session, title and workers, so its context never runs out.
+- **Auto-clear.** A role past its limit (100k tokens for a COO, 125k for the VP) writes its state file and gets cleared
+  in place, without asking you. It keeps the same session, title and workers, so its context never runs out.
 - **Training loop.** Each COO has five files: persona, playbook, knowledge, lessons and scorecard. Corrections become
   lessons, a lesson seen twice becomes a rule, and rules that show up as text become machine checks. On top of that
   there is a weekly review and a monthly knowledge test.
