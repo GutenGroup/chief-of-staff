@@ -77,6 +77,34 @@ class SeatTest(unittest.TestCase):
         self.assertIn("The weekly check of the goals and the numbers.", owner)
         self.assertIn("owner type: integrator (CEO seat: visionary)", self.cos("status").stdout)
 
+    def test_writes_keep_the_file_mode(self):
+        self.cos("seat", "owner-type", "visionary")
+        chart = os.path.join(self.data, CHART)
+        os.chmod(chart, 0o600)
+        os.chmod(self.cfg, 0o600)
+        self.cos("seat", "add", "Owner", "Hiring")
+        self.cos("seat", "owner-type", "integrator")
+        self.assertEqual(os.stat(chart).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.cfg).st_mode & 0o777, 0o600)
+
+    def test_non_utf8_chart_is_reported_and_left_alone(self):
+        self.cos("seat", "owner-type", "visionary")
+        chart = os.path.join(self.data, CHART)
+        raw = b"### Owner\n- Direction \xff\xfe\n"
+        with open(chart, "wb") as f:
+            f.write(raw)
+        show = self.cos("seat", "show", ok=False)
+        self.assertEqual(show.returncode, 1)
+        self.assertIn("chart unreadable", show.stdout)
+        gate = self.cos("gate", "seat", "Harbor COO", "ask the CEO to approve the release", ok=False)
+        self.assertEqual(gate.returncode, 1)
+        self.assertIn("refused", gate.stdout)
+        for r in (show, gate, self.cos("seat", "owner-type", "integrator", ok=False),
+                  self.cos("seat", "add", "Owner", "Hiring", ok=False)):
+            self.assertNotIn("Traceback", r.stdout + r.stderr)
+        with open(chart, "rb") as f:
+            self.assertEqual(f.read(), raw)
+
     def test_skipping_means_no_ceo_seat_and_nothing_changes(self):
         before = open(self.cfg).read()
         self.assertIn("owner type: unset (question pending", self.cos("status").stdout)

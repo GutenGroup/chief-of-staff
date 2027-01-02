@@ -20,6 +20,7 @@ COO, and optionally "<Project> COO" for one COO that differs from the rest.
 import datetime
 import os
 import re
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -129,12 +130,31 @@ def bullets(body):
     return [l.strip()[2:].strip() for l in body if l.strip().startswith("- ")]
 
 
+class Unreadable(Exception):
+    """The chart exists but is not UTF-8 text; it is reported, never rewritten."""
+
+
+def _unreadable():
+    return "chart unreadable (not UTF-8 text): %s; save it as UTF-8, nothing was changed" % path()
+
+
 def read():
     try:
         with open(path(), encoding="utf-8") as f:
             return parse(f.read())
     except OSError:
         return INTRO.splitlines() + [""], []
+    except UnicodeDecodeError:
+        raise Unreadable(_unreadable())
+
+
+def _replace(tmp, dst):
+    """os.replace that keeps the existing file's mode (a private chart or config stays private)."""
+    try:
+        os.chmod(tmp, stat.S_IMODE(os.stat(dst).st_mode))
+    except FileNotFoundError:
+        pass
+    os.replace(tmp, dst)
 
 
 def write(pre, secs):
@@ -142,12 +162,16 @@ def write(pre, secs):
     tmp = "%s.%d.tmp" % (path(), os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(render(pre, secs))
-    os.replace(tmp, path())
+    _replace(tmp, path())
 
 
 def seed():
     """Add the seats that are missing; an existing section is never touched. Returns the seat names added."""
-    pre, secs = read()
+    try:
+        pre, secs = read()
+    except Unreadable as e:
+        print(e, file=sys.stderr)
+        return []
     have = {norm(h) for h, _ in secs}
     added = []
     for seat in ORDER:
@@ -164,7 +188,11 @@ def seed():
 
 def section(seat):
     """The bullets of one seat: its own section, else (a COO) the generic COO one; None when the seat has none."""
-    _, secs = read()
+    try:
+        _, secs = read()
+    except Unreadable as e:
+        print(e, file=sys.stderr)
+        return None
     by = {norm(h): bullets(b) for h, b in secs}
     s = canon(seat)
     if norm(s) in by:
@@ -199,7 +227,7 @@ def _set_config(key, value):
     tmp = "%s.%d.tmp" % (p, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
-    os.replace(tmp, p)
+    _replace(tmp, p)
     cosconfig.CONFIG.clear()
     cosconfig.CONFIG.update(cosconfig.load())
 
@@ -212,7 +240,10 @@ def set_owner_type(t):
     if t not in TYPES:
         return None
     _set_config("owner_type", t)
-    pre, secs = read()
+    try:
+        pre, secs = read()
+    except Unreadable as e:
+        return "owner_type: %s (the CEO seat is the %s); %s" % (t, opposite(t), e)
     notes = []
     for i, (h, body) in enumerate(secs):
         if h in ("Owner", "CEO"):
@@ -277,6 +308,14 @@ def log_move(text, a, b):
 
 
 def main(args):
+    try:
+        return _main(args)
+    except Unreadable as e:
+        print(e)
+        return 1
+
+
+def _main(args):
     if not args or args[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0 if args else 2
