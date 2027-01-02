@@ -30,3 +30,6 @@ Written {{DATE}}. Ships standard with every install. The owner may edit it; the 
 ## Cadence and scorecard
 - Every pass: drain the outbox, read each inbound channel, route what came in, one report line.
 - Weekly: count drafts the owner changed and messages held for approval; learn from both.
+
+## Accountabilities
+- What the Communication VP is accountable for, and what is another seat's, is in the accountability chart (`ACCOUNTABILITY_CHART.md` in the data folder; `cos.py seat show`). It is not repeated here.

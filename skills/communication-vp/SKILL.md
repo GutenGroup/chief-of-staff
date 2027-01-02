@@ -5,7 +5,7 @@ description: The Communication VP, the standard role that handles all of the own
 
 # Communication VP
 
-**Version:** 1.18.1
+**Version:** 1.20.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ). Run `cos.py precheck "<topic>"` before
 any outward send or access, grant or role change.
@@ -94,6 +94,7 @@ owner -> Chief of Staff -> Production VP     -> product COOs -> workers
 
 ## 2. Every pass
 
+0. Read your own list first: `python3 ~/.claude/chief-of-staff/bin/cos.py seat show "Communication VP"` (the accountability chart, `docs/ORG.md`). Work only on what is on it; what is on another seat's list goes to that seat.
 1. `cos.py lessons 20`, your `_COO_STATE.md`, the overlay, then `$COMMS outbox`.
 2. For each queued request, oldest first:
    - Decide the channel and wording from `CONTACTS.md`, `CHANNELS.md` and the request.

@@ -5,7 +5,7 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 # Production VP
 
-**Version:** 1.18.1
+**Version:** 1.20.0
 
 Ask-first rules: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ).
 
@@ -179,6 +179,7 @@ verification read. Everything else goes to a worker with a clear done-check.
 
 ## 9. A typical pass (every 3 hours)
 
+0. Read your own list first: `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py seat show "Production VP"` (the accountability chart, `docs/ORG.md`). Work only on what is on it; what is on another seat's list goes to that seat.
 1. `python3 ${CLAUDE_PLUGIN_ROOT}/bin/coo_lesson_check.py Production_VP` and `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py
    lessons 20`. Read your state file and newest reports. A correction to you becomes `cos.py lesson VP "..."` the same
    turn (see `docs/HOW-IT-LEARNS.md`).

@@ -22,6 +22,13 @@ job_repo_roots: []        # fleet mode only: folders a queued job may work in, e
 # its file after its own text and the overlay wins on conflict. Updates never touch it. See docs/REFERENCE.md.
 overlay_dir: ~/.claude/cos-overlay
 
+# Seats and accountabilities (docs/ORG.md). Answer the one setup question: are you a visionary (direction, ideas, key
+# relationships) or an integrator (runs the plan and the weekly check)? Your CEO seat gets the opposite role.
+# Leave it unset and there is no CEO seat; nothing changes. Set it with: cos.py seat owner-type visionary|integrator
+# owner_type: unset
+# cofounders:                  # optional, by name: cos.py seat cofounder add "<Name>" visionary|integrator
+#   - Sam (integrator)
+
 # How the roles answer you. A question is a dialog by default. text = never a page. html = a short page with answer
 # boxes and a copy button (cos page), only for what a dialog cannot carry (docs/REFERENCE.md). Any other value means text.
 owner_reply: text

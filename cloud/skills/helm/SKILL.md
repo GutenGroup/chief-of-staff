@@ -5,7 +5,7 @@ description: Helm is the operating model behind the Chief of Staff: the owner se
 
 # Helm
 
-**Version:** 1.18.1
+**Version:** 1.20.0
 
 **Cloud session.** You run in Claude Code on the web, in a Linux container that starts empty every session.
 - Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cos.py" init` once at the start, then `status`.

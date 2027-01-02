@@ -6,6 +6,8 @@
   cos.py gate resume --weekly-pct N --target T [--paused]  exit 0 only with known weekly usage below 100% and no pause,
                                                            said or recorded in cos-state.json "pauses"
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
+  cos.py gate seat <role> "<action>"                      exit 1 when the action asks the CEO to approve something (a text, fix, release,
+                                                           purchase, design); names the seat that owns the call
   cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
   cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
   cos.py gate stall --asked-at ISO [--now ISO] [--timeout-h N]
@@ -266,6 +268,31 @@ def record_pause(state_path, target, reason, at=None):
     return row
 
 
+ASK_CEO_RX = re.compile(r"\bceo\b", re.I)
+APPROVAL_RX = re.compile(r"\b(approv\w*|sign[- ]?off|go[- ]?ahead|permission|clear(?:ance)? to|ok(?:ay)? (?:to|for|on)|confirm|yes to)\b", re.I)
+# subject words -> the seat that owns the call; the first matching row wins
+SEAT_SUBJECTS = (
+    (re.compile(r"\b(purchase|buy|pay|payment|spend|money|invoice)\b", re.I), "the owner, as a [money] packet through the Chief of Staff"),
+    (re.compile(r"\b(text|message|email|reply|send|draft|wording|post|announcement)\b", re.I), "the Communication VP"),
+    (re.compile(r"\b(release|ship|deploy|merge|fix|design|build|launch|hotfix)\b", re.I), "the product COO, or the Production VP for a COO without one"),
+)
+
+
+def seat_refusal(role, action, ceo_items=None):
+    """None when the action is fine; else one line naming the seat that owns the call. The CEO holds goals and
+    outcomes: an approval ask for a seat's own work never goes to it, unless the owner put that subject on the CEO's list."""
+    if not (ASK_CEO_RX.search(action or "") and APPROVAL_RX.search(action or "")):
+        return None
+    ceo_text = " ".join(ceo_items or [])
+    for rx, owner in SEAT_SUBJECTS:
+        m = rx.search(action)
+        if m:
+            if re.search(r"\b%s" % re.escape(m.group(0)[:4]), ceo_text, re.I):
+                return None
+            return "refused: %s must not ask the CEO to approve this; it is a call for %s" % (role or "this seat", owner)
+    return "refused: %s must not ask the CEO to approve; the CEO gets outcomes against the goals, and the call sits with the seat whose area it is" % (role or "this seat")
+
+
 def norm_role(text):
     t = str(text).lower().replace("&amp;", "&").replace("_", " ")
     t = t.replace("&", " and ")
@@ -439,6 +466,11 @@ def main(args):
         print("stall: %s" % ("escalate (open ask older than %g h)" % timeout if ok
                              else "not stalled (owner_ask_timeout %g h, or ask time unreadable)" % timeout))
         return 0 if ok else 1
+    if sub == "seat" and len(rest) >= 2:
+        import cos_seat
+        msg = seat_refusal(rest[0], " ".join(rest[1:]), cos_seat.section("CEO"))
+        print(msg or "ok: not an approval ask to the CEO")
+        return 1 if msg else 0
     if sub == "role" and len(rest) == 2:
         return 0 if role_match(rest[0], rest[1]) else 1
     if sub == "goals" and rest:

@@ -43,6 +43,10 @@ cos init                   create missing folders and starter files (never overw
 cos add-project <Name> [--reports-to cos]   add a COO (default: reports to the Production VP)
 cos list-coos              the Production VP and every COO
 cos actions <seat> add|done|move|note|list   a seat's action items (Context/<seat>/coo/ACTIONS.md); status shows LATE counts
+cos seat show [<Seat>]      the accountability chart, or one seat's list (ACCOUNTABILITY_CHART.md in the data folder)
+cos seat add|remove|move    change a list ("deals" adds the deals line); a move is logged in DECISIONS.md (/seat)
+cos seat owner-type visionary|integrator|none   the one setup answer; cofounder add|remove "<Name>" ...
+cos gate seat <role> "<action>"   refuse an approval ask to the CEO and name the seat that owns the call
 cos layout                 the expected sidebar layout: Chief of Staff title, group, every role title
 cos tick-check / tick-complete   the Chief of Staff's duplicate-pass guard (used by the Chief of Staff plugin)
 coo_onboard.py <Project>   build or refresh a COO's five files (never overwrites)
@@ -50,6 +54,15 @@ coo_lesson_check.py --all  check every COO's reports against its CHECK rules
 coo_knowledge_test.py <Project> --real --write   monthly knowledge test (needs the claude CLI)
 coo_weekly_review.py       weekly scorecard rows and coaching notes
 ```
+
+## Seats and accountabilities
+
+`bin/cos_seat.py`. Config: `owner_type: visionary|integrator|unset` (unset = no CEO seat, nothing changes) and optional
+`cofounders:` lines such as `Sam (integrator)`. The chart is `$DATA/ACCOUNTABILITY_CHART.md`, one `### <Seat>` heading per
+seat (Owner, CEO, Chief of Staff, Production VP, Communication VP, COO, and optionally `<Project> COO`), 3-5 bullets each.
+`cos init` and every `cos seat show` seed only the seats that are missing; an edited section is never overwritten, and
+answering the question later re-seeds only an Owner or CEO section that still holds its seeded text. `cos status` prints
+`owner type:`. Tests: `tests/test_seats.py`; drill cases `seat-*`. Design and defaults: `docs/ORG.md`.
 
 ## Browser
 

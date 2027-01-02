@@ -318,6 +318,7 @@ def lessons(d):
             "## CHECK lines (format: - CHECK <id> | since <date> | forbid /<regex>/ | <why>)\n"
             f"- CHECK text-question | since {now().strftime('%Y-%m-%d')} | forbid /(?i)\\b(want me to|shall I|should I|let me know if)\\b/ | questions to the owner go up as needs-owner lines with options, never as text\n"
             f"- CHECK nobody-owns | since {now().strftime('%Y-%m-%d')} | forbid /(?i)\\b(nobody|no one|no-one) owns\\b/ | the COO owns every request in its project until it is live; never write or say that nobody owns it\n"
+            f"- CHECK ask-ceo-approval | since {now().strftime('%Y-%m-%d')} | forbid /(?i)\\b(ask(?:ed|ing)?|need(?:s|ed)?|waiting for|request(?:ed|ing)?)\\b[^.\\n]{{0,40}}\\bCEO\\b[^.\\n]{{0,40}}\\b(approv\\w*|sign[- ]?off|go[- ]?ahead)\\b/ | the CEO gets outcomes against the goals, never approval asks; a release, fix, design, text or purchase is decided by the seat that owns it (cos.py gate seat)\n"
             f"- CHECK reply-preamble | since {now().strftime('%Y-%m-%d')} | forbid /(?im)^\\s*(background|context|recap)\\s*:/ | the owner gets the shortest answer that answers the question; no background, context or recap block\n"
             + (f"- CHECK no-handtyped-timestamp | since {now().strftime('%Y-%m-%d')} | forbid /(?<!\\d)\\d{{2}}:[xX?]{{2}}(?!\\w)/ | timestamps come from `date -u`; a placeholder time like 14:xx was typed by hand\n"
                if d["name"] == "Production_VP" else "")

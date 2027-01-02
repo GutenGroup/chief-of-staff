@@ -306,8 +306,8 @@ def edit_ceo(t, rel):
     t = role_head(t, rel, "Autonomy contract:",
         "Ask-first rules: `$COS/docs/AUTONOMY.md`; they bind this seat like every other, and win over this skill where they differ.\n"
         "Load the `project-coo` skill for the report format, state file and learning files.")
-    t = blk(t, rel, "Deals and company announcements are yours:",
-            "Deals and company announcements are yours to draft: each goes out through the Communication VP only after the user's yes to the exact\n"
+    t = blk(t, rel, "Company announcements are yours, and deals when",
+            "Company announcements are yours to draft, and deals when your list in the accountability chart says so: each goes out through the Communication VP only after the user's yes to the exact\n"
             "text and recipient, signed as the seat, never in the owner's name. Signing, accepting terms and moving money stay the owner's.")
     return t
 
