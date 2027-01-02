@@ -261,19 +261,21 @@ person can read and correct. Clear is the default for every role here; compactio
 uninterrupted task, or while a clear keeps failing.
 
 Auto-clear rules (1.19.0): the plugin's own flow never asks the owner. The app's own approval dialog for `clear_session`
-is the app's: in a prompting permission mode the gate skips the call instead of raising it. `cos gate clear --role R
---session ID --tokens N --state-at ISO --activity-at ISO --crons N --background N --subagents N --queued N --on-screen
-yes|no --owner-active yes|no --permission-mode M --remote-control yes|no [--final]` decides from values observed that tick
-(no defaults; a missing or unreadable one exits 2). Exit 0 clear now (only with `--final` after a passed check 2 s to 10
-min old), 1 below the limit, 3 state file missing or not newer than the last activity, 4 live work (background tasks,
-subagents, queued messages, the owner's screen or typing): wait, nothing is killed, 5 skip the call (the app would prompt,
-or Remote Control), 6 cooldown (30 min) or backoff (5, 15, 45 min after a refused call), 7 re-observe and run `--final`,
-8 delete the crons now, as the last step. `cos gate clear-result --session ID ok|refused` records how the call ended.
-Decisions are stored in `needs-input/clear-gate.json`. Each role has its own state file and resume text (table in the
+is the app's: in a prompting permission mode the gate skips the call instead of raising it. `cos gate clear --role R --session ID --session-state S --tokens N --requested-at ISO --state-at ISO --report-at ISO
+--activity-at ISO --crons N --background N --subagents N --queued N --on-screen yes|no --owner-active yes|no
+--caller-permission-mode M --remote-control yes|no [--final]` decides from values observed that tick (no defaults; a missing
+or unreadable one exits 2). The permission mode is the caller's, the session that makes the call. Exit 0 clear now (only with
+`--final` after a passed check 2 s to 10 min old), 1 below the limit, 3 state file or report not newer than the Chief of
+Staff's request (asked for fresh every time; a session that kept working after its report also exits 3), 4 live work
+(background tasks, subagents, queued messages, the owner's screen or typing, or a session that is working or needs input):
+wait, nothing is killed, 5 skip the call (the app would prompt, Remote Control, stopped or archived, or refused before), 6
+cooldown (30 min) or backoff (5, 15, 45 min after a tool error), 7 re-observe and run `--final`, 8 delete the crons now, as
+the last step (re-arm them on any result but a clear that went through). `cos gate clear-result --session ID
+ok|refused|unclearable|dropped|reset` records how the call ended; `unclearable` is never retried. Decisions are stored in `needs-input/clear-gate.json`. Each role has its own state file and resume text (table in the
 Chief of Staff skill); an interactive worker never gets a COO's. The Communication VP uses the `vp` limit and the CEO the
 `cos` limit (`--role comm` and `--role ceo`). The Chief of Staff clears itself with `clear_session {session_id:"self"}`,
-the app's only self route, which also stops its loops; it re-arms its loop first thing after, and a refused call restores
+the app's only self route, which also stops its loops; it re-arms its loop first thing after, and a tool error restores
 `selfClearedAt` so the panel does not wake it every few minutes. `mcp__ccd_session_mgmt__clear_session` is listed by
-`cos permissions` (shown, never applied by anything here). Existing installs whose config still carries exactly the old
+`cos permissions` (shown; `--apply` refuses inside any Claude session, so only you apply it, in your own terminal). Existing installs whose config still carries exactly the old
 defaults (150000, 200000, 150000) get the new ones; any other value is yours. Tests: `tests/test_clear_gate.py`; eval cases
 `auto-clear-never-asks-owner` and `blocked-clear-waits-for-live-work` in `tests/autonomy_cases.yaml`.

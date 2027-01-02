@@ -471,7 +471,7 @@ EDITS = {
 def edit_reference(t, rel):
     t = rx(t, rel, r"the plugin's own flow never asks the owner\. The app's own approval dialog for `clear_session`\nis the app's: in a prompting permission mode the gate skips the call instead of raising it\.",
            "this edition asks first: the user's yes to the listed sessions comes before any clear, and the gate then decides whether the call can run.")
-    t = rx(t, rel, r" `mcp__ccd_session_mgmt__clear_session` is listed by\n`cos permissions` \(shown, never applied by anything here\)\.", "")
+    t = rx(t, rel, r" `mcp__ccd_session_mgmt__clear_session` is listed by\n`cos permissions` \(shown;.*?in your own terminal\)\.", "")
     t = sub(t, rel, "comms.py outbox|permissions|allow|verify|channels", "comms.py outbox|permissions|verify|channels")
     t = sub(t, rel, "opens ready and merges on green.", "opens ready and is ready for the user's merge once checks are green.")
     t = sub(t, rel, "An instance has its own autonomy off\nswitch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its\nlisted sessions.",

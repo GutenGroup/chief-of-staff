@@ -405,39 +405,48 @@ Communication VP and interactive worker you started, read `mcp__ccd_session_mgmt
 session may report unavailable: read it after its next turn). At or above its limit the gate decides, never the text.
 It takes only values you observed in this tick and has no defaults, so a missing one is refused:
 ```
-cos gate clear --role cos|ceo|vp|comm|coo|worker --session <id> --tokens N --state-at <ISO mtime of its state file>
-  --activity-at <ISO of its last activity, get_session> --crons N --background N --subagents N --queued N
-  --on-screen yes|no --owner-active yes|no --permission-mode <get_session permissionMode> --remote-control yes|no [--final]
+cos gate clear --role cos|ceo|vp|comm|coo|worker --session <id> --session-state idle|working|needs_input|stopped|archived|self
+  --tokens N --requested-at <ISO you asked for the state> --state-at <ISO mtime of its state file> --report-at <ISO of its
+  ready reply> --activity-at <ISO of its last activity> --crons N --background N --subagents N --queued N --on-screen yes|no
+  --owner-active yes|no --caller-permission-mode <YOUR own mode, the session that makes the call, not the target's>
+  --remote-control yes|no [--final]
 ```
-The role reports `crons`, `background` and `subagents` in its `ready to clear` reply; the rest come from `get_session`,
-`cos owner-active` and the file. Exit codes: 3 state missing or older than its last activity; 4 live work, wait; 5 skip
-the call (it would show the approval dialog, or a Remote Control client serves it); 6 cooldown or backoff; 8 delete
-its crons now; 7 re-observe and run again with `--final`; 0 clear now. **Each role has its own state file and resume
-text. Never give a worker a COO's:**
+`--session-state` is the target's state from `get_session` (`idle` only: `working` and `needs_input` wait). The role reports
+`crons`, `background` and `subagents` in its reply; the report must come after your request, every time: a report from an
+earlier request never counts. The gate compares the state file and the report with the time of your REQUEST (the role
+writes the file, then replies, so its own activity is always newer than the file), and refuses a session that kept working
+after its report. Exit codes: 3 state or report not newer than the request (ask again); 4 live work or the session is
+working or needs input, wait; 5 skip the call (it would show the approval dialog, a Remote Control client serves it, or the
+app refused this session before); 6 cooldown or backoff; 8 delete its crons now; 7 re-observe and run again with `--final`;
+0 clear now. Auto permission mode may still prompt, so only a bypass mode or an allow rule counts as "will not prompt".
+**Each role has its own state file and resume text. Never give a worker a COO's:**
 | Role | State it writes before the clear | Resume text after the clear |
 |---|---|---|
 | COO | `Context/<Project>/_COO_STATE.md` (worker ids and status, PRs, open loops with owners, due times, standing rules) | "You were cleared. Re-read your skill and `_COO_STATE.md`, re-arm `/loop 3h /project-coo`, report one line." |
 | Production VP | its `_COO_STATE.md` restart point (armed loops and their prompts) | re-read skill and state, re-arm the loops it lists, report one line |
 | Communication VP, CEO | the state file its own skill names | re-read skill and state, re-arm what the state lists, report one line |
 | Interactive worker | its own `Context/<Project>/workers/<its title>.md` (job, status, next step, files touched); never `_COO_STATE.md` | "You were cleared. Re-read `workers/<title>.md` and carry on the job; you are a worker: no loop, no COO duties." |
-1. **Exit 3.** `send_message` the role: "write your state file now (table above), complete and dated, then reply
-   `state written, ready to clear` with your counts of crons, background tasks and running subagents." Record
-   `clearRequested`. Run the gate again with `--state-at` from the file.
+1. **Exit 3.** Note the time, then `send_message` the role: "write your state file now (table above), complete and dated, then
+   reply `state written, ready to clear` with your counts of crons, background tasks and running subagents." Record
+   `clearRequested`. When it replies, run the gate with `--requested-at` (the time you noted), `--state-at`, `--report-at`
+   (its reply time) and `--activity-at` from `get_session`.
 2. **Exit 4 or 6: wait.** Live work is waited for and never killed: a running task finishes by itself, a queued message
    runs, a session on the owner's screen or typed in by the owner is not touched (never unpin, move or message it for a
-   clear). Retry every tick. After 3 ticks still waiting put one `decided` line in the brief, not a question.
-3. **Exit 5: do not call.** No `clear_session` call is made that would show a dialog. Put one `decided` line in the
-   brief once; the role keeps working under the limit's own pressure (compaction is its fallback).
+   clear). Retry every tick, asking for a fresh report each time. After 3 ticks still waiting put one `decided` line in the
+   brief, not a question.
+3. **Exit 5: do not call.** No `clear_session` call is made that would show a dialog or that the app already refused.
+   Put one `decided` line in the brief once; the role keeps working (compaction is its fallback).
 4. **Exit 8: crons go last.** Only when nothing else blocks: `send_message` "delete your crons now (`CronList`,
-   `CronDelete`) and reply done", then observe again. Remember which loops were armed so a failed clear re-arms them.
+   `CronDelete`) and reply done", note which loops were armed, then observe again. **From here on, any result other than a
+   clear that goes through (the gate exits non-zero on the next run, exit 5, exit 3, a tool error, a dropped clear) ends
+   with re-arming those loops** (COO `/loop 3h /project-coo`; others as their state lists). Never leave a role with no cron.
 5. **Exit 7, then exit 0.** Re-observe every value just before the call and run the gate with `--final`. Only exit 0
    allows the call. A pinned session that is not on screen is unpinned only now, right before the call, and re-pinned
    after it (or after a failure).
-6. `clear_session {session_id, session}`, then `cos gate clear-result --session <id> ok|refused`. A refused or
-   unanswered call: re-arm what step 4 removed (COO `/loop 3h /project-coo`; others as their state lists), record
-   `refused` (the gate backs off 5, 15, then 45 minutes) and do not repeat the call before the gate allows it. After a
-   clear that went through, send the role its resume text and log `clears` in `cos-state.json` (the gate allows no
-   second clear of the same session within 30 minutes).
+6. `clear_session {session_id, session}`. A tool error: `cos gate clear-result --session <id> refused` (the gate backs off 5,
+   15, then 45 minutes), or `unclearable` when the app says it will not clear this session (never tried again; `reset`
+   undoes it), then step 4's re-arm. No error: the clear went through; run `clear-result ... ok`, send the role its resume text and log `clears` in
+   `cos-state.json` (no second clear of the same session within 30 minutes).
 A COO that died is first resumed in place with a full brief (`cos gate resume --weekly-pct <N> --target "<title>" [--paused]` must exit 0; read the figure with `get_usage` and search decisions and state files for a pause, hold or job limit first. Unknown usage, 100% weekly usage or a recorded pause means no resume, and never resume a COO parked on purpose). Replace one only when it cannot be resumed; never run two
 active COOs for one project.
 
@@ -448,19 +457,22 @@ tell the owner only if it stays down after one resume.
 ## Your own context
 
 - At your own limit (`clear_at_cos`, shown as `clear at:` in `cos.py status`; default 100000 tokens, Opus 5.6): finish the
-  run, then (1) write `cos-state.json` with `notes` as below, as your last action; (2) observe your own values (`get_usage`,
-  `get_session` for mode and Remote Control, your running background tasks and subagents, and the crons other than your own
-  `/chief-of-staff` loop, which the clear removes; `--activity-at` is the time just before you wrote the state) and run
-  `cos gate clear --role cos --session <your id> ...`; (3) on exit 4 wait: end the run normally and try next tick, never
-  kill a running task; (4) on exit 7 re-observe and run again with `--final`; (5) only on exit 0, after the user's yes to clearing this session, set `selfClearedAt` (ISO
-  now; keep the old value in `selfClearedAtPrev`) and call `clear_session {session_id:"self"}`, with nothing after it.
-  The app's route is exactly that call: it clears when your turn ends and stops your background tasks and loops, so your
-  first turn after a clear re-arms `/chief-of-staff`, runs `cos gate clear-result --session <your id> ok`, and re-checks
-  the seat (`cos.py whoami --claim --replace <old id>` if the id changed; `roles.json` and `cosSessionId` are kept).
-  If the turn continues after that call (you still have this conversation), the clear did not happen: run
-  `clear-result ... refused`, restore `selfClearedAt` from `selfClearedAtPrev` so the panel does not wake you every few
-  minutes, and stay on the gate's backoff. Exit 5 means no call at all (in a prompting permission mode the app would
-  show its own dialog, and a Remote Control session cannot clear): write one `decided` line once and carry on.
+  run, then (1) note the time, write `cos-state.json` with `notes` as below, as your last action, and note the time again
+  (`--requested-at` is the first time, `--state-at` and `--report-at` the second: your own report is the state write); (2)
+  observe your own values (`get_usage`, `get_session` for Remote Control, your running background tasks and subagents, the
+  crons other than your own `/chief-of-staff` loop, which the clear removes; `--session-state self`;
+  `--caller-permission-mode` is your own mode; `--activity-at` the time just before the state write) and run
+  `cos gate clear --role cos --session <your id> ...`; (3) on exit 4 wait: end the run normally and try next tick, never kill a running task;
+  (4) on exit 7 re-observe and run again with `--final`; (5) only on exit 0, after the user's yes to clearing this session, set `selfClearedAt` (ISO now; keep the old value
+  in `selfClearedAtPrev`) and call `clear_session {session_id:"self"}`, with nothing after it.
+  The app runs that call when your turn ends, so a tool result with no error is success: end the turn. It clears the session
+  and stops your background tasks and loops, so your first turn after a clear re-arms `/chief-of-staff`, runs
+  `cos gate clear-result --session <your id> ok`, and re-checks the seat (`cos.py whoami --claim --replace <old id>` if the
+  id changed; `roles.json` and `cosSessionId` are kept). Only a tool error is a failure: run `clear-result ... refused`
+  (or `unclearable` when the app says it will not clear you), restore `selfClearedAt` from `selfClearedAtPrev` so the panel
+  does not wake you every few minutes, and stay on the gate's backoff. If a later turn still shows this conversation
+  (another message came first and the app dropped the queued clear), run `clear-result ... dropped` and restore
+  `selfClearedAt` the same way; that is not a failure. Exit 5 means no call at all: write one `decided` line once and carry on.
 - Compaction is only the fallback while a clear is skipped or failing; never rely on a compaction summary for state.
 - Keep the session title exactly `⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐` (the panel finds you by it or by your stored session id; the old plain `Chief of Staff` still matches).
 - `/loop` jobs expire after 7 days. At the start of any run where `CronList` shows no `/chief-of-staff` job, re-arm it:

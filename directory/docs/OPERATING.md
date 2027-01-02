@@ -40,20 +40,22 @@ Change them in `~/.claude/cos-config.yaml`; `cos status` shows the values in use
 1. It reads the session's usage. At or over its limit it shows you the sessions (title, id, tokens used), waits for your yes, then asks the session to write its state file (each role has its
    own: a COO or VP `_COO_STATE.md`, an interactive worker `workers/<title>.md`), complete and dated, and reply
    `state written, ready to clear` with its counts of crons, background tasks and running subagents.
-2. `cos gate clear` decides from values observed that tick (no defaults; a missing one is refused). It clears only when
-   the state file is newer than the session's last activity, nothing is running or queued, the session is not on your
-   screen and you are not typing in it, and the app would not show its approval dialog. Running work is waited for,
-   never killed. The crons are deleted last. The gate then asks for a fresh re-check right before the call, allows no
-   second clear within 30 minutes, and backs off 5, 15, then 45 minutes after a refused call.
+2. `cos gate clear` decides from values observed that tick (no defaults; a missing one is refused). The state file and the
+   session's report must both be newer than the Chief of Staff's request, asked for fresh every time, and the session must
+   be idle (a working or waiting session is waited for), nothing running or queued, not on your screen, you not typing in
+   it, and the caller's permission mode must not show the app's approval dialog (only a bypass mode or an allow rule counts;
+   auto mode may still prompt). Running work is waited for, never killed. The crons are deleted last, and re-armed if the
+   clear then does not happen. The gate asks for a re-check right before the call, allows no second clear within 30 minutes,
+   backs off 5, 15, then 45 minutes after a tool error, and never retries a session the app said it will not clear.
 3. A pinned session that is not on screen is unpinned right before the call and re-pinned after it.
 4. Right after the clear it sends: "You were cleared. Re-read your skill and your state file, re-arm your loop, report
    one line." The session keeps its id, title, sidebar group and worker links.
 
 **The Chief of Staff clears itself**, behind the same gate. At its own limit it finishes the pass, writes `cos-state.json`,
-asks you to clear this session and, after your yes, runs the gate with its own values and, only on a gate yes, sets `selfClearedAt` and calls `clear_session` with `session_id: "self"`.
+asks you to clear this session and, after your yes, runs the gate with its own values and, only on a gate yes, sets `selfClearedAt` and calls `clear_session` with `session_id: "self"`. The app runs the call when its turn ends, so a result with no error is success.
 That call clears when its turn ends and stops its loop, so its first turn after the clear re-arms `/chief-of-staff` and
 keeps the same seat (`roles.json` and `cosSessionId` are untouched). The Workspace panel wakes it about two minutes later.
-It is the app's only self-clear route. A refused call restores `selfClearedAt`, so the panel does not wake it every few
+It is the app's only self-clear route. A tool error restores `selfClearedAt`, so the panel does not wake it every few
 minutes, and the gate backs off.
 
 **Your yes comes first.** This edition asks before any clear. A session served by a Remote Control client cannot be cleared. The Communication VP uses the VP limit and the CEO the Chief of Staff limit.

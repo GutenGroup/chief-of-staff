@@ -8,15 +8,17 @@
   cos.py gate role "<title>" "<role>"                     exit 0 when the title names the role (case, _ and &amp; ignored)
   cos.py gate goals <GOALS.md> [--today YYYY-MM-DD]       print goals whose Status line is dated within 7 days
   cos.py gate pass <sessions.json> [--cursors FILE]        print the session ids to read this pass (step 3a)
-  cos.py gate clear --role R --session ID --tokens N --state-at ISO --activity-at ISO --crons N --background N --subagents N
-                    --queued N --on-screen yes|no --owner-active yes|no --permission-mode M --remote-control yes|no [--final]
+  cos.py gate clear --role R --session ID --session-state idle|working|needs_input|stopped|archived|self --tokens N
+                    --requested-at ISO --state-at ISO --report-at ISO --activity-at ISO --crons N --background N --subagents N
+                    --queued N --on-screen yes|no --owner-active yes|no --caller-permission-mode M --remote-control yes|no [--final]
                                                            the auto-clear decision for one session from values the caller
                                                            just observed (none has a default; a missing one exits 2).
                                                            0 clear now (--final, after a passed check) | 1 below the limit
-                                                           | 2 missing value | 3 state file stale | 4 live work: wait |
+                                                           | 2 missing value | 3 state or report not newer than the request | 4 live work or the session is working/needs_input: wait |
                                                            5 skip (would prompt / Remote Control) | 6 cooldown or backoff |
                                                            7 re-observe, run --final | 8 delete crons now (last step)
-  cos.py gate clear-result --session ID ok|refused         record how the clear call ended (cooldown and backoff)
+  cos.py gate clear-result --session ID ok|refused|unclearable|dropped|reset
+                                                           record how the clear call ended (cooldown, backoff, never retry)
   cos.py gate stall --asked-at ISO [--now ISO] [--timeout-h N]
                                                            exit 0 only when an open ask to the owner has waited
                                                            longer than owner_ask_timeout (default 4 h): the one time
@@ -68,10 +70,13 @@ CLEAR_ROLE_ALIAS = {"comm": "vp", "ceo": "cos"}   # the Communication VP uses th
 CLEAR_COOLDOWN_MIN = 30          # after a clear that went through, the same session is not cleared again sooner
 CLEAR_BACKOFF_MIN = (5, 15, 45)  # after a refused call: wait this long before the next try (last value repeats)
 CLEAR_RECHECK_MIN_S, CLEAR_RECHECK_MAX_S = 2, 600   # a --final run needs a passed check this old, no older
-NO_PROMPT_MODES = ("auto", "dontask")   # plus every mode whose name starts with "bypass"
+NO_PROMPT_PREFIX = "bypass"   # only these never prompt: auto mode may still prompt
 CLEAR_TOOL_RULE = "mcp__ccd_session_mgmt__clear_session"
-CLEAR_FLAGS = ("--role", "--session", "--tokens", "--state-at", "--activity-at", "--crons", "--background", "--subagents",
-               "--queued", "--on-screen", "--owner-active", "--permission-mode", "--remote-control")
+CLEAR_FLAGS = ("--role", "--session", "--session-state", "--tokens", "--requested-at", "--state-at", "--report-at", "--activity-at",
+               "--crons", "--background", "--subagents", "--queued", "--on-screen", "--owner-active", "--caller-permission-mode",
+               "--remote-control")
+SESSION_STATES = ("idle", "working", "needs_input", "stopped", "archived", "self")   # self: the caller clears its own session
+REPORT_ACTIVITY_SLACK_S = 90   # the reply that carries the report is itself the last activity; anything later means it kept working
 
 
 def clear_parse(rest):
@@ -86,16 +91,19 @@ def clear_parse(rest):
     for f in ("--on-screen", "--owner-active", "--remote-control"):
         if f not in missing and got[f[2:]] not in ("yes", "no"):
             bad.append(f)
-    for f in ("--state-at", "--activity-at"):
+    if "--session-state" not in missing and got["session-state"] not in SESSION_STATES:
+        bad.append("--session-state")
+    for f in ("--requested-at", "--state-at", "--report-at", "--activity-at"):
         if f not in missing and _when(got[f[2:]]) is None:
             bad.append(f)
     return got, missing, bad
 
 
 def would_prompt(mode, allow_rules):
-    """True when the app would show its own approval dialog for a clear_session call."""
+    """True when the app would show its own approval dialog for a clear_session call. `mode` is the CALLER's permission
+    mode (the session that makes the call), never the target's; auto mode may still prompt."""
     m = str(mode or "").strip().lower()
-    if m in NO_PROMPT_MODES or m.startswith("bypass"):
+    if m.startswith(NO_PROMPT_PREFIX):
         return False
     return not any(r in (CLEAR_TOOL_RULE, CLEAR_TOOL_RULE + "(*)") for r in (allow_rules or []))
 
@@ -114,6 +122,8 @@ def clear_decision(role, obs, limit, record=None, final=False, now=None, allow_r
     now_dt = _now(now)
     if obs["remote-control"] == "yes":
         return 5, "skip: a session served by a Remote Control client cannot be cleared"
+    if record.get("unclearable"):
+        return 5, "skip: the app refused to clear this session once and is not asked again (cos gate clear-result --session ID reset)"
     last_final = _when(record.get("final_at"))
     if last_final and (now_dt - last_final).total_seconds() < CLEAR_COOLDOWN_MIN * 60 and not record.get("failures"):
         return 6, "cooldown: cleared %d min ago, not again within %d min" % ((now_dt - last_final).total_seconds() // 60, CLEAR_COOLDOWN_MIN)
@@ -123,9 +133,15 @@ def clear_decision(role, obs, limit, record=None, final=False, now=None, allow_r
         wait = CLEAR_BACKOFF_MIN[min(fails, len(CLEAR_BACKOFF_MIN)) - 1]
         if (now_dt - last_fail).total_seconds() < wait * 60:
             return 6, "backoff: %d refused call(s), next try %d min after the last one" % (fails, wait)
-    state_at, activity_at = _when(obs["state-at"]), _when(obs["activity-at"])
-    if state_at <= activity_at:
-        return 3, "over the limit (%d of %d): the state file is missing or older than the session's last activity; write it complete and dated, then run this again" % (tokens, limit)
+    st = obs["session-state"]
+    if st in ("stopped", "archived"):
+        return 5, "skip: the session is %s" % st
+    if st in ("working", "needs_input"):
+        return 4, "live work: the session is %s; nothing is stopped or killed; retry next tick" % st
+    requested, state_at, report_at, activity_at = (_when(obs[k]) for k in ("requested-at", "state-at", "report-at", "activity-at"))
+    if not (state_at > requested and report_at > requested and (activity_at - report_at).total_seconds() <= REPORT_ACTIVITY_SLACK_S):
+        return 3, ("over the limit (%d of %d): ask the session for a fresh state file and report now, every time; the file and the "
+                   "report must be newer than that request, with no later activity; then run this again" % (tokens, limit))
     wait_for = [n for n, v in (("background tasks", obs["background"]), ("subagents", obs["subagents"]), ("queued messages", obs["queued"])) if int(v)]
     if obs["on-screen"] == "yes":
         wait_for.append("the owner's screen (an open session is never touched)")
@@ -133,10 +149,10 @@ def clear_decision(role, obs, limit, record=None, final=False, now=None, allow_r
         wait_for.append("the owner typing in it")
     if wait_for:
         return 4, "live work: wait for %s to finish; nothing is stopped or killed; retry next tick" % ", ".join(wait_for)
-    if would_prompt(obs["permission-mode"], allow_rules):
-        return 5, "skip the call: in permission mode %r with no allow rule the app would show its own approval dialog; retry only when the mode changes" % obs["permission-mode"]
+    if would_prompt(obs["caller-permission-mode"], allow_rules):
+        return 5, "skip the call: the caller's permission mode %r with no allow rule would show the app's own approval dialog; retry only when the mode changes" % obs["caller-permission-mode"]
     if int(obs["crons"]):
-        return 8, "delete the %d cron(s) now, as the last step before the clear (CronList, CronDelete), then re-observe and run again" % int(obs["crons"])
+        return 8, "delete the %d cron(s) now, as the last step before the clear (CronList, CronDelete), then re-observe and run again; if the clear then does not happen, re-arm them" % int(obs["crons"])
     if not final:
         return 7, "checked and ready: re-observe everything and run again with --final right before the clear call"
     ready = _when(record.get("ready_at"))
@@ -564,18 +580,25 @@ def main(args):
         return 0 if ok else 1
     if sub == "clear-result":
         sid = _opt(rest, "--session")
-        res = next((a for a in rest if a in ("ok", "refused")), "")
-        if not sid or res not in ("ok", "refused"):
-            print("clear-result: needs --session ID and ok|refused")
+        res = next((a for a in rest if a in ("ok", "refused", "unclearable", "dropped", "reset")), "")
+        if not sid or not res:
+            print("clear-result: needs --session ID and ok|refused|unclearable|dropped|reset")
             return 2
         recs = _clear_records()
         r = recs.setdefault(sid, {})
         now = _now(_opt(rest, "--now")).strftime("%Y-%m-%dT%H:%M:%SZ")
         if res == "ok":
             r.update({"failures": 0, "cleared_at": now})
-        else:
+        elif res == "refused":     # a tool error: back off
             r.update({"failures": int(r.get("failures") or 0) + 1, "last_failure_at": now})
             r.pop("final_at", None)
+        elif res == "unclearable":   # the app will not clear this session: never tried again
+            r.update({"unclearable": True, "last_failure_at": now})
+            r.pop("final_at", None)
+        elif res == "dropped":     # the call returned no error but the queued clear never ran: no failure
+            r.pop("final_at", None)
+        else:
+            r.clear()
         r.pop("ready_at", None)
         _save_clear_records(recs)
         print("clear-result: %s recorded for %s (failures %d)" % (res, sid, int(r.get("failures") or 0)))

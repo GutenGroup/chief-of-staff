@@ -1872,14 +1872,10 @@ def cmd_permissions(rest):
               "It adds only these rules to the allow-list in %s (your own file) and nothing else; "
               "undo with: cos.py permissions --remove" % path.replace(HOME, "~", 1))
         return 0
-    sid = re.sub(r"^local_", "", session_id_env())
-    if sid:   # the allow-list is the owner's: a role session never widens it, even with a yes it was only told about
-        rr = _read_json(os.path.join(FLAGS, "roles.json"), {})
-        rr = rr.get("sessions", rr) if isinstance(rr, dict) else {}
-        for k, role in (rr.items() if isinstance(rr, dict) else []):
-            if re.sub(r"^local_", "", str(k)) == sid and _role_key(role) != "chiefofstaff":
-                print("refused: this session is listed as %r; only the owner's own session changes the allow-list" % role)
-                return 1
+    if session_id_env():   # the allow-list is the owner's: no Claude session (Chief of Staff, role or unlisted) ever widens it
+        print("refused: this runs inside a Claude session. Only you change your allow-list: run this same command in your own "
+              "terminal (cos permissions --apply)")
+        return 1
     real = os.path.realpath(path)
     data = {}
     if os.path.exists(real):
