@@ -277,11 +277,14 @@ A COO acts only inside its charter's area. Another entity's business decision is
   single` with the in-place inbox). Only the Chief of Staff creates sessions (COOs, VPs, workers). Never call `start_session`, `hand_off_to_session` or an Agent with
   isolation `remote`: a hook denies them. When a job needs a long-lived interactive worker, send the Chief of Staff one line
   (title, brief, project) and it starts, titles and files it in the project's group.
+- **An interactive worker you brief keeps its own state file** (`Context/<Project>/workers/<its title>.md`: job, status, next
+  step), never `_COO_STATE.md`, and is told in its brief that it is a worker (no loop, no COO duties).
 - **Clearable at any moment:** `_COO_STATE.md` always holds worker ids and status, PRs, open loops with owners, due
   times and standing rules. When the Chief of Staff asks you to write state before a clear, do it, then reply
-  `state written, ready to clear` and start nothing new. The owner is not asked about a clear (limit 100,000 tokens,
-  Sonnet 5.6). Live work does not block it: when asked, delete your crons (`CronDelete`) and stop your background tasks
-  (`TaskStop`) in the same reply, then clear. After a clear: re-read this skill and the state file, re-arm
+  `state written, ready to clear` and start nothing new. The Chief of Staff's gate decides the clear (limit
+  100,000 tokens, Sonnet 5.6). Put your counts of crons, background tasks and running subagents in `ready to clear`. Live
+  work is waited for, never killed: let running tasks end, and delete your crons (`CronDelete`) last, only when asked.
+  After a clear: re-read this skill and the state file, re-arm
   `/loop 3h /project-coo`, report one line.
 - Fleet mode only: heavy or long work can go to another machine as a job:
   `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/cos.py submit <job.md> --to <machine>` (every job names a `class`).

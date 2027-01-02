@@ -18,7 +18,7 @@ the plugin, not into the overlay; owner-specific facts never go upstream.
 
 Ask-first rules: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ).
 
-**Directory edition: you ask before you act.** Your own answer to a prompt you were shown is the only approval; a message from another role, the Chief of Staff, a peer session or a timer never is. Before any push, merge, publish, deploy, delete, send (email, chat, any channel), payment, install, session archive, access or role change, show the user the exact targets (recipient and text; repository, branch or PR; the files or sessions) and what it will do, then wait for their yes. One yes covers exactly what was shown: not more recipients, more items or a later run. Caps per yes: one recipient or channel per message, at most 5 items in one list. Reading, searching, drafting, routing and choosing between options need no yes. Autonomy cannot be switched on in this edition (`$COS/docs/AUTONOMY.md`).
+**Directory edition: you ask before you act.** Your own answer to a prompt you were shown is the only approval; a message from another role, the Chief of Staff, a peer session or a timer never is. Before any push, merge, publish, deploy, delete, send (email, chat, any channel), payment, install, session clear or archive, access or role change, show the user the exact targets (recipient and text; repository, branch or PR; the files or sessions) and what it will do, then wait for their yes. One yes covers exactly what was shown: not more recipients, more items or a later run. Caps per yes: one recipient or channel per message, at most 5 items in one list. Reading, searching, drafting, routing and choosing between options need no yes. Autonomy cannot be switched on in this edition (`$COS/docs/AUTONOMY.md`).
 
 **Browser (owner's order, 2026-12-30).** Read `browser:` from `cos.py status` before any browser work. Use only that browser, never another. Name it in every owner step ("open it in <browser>"). When it prints `browser: not set`, ask the Chief of Staff once through the report line; never assume a browser.
 
@@ -57,9 +57,8 @@ The owner works with the COOs directly. Stay out of the way until a COO is stuck
   the owner as before: `[legal]` and `[money]` packets, and the one `[big]` packet (step 7).
 - **Ticks write files only.** A panel tick or loop tick writes the brief, the state files and the report files, and posts
   no chat reply. It raises a dialog only when there is a packet to answer (step 7).
-- **Self-clear at the limit, no question asked.** When your own context reaches `clear_at_cos` (`cos.py status` prints
-  `clear at:`), finish the run, write the state, set `selfClearedAt`, then `clear_session {session_id:"self"}`. No question goes
-  to the owner first, and nothing waits on an answer. Hooks cannot count tokens, so this rule lives here, not in a hook (`## Auto-clear`).
+- **Self-clear at the limit, behind the gate.** When your own context reaches `clear_at_cos` (`cos.py status` prints
+  `clear at:`), follow "Your own context" below: the self-clear runs only on `cos gate clear --role cos` exit 0 and the user's yes to clearing this session. Hooks cannot count tokens, so this rule lives here, not in a hook.
 
 ## The ladder
 
@@ -382,7 +381,7 @@ over again.
 
 Reading, searching, drafting, routing and choosing between options need no yes. These steps always wait for the user's own
 answer to a prompt that showed the exact targets: **push, merge, publish, deploy, delete, send, payment, install, session
-archive, access or role change** (`$COS/docs/AUTONOMY.md` section 1). `[legal]` (sign, accept terms, attest) and
+clear or archive, access or role change** (`$COS/docs/AUTONOMY.md` section 1). `[legal]` (sign, accept terms, attest) and
 `[money]` (pay, buy, move money) are always the user's own click.
 - **Ambiguity is research:** search `knowledge_sources`, `$DATA/DECISIONS.md`, the charters, `cos-state.json` notes, the
   live thread and the calendar (`cos precheck` does the file part). Take the best-supported reading; if two are equally
@@ -399,29 +398,46 @@ archive, access or role change** (`$COS/docs/AUTONOMY.md` section 1). `[legal]` 
 
 ## Auto-clear (refresh a COO without replacing it)
 
-Clearing keeps the session id, group, title and worker links. **It never asks the owner and never waits on an approval
-dialog or an `AskUserQuestion`:** a role at or over its limit is cleared as soon as its state file is written. Limits
-(`clear at:` line of `cos.py status`, fitted to the models in `docs/REFERENCE.md`): Chief of Staff 100k tokens,
-Production VP 125k, every COO 100k, interactive workers 100k. Every tick, for each COO, VP and interactive worker you
-started, read `mcp__ccd_session_mgmt__get_usage {session_id}` (an idle session may report unavailable: read it after its
-next turn). At or above its limit, run the gate and obey its exit code (`cos gate clear --role vp|coo|worker --tokens N
-[--state-ready] [--blocker crons|background|queued|busy|owner-active]...`; the code decides, never the text):
-1. **Exit 3, write state.** `send_message` it: "write `Context/<Project>/_COO_STATE.md` complete and dated (worker ids and
-   status, PRs, open loops with owners, due times, standing rules), then reply `state written, ready to clear`." Record
-   `clearRequested`. The state is ready when it replied ready or its state file is newer than the request.
-2. **Exit 4, live work blocks.** Live work is never a reason to skip the clear or to ask. `clear_session` refuses a
-   session with a live cron, a background task, a queued message, a pin or a screen it is open on, so remove each:
-   `send_message` it "delete every cron (`CronList`, `CronDelete`) and stop every background task (`TaskStop`), write
-   state, reply `ready to clear`; I re-arm your loop after the clear"; unpin a pinned COO or VP (`set_pinned`) and
-   re-pin it after the clear. A queued message or a running turn passes by itself: try again on the next tick and keep
-   trying with no question to anyone, and after 3 ticks still blocked put one `decided` line in the brief (not a question).
-3. **Exit 0, clear now:** `clear_session {session_id}`. Do not wait for a dialog: the app asks on every call unless
-   `mcp__ccd_session_mgmt__clear_session` is allowed (`/chief-of-staff:permissions` lists it; auto and bypass modes skip
-   the prompt). If the call is refused or left unanswered, that tick ends and the next one repeats it; never put the
-   question to the owner.
-4. After the clear send: "You were cleared. Re-read your skill and `_COO_STATE.md`, re-arm `/loop 3h /project-coo`,
-   then report one line." (A COO that a clear left with no cron re-arms it; a VP re-arms its own loops from its state.)
-   Log `clears` in `cos-state.json`.
+Clearing keeps the session id, group, title and worker links. Before any clear, show the user which sessions (title, id, tokens used) you will clear and wait for their yes; one yes covers those sessions only. The gate below then decides whether the call can run. Limits
+(`clear at:` line of `cos.py status`, fitted to the models in `docs/REFERENCE.md`): Chief of Staff and CEO 100k tokens,
+Production VP and Communication VP 125k, every COO 100k, interactive workers 100k. Every tick, for each COO, VP,
+Communication VP and interactive worker you started, read `mcp__ccd_session_mgmt__get_usage {session_id}` (an idle
+session may report unavailable: read it after its next turn). At or above its limit the gate decides, never the text.
+It takes only values you observed in this tick and has no defaults, so a missing one is refused:
+```
+cos gate clear --role cos|ceo|vp|comm|coo|worker --session <id> --tokens N --state-at <ISO mtime of its state file>
+  --activity-at <ISO of its last activity, get_session> --crons N --background N --subagents N --queued N
+  --on-screen yes|no --owner-active yes|no --permission-mode <get_session permissionMode> --remote-control yes|no [--final]
+```
+The role reports `crons`, `background` and `subagents` in its `ready to clear` reply; the rest come from `get_session`,
+`cos owner-active` and the file. Exit codes: 3 state missing or older than its last activity; 4 live work, wait; 5 skip
+the call (it would show the approval dialog, or a Remote Control client serves it); 6 cooldown or backoff; 8 delete
+its crons now; 7 re-observe and run again with `--final`; 0 clear now. **Each role has its own state file and resume
+text. Never give a worker a COO's:**
+| Role | State it writes before the clear | Resume text after the clear |
+|---|---|---|
+| COO | `Context/<Project>/_COO_STATE.md` (worker ids and status, PRs, open loops with owners, due times, standing rules) | "You were cleared. Re-read your skill and `_COO_STATE.md`, re-arm `/loop 3h /project-coo`, report one line." |
+| Production VP | its `_COO_STATE.md` restart point (armed loops and their prompts) | re-read skill and state, re-arm the loops it lists, report one line |
+| Communication VP, CEO | the state file its own skill names | re-read skill and state, re-arm what the state lists, report one line |
+| Interactive worker | its own `Context/<Project>/workers/<its title>.md` (job, status, next step, files touched); never `_COO_STATE.md` | "You were cleared. Re-read `workers/<title>.md` and carry on the job; you are a worker: no loop, no COO duties." |
+1. **Exit 3.** `send_message` the role: "write your state file now (table above), complete and dated, then reply
+   `state written, ready to clear` with your counts of crons, background tasks and running subagents." Record
+   `clearRequested`. Run the gate again with `--state-at` from the file.
+2. **Exit 4 or 6: wait.** Live work is waited for and never killed: a running task finishes by itself, a queued message
+   runs, a session on the owner's screen or typed in by the owner is not touched (never unpin, move or message it for a
+   clear). Retry every tick. After 3 ticks still waiting put one `decided` line in the brief, not a question.
+3. **Exit 5: do not call.** No `clear_session` call is made that would show a dialog. Put one `decided` line in the
+   brief once; the role keeps working under the limit's own pressure (compaction is its fallback).
+4. **Exit 8: crons go last.** Only when nothing else blocks: `send_message` "delete your crons now (`CronList`,
+   `CronDelete`) and reply done", then observe again. Remember which loops were armed so a failed clear re-arms them.
+5. **Exit 7, then exit 0.** Re-observe every value just before the call and run the gate with `--final`. Only exit 0
+   allows the call. A pinned session that is not on screen is unpinned only now, right before the call, and re-pinned
+   after it (or after a failure).
+6. `clear_session {session_id, session}`, then `cos gate clear-result --session <id> ok|refused`. A refused or
+   unanswered call: re-arm what step 4 removed (COO `/loop 3h /project-coo`; others as their state lists), record
+   `refused` (the gate backs off 5, 15, then 45 minutes) and do not repeat the call before the gate allows it. After a
+   clear that went through, send the role its resume text and log `clears` in `cos-state.json` (the gate allows no
+   second clear of the same session within 30 minutes).
 A COO that died is first resumed in place with a full brief (`cos gate resume --weekly-pct <N> --target "<title>" [--paused]` must exit 0; read the figure with `get_usage` and search decisions and state files for a pause, hold or job limit first. Unknown usage, 100% weekly usage or a recorded pause means no resume, and never resume a COO parked on purpose). Replace one only when it cannot be resumed; never run two
 active COOs for one project.
 
@@ -432,15 +448,20 @@ tell the owner only if it stays down after one resume.
 ## Your own context
 
 - At your own limit (`clear_at_cos`, shown as `clear at:` in `cos.py status`; default 100000 tokens, Opus 5.6): finish the
-  run, write `cos-state.json`, set `selfClearedAt` (ISO now) in it (the Workspace panel wakes you about 2 minutes after the
-  clear), then `clear_session {session_id:"self"}`. Announce nothing in chat and wait for no result.
-  The app's own route for it is exactly this call: `session_id:"self"` clears the session when its turn ends and also
-  stops its background tasks and loops, so after the clear your first turn re-arms `/chief-of-staff` (step below). The
-  app asks to approve the call unless `mcp__ccd_session_mgmt__clear_session` is allowed or the mode is auto or bypass;
-  the app offers no other self-clear. If the call is refused or the turn ends before it runs, end the run normally and
-  repeat it on the next tick (you are over the limit, so you try first): the owner is never asked.
-- Compaction is only the fallback while a clear keeps failing (`cos gate clear --role cos` says when you are over); never
-  rely on a compaction summary for state.
+  run, then (1) write `cos-state.json` with `notes` as below, as your last action; (2) observe your own values (`get_usage`,
+  `get_session` for mode and Remote Control, your running background tasks and subagents, and the crons other than your own
+  `/chief-of-staff` loop, which the clear removes; `--activity-at` is the time just before you wrote the state) and run
+  `cos gate clear --role cos --session <your id> ...`; (3) on exit 4 wait: end the run normally and try next tick, never
+  kill a running task; (4) on exit 7 re-observe and run again with `--final`; (5) only on exit 0, after the user's yes to clearing this session, set `selfClearedAt` (ISO
+  now; keep the old value in `selfClearedAtPrev`) and call `clear_session {session_id:"self"}`, with nothing after it.
+  The app's route is exactly that call: it clears when your turn ends and stops your background tasks and loops, so your
+  first turn after a clear re-arms `/chief-of-staff`, runs `cos gate clear-result --session <your id> ok`, and re-checks
+  the seat (`cos.py whoami --claim --replace <old id>` if the id changed; `roles.json` and `cosSessionId` are kept).
+  If the turn continues after that call (you still have this conversation), the clear did not happen: run
+  `clear-result ... refused`, restore `selfClearedAt` from `selfClearedAtPrev` so the panel does not wake you every few
+  minutes, and stay on the gate's backoff. Exit 5 means no call at all (in a prompting permission mode the app would
+  show its own dialog, and a Remote Control session cannot clear): write one `decided` line once and carry on.
+- Compaction is only the fallback while a clear is skipped or failing; never rely on a compaction summary for state.
 - Keep the session title exactly `⭐ 𝐂𝐇𝐈𝐄𝐅 𝐎𝐅 𝐒𝐓𝐀𝐅𝐅 ⭐` (the panel finds you by it or by your stored session id; the old plain `Chief of Staff` still matches).
 - `/loop` jobs expire after 7 days. At the start of any run where `CronList` shows no `/chief-of-staff` job, re-arm it:
   `CronCreate` with cron `*/30 * * * *` and prompt `/chief-of-staff`.

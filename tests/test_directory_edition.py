@@ -205,11 +205,9 @@ class DirectoryEditionTest(unittest.TestCase):
         self.assertNotIn("open a ready PR", w)
         self.assertIn("Never push", w)
 
-    def test_archive_and_uninstall_list_targets_and_wait_but_clear_never_asks(self):
+    def test_clear_archive_and_uninstall_list_targets_and_wait(self):
         c = text(self.d, "skills/chief-of-staff/SKILL.md")
-        self.assertNotIn("Before any clear, show the user which sessions", c)
-        self.assertIn("never asks the owner and never waits on an approval", c)
-        self.assertNotIn("after your yes", c)
+        self.assertIn("Before any clear, show the user which sessions", c)
         self.assertIn("only the ones the user says yes to", c)
         self.assertIn("Asks one confirmation dialog", text(HERE, "commands/deep-brain-uninstall.md"))
         self.assertIn("nothing is removed before the yes", text(self.d, "commands/deep-brain-uninstall.md"))

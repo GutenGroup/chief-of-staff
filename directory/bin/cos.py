@@ -1834,7 +1834,7 @@ def permission_rules():
         out.append(("Bash(python3 %s%s:*)" % (link, name), why))
         out.append(("Bash(python3 %s%s:*)" % (cache, name), why + " (plugin folder)"))
     out += [
-        ("mcp__ccd_session_mgmt__clear_session", "clear a role's own context at its limit (the app asks on every call unless this is allowed; no role ever asks you)"),
+        ("mcp__ccd_session_mgmt__clear_session", "clear a session: this one, or an idle one this session started (the app refuses any other); without this rule the app shows its own approval dialog on every call"),
         ("Edit(~/.claude/needs-input/**)", "edit the brief, state and decision files the roles keep in ~/.claude/needs-input"),
         ("Write(~/.claude/needs-input/**)", "write those same files"),
     ]

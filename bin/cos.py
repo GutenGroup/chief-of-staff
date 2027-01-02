@@ -1843,7 +1843,7 @@ def permission_rules():
         out.append(("Bash(python3 %s%s:*)" % (link, name), why))
         out.append(("Bash(python3 %s%s:*)" % (cache, name), why + " (plugin folder)"))
     out += [
-        ("mcp__ccd_session_mgmt__clear_session", "clear a role's own context at its limit (the app asks on every call unless this is allowed; no role ever asks you)"),
+        ("mcp__ccd_session_mgmt__clear_session", "clear a session: this one, or an idle one this session started (the app refuses any other); without this rule the app shows its own approval dialog on every call"),
         ("Edit(~/.claude/needs-input/**)", "edit the brief, state and decision files the roles keep in ~/.claude/needs-input"),
         ("Write(~/.claude/needs-input/**)", "write those same files"),
     ]
@@ -1872,6 +1872,14 @@ def cmd_permissions(rest):
               "It adds only these rules to the allow-list in %s (your own file) and nothing else; "
               "undo with: cos.py permissions --remove" % path.replace(HOME, "~", 1))
         return 0
+    sid = re.sub(r"^local_", "", session_id_env())
+    if sid:   # the allow-list is the owner's: a role session never widens it, even with a yes it was only told about
+        rr = _read_json(os.path.join(FLAGS, "roles.json"), {})
+        rr = rr.get("sessions", rr) if isinstance(rr, dict) else {}
+        for k, role in (rr.items() if isinstance(rr, dict) else []):
+            if re.sub(r"^local_", "", str(k)) == sid and _role_key(role) != "chiefofstaff":
+                print("refused: this session is listed as %r; only the owner's own session changes the allow-list" % role)
+                return 1
     real = os.path.realpath(path)
     data = {}
     if os.path.exists(real):

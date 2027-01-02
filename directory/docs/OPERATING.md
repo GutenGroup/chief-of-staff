@@ -6,7 +6,7 @@ change.
 
 ## Asking first and permission mode
 
-The roles ask you before any push, merge, publish, delete, send, payment, install, archive or access change, and show the
+The roles ask you before any push, merge, publish, delete, send, payment, install, clear, archive or access change, and show the
 exact targets first ([How the roles ask](AUTONOMY.md)). Your Claude Code permission mode is yours to set; the plugin never
 changes it, and `cos status` shows one line while your sessions run with prompts.
 
@@ -37,22 +37,26 @@ Change them in `~/.claude/cos-config.yaml`; `cos status` shows the values in use
 
 **The clear sequence for a COO or the VP** (the Chief of Staff runs it hourly):
 
-1. It reads the session's usage. At or over its limit, it asks the session to write its state file, complete and
-   dated, and reply `state written, ready to clear`. It never asks you, and no approval dialog sits in the way
-   (`/chief-of-staff:permissions` lists the one rule that stops the app's own prompt).
-2. It clears as soon as the session said ready (or its state file is newer than the request). Live work does not stop
-   the clear: a live cron or background task is ended first (the session deletes its own crons and stops its tasks),
-   a queued message or running turn passes, and the Chief of Staff retries on every tick until the clear lands
-   (`cos gate clear` gives the decision).
-3. A pinned session is unpinned, cleared and re-pinned.
+1. It reads the session's usage. At or over its limit it shows you the sessions (title, id, tokens used), waits for your yes, then asks the session to write its state file (each role has its
+   own: a COO or VP `_COO_STATE.md`, an interactive worker `workers/<title>.md`), complete and dated, and reply
+   `state written, ready to clear` with its counts of crons, background tasks and running subagents.
+2. `cos gate clear` decides from values observed that tick (no defaults; a missing one is refused). It clears only when
+   the state file is newer than the session's last activity, nothing is running or queued, the session is not on your
+   screen and you are not typing in it, and the app would not show its approval dialog. Running work is waited for,
+   never killed. The crons are deleted last. The gate then asks for a fresh re-check right before the call, allows no
+   second clear within 30 minutes, and backs off 5, 15, then 45 minutes after a refused call.
+3. A pinned session that is not on screen is unpinned right before the call and re-pinned after it.
 4. Right after the clear it sends: "You were cleared. Re-read your skill and your state file, re-arm your loop, report
    one line." The session keeps its id, title, sidebar group and worker links.
 
-**The Chief of Staff clears itself.** At its own limit it finishes the pass, writes `cos-state.json` with
-`selfClearedAt`, and clears its own session. The Workspace panel wakes it about two minutes later, and it rebuilds
-from its files. Without the panel, its next loop tick does the same. The clear also stops its loop, so its first turn
-after the clear re-arms `/chief-of-staff`. The app's route is `clear_session` with `session_id: "self"`; it offers no
-other self-clear, and if a call is refused the Chief of Staff repeats it on the next tick; you are not asked.
+**The Chief of Staff clears itself**, behind the same gate. At its own limit it finishes the pass, writes `cos-state.json`,
+asks you to clear this session and, after your yes, runs the gate with its own values and, only on a gate yes, sets `selfClearedAt` and calls `clear_session` with `session_id: "self"`.
+That call clears when its turn ends and stops its loop, so its first turn after the clear re-arms `/chief-of-staff` and
+keeps the same seat (`roles.json` and `cosSessionId` are untouched). The Workspace panel wakes it about two minutes later.
+It is the app's only self-clear route. A refused call restores `selfClearedAt`, so the panel does not wake it every few
+minutes, and the gate backs off.
+
+**Your yes comes first.** This edition asks before any clear. A session served by a Remote Control client cannot be cleared. The Communication VP uses the VP limit and the CEO the Chief of Staff limit.
 
 **Why clearing beats compaction.** Compaction squeezes a long conversation into a summary the model wrote for itself:
 details drop out without anyone deciding which, old mistakes can survive as "facts", and the summary still costs

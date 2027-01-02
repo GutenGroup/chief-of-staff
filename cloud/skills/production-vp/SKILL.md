@@ -181,8 +181,10 @@ verification read. Everything else goes to a worker with a clear done-check.
   update lines newest on top.
 - You clear at the `clear at:` limit for the VP in `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/cos.py status` (default
   125,000 tokens, Opus 5.6). When the Chief of Staff asks: finish the step, write state, reply `state written, ready to
-  clear`, and start nothing new. The owner is not asked. Live work does not block it: when the Chief of Staff asks, delete your
-  crons (`CronDelete`) and stop your background tasks (`TaskStop`), then reply ready; it re-arms your loops from your state.
+  clear`, and start nothing new. The Chief of Staff's gate decides. Include in
+  `ready to clear` your counts of crons, background tasks and running subagents. Live work is waited for, not killed:
+  finish or let your running tasks end first, and delete your crons last, when the Chief of Staff asks. If the clear fails
+  it re-arms your loops from your state.
 - After a clear: re-read this skill and your state file, re-arm your loop, report one line.
 
 ## 9. A typical pass (every 3 hours)

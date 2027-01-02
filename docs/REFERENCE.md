@@ -260,12 +260,20 @@ Compaction versus clear: compaction replaces history with a summary the model wr
 person can read and correct. Clear is the default for every role here; compaction is only the fallback for an
 uninterrupted task, or while a clear keeps failing.
 
-Auto-clear rules (1.19.0): it never asks the owner and never waits on an approval dialog or `AskUserQuestion`. The order
-is state file, then stop what blocks (`cos gate clear --role ... --tokens N [--state-ready] [--blocker ...]`: exit 0 clear
-now, 1 below the limit, 3 write state, 4 live work blocks), then `clear_session`, retried on every tick until it lands.
-Crons and background tasks are ended by the session itself (`CronDelete`, `TaskStop`) because only the Chief of Staff
-skill reaches the app's session tools; `cos.py` holds the decision and the limits, not the session store. The Chief of
-Staff clears itself with `clear_session {session_id:"self"}`, the app's only self route (it also stops the session's
-loops, so it re-arms its own loop first thing after). The app asks to approve every `clear_session` call unless
-`mcp__ccd_session_mgmt__clear_session` is in the allow-list (`/chief-of-staff:permissions` adds it) or the mode is auto
-or bypass. Tests: `tests/test_clear_gate.py`; eval cases `auto-clear-never-asks-owner` and `blocked-clear-retries-after-stopping-crons` in `tests/autonomy_cases.yaml`.
+Auto-clear rules (1.19.0): the plugin's own flow never asks the owner. The app's own approval dialog for `clear_session`
+is the app's: in a prompting permission mode the gate skips the call instead of raising it. `cos gate clear --role R
+--session ID --tokens N --state-at ISO --activity-at ISO --crons N --background N --subagents N --queued N --on-screen
+yes|no --owner-active yes|no --permission-mode M --remote-control yes|no [--final]` decides from values observed that tick
+(no defaults; a missing or unreadable one exits 2). Exit 0 clear now (only with `--final` after a passed check 2 s to 10
+min old), 1 below the limit, 3 state file missing or not newer than the last activity, 4 live work (background tasks,
+subagents, queued messages, the owner's screen or typing): wait, nothing is killed, 5 skip the call (the app would prompt,
+or Remote Control), 6 cooldown (30 min) or backoff (5, 15, 45 min after a refused call), 7 re-observe and run `--final`,
+8 delete the crons now, as the last step. `cos gate clear-result --session ID ok|refused` records how the call ended.
+Decisions are stored in `needs-input/clear-gate.json`. Each role has its own state file and resume text (table in the
+Chief of Staff skill); an interactive worker never gets a COO's. The Communication VP uses the `vp` limit and the CEO the
+`cos` limit (`--role comm` and `--role ceo`). The Chief of Staff clears itself with `clear_session {session_id:"self"}`,
+the app's only self route, which also stops its loops; it re-arms its loop first thing after, and a refused call restores
+`selfClearedAt` so the panel does not wake it every few minutes. `mcp__ccd_session_mgmt__clear_session` is listed by
+`cos permissions` (shown, never applied by anything here). Existing installs whose config still carries exactly the old
+defaults (150000, 200000, 150000) get the new ones; any other value is yours. Tests: `tests/test_clear_gate.py`; eval cases
+`auto-clear-never-asks-owner` and `blocked-clear-waits-for-live-work` in `tests/autonomy_cases.yaml`.

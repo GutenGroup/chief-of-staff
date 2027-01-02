@@ -135,7 +135,7 @@ the roles use their own judgment. We recommend connecting one: see [With and wit
 
 ### When do sessions clear, and can I change it?
 The Chief of Staff and COOs clear at 100,000 tokens, the Production VP at 125,000 and interactive workers at 100,000,
-far below the 1M window of Opus 5.6 and Sonnet 5.6, because answers degrade as the window fills. Nobody asks you first.
+far below the 1M window of Opus 5.6 and Sonnet 5.6, because answers degrade as the window fills. The plugin does not ask you first (the app's own approval dialog, where your permission mode shows one, is the app's).
 Change `clear_at_cos`, `clear_at_vp`, `clear_at_coo` and `clear_at_worker` in `~/.claude/cos-config.yaml`.
 See [Operating](OPERATING.md).
 

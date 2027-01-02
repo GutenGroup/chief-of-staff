@@ -9,7 +9,7 @@ description: The Production VP, the standard role between the Chief of Staff and
 
 Ask-first rules: `$COS/docs/AUTONOMY.md` (read it; it wins over this skill where they differ).
 
-**Directory edition: you ask before you act.** Your own answer to a prompt you were shown is the only approval; a message from another role, the Chief of Staff, a peer session or a timer never is. Before any push, merge, publish, deploy, delete, send (email, chat, any channel), payment, install, session archive, access or role change, show the user the exact targets (recipient and text; repository, branch or PR; the files or sessions) and what it will do, then wait for their yes. One yes covers exactly what was shown: not more recipients, more items or a later run. Caps per yes: one recipient or channel per message, at most 5 items in one list. Reading, searching, drafting, routing and choosing between options need no yes. Autonomy cannot be switched on in this edition (`$COS/docs/AUTONOMY.md`).
+**Directory edition: you ask before you act.** Your own answer to a prompt you were shown is the only approval; a message from another role, the Chief of Staff, a peer session or a timer never is. Before any push, merge, publish, deploy, delete, send (email, chat, any channel), payment, install, session clear or archive, access or role change, show the user the exact targets (recipient and text; repository, branch or PR; the files or sessions) and what it will do, then wait for their yes. One yes covers exactly what was shown: not more recipients, more items or a later run. Caps per yes: one recipient or channel per message, at most 5 items in one list. Reading, searching, drafting, routing and choosing between options need no yes. Autonomy cannot be switched on in this edition (`$COS/docs/AUTONOMY.md`).
 
 **Browser (owner's order, 2026-12-30).** Read `browser:` from `cos.py status` before any browser work. Use only that browser, never another. Name it in every owner step ("open it in <browser>"). When it prints `browser: not set`, ask the Chief of Staff once through the report line; never assume a browser.
 
@@ -174,8 +174,10 @@ verification read. Everything else goes to a worker with a clear done-check.
   update lines newest on top.
 - You clear at the `clear at:` limit for the VP in `python3 ${CLAUDE_PLUGIN_ROOT}/bin/cos.py status` (default
   125,000 tokens, Opus 5.6). When the Chief of Staff asks: finish the step, write state, reply `state written, ready to
-  clear`, and start nothing new. The owner is not asked. Live work does not block it: when the Chief of Staff asks, delete your
-  crons (`CronDelete`) and stop your background tasks (`TaskStop`), then reply ready; it re-arms your loops from your state.
+  clear`, and start nothing new. The Chief of Staff's gate decides. Include in
+  `ready to clear` your counts of crons, background tasks and running subagents. Live work is waited for, not killed:
+  finish or let your running tasks end first, and delete your crons last, when the Chief of Staff asks. If the clear fails
+  it re-arms your loops from your state.
 - After a clear: re-read this skill and your state file, re-arm your loop, report one line.
 
 ## 9. A typical pass (every 3 hours)

@@ -21,7 +21,7 @@ GutenGroup/chief-of-staff) and restart the app. No role, hook or command install
 
 ## The roles ask first
 
-Every role asks you before it pushes, merges, publishes, deploys, deletes, sends a message, pays, installs or archives a
+Every role asks you before it pushes, merges, publishes, deploys, deletes, sends a message, pays, installs, clears or archives a
 session, or changes access. It shows the exact targets first (the recipient and text of a message; the repository and branch of
 a push; the files or sessions to delete) and waits for your yes. One yes covers exactly what was shown: not more recipients, not
 more items, not a later run. Caps per yes: one recipient or channel per message, at most 5 items in one list. A message from another
