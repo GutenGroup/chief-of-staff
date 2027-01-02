@@ -33,10 +33,13 @@ check "VP has a CHECK line" 'grep -q "^- CHECK text-question" "$HOME/ChiefOfStaf
 check "product COO reports to VP" 'grep -q "Production VP (\`Production VP" "$HOME/ChiefOfStaff/Context/Acme/COO_CHARTER.md"'
 check "marketplace json valid" 'python3 -c "import json;d=json.load(open(\"$REPO/mods/.claude-plugin/marketplace.json\"));assert d[\"plugins\"][0][\"name\"]==\"workspace-sidebar\""'
 
+check "accountability chart seeded" 'grep -q "^### Chief of Staff" "$HOME/ChiefOfStaff/ACCOUNTABILITY_CHART.md" && ! grep -q "^### CEO" "$HOME/ChiefOfStaff/ACCOUNTABILITY_CHART.md"'
+echo "- Alex chart edit" >> "$HOME/ChiefOfStaff/ACCOUNTABILITY_CHART.md"
 cp "$HOME/.claude/settings.json" "$HOME/settings.first"
 echo "Alex edit" >> "$HOME/ChiefOfStaff/Context/Acme/COO_CHARTER.md"
 "$REPO/install.sh" --yes >/tmp/cos-install-2.log 2>&1
 check "second install exits 0" '[ $? -eq 0 ]'
+check "second install keeps the chart edit" 'grep -q "^- Alex chart edit" "$HOME/ChiefOfStaff/ACCOUNTABILITY_CHART.md"'
 check "second install keeps settings" 'cmp -s "$HOME/.claude/settings.json" "$HOME/settings.first"'
 check "second install keeps edits" 'grep -q "Alex edit" "$HOME/ChiefOfStaff/Context/Acme/COO_CHARTER.md"'
 check "second install says already" 'grep -q "settings: already set" /tmp/cos-install-2.log'

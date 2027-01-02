@@ -61,6 +61,8 @@ DEFAULTS = {
     "owner_style_examples": [],  # files of messages the owner approved: house style for answers to the owner
     "browser": "",               # the browser every role uses for browser work (free text); empty = not set
     "knowledge_sources": [],     # folders and files `cos precheck` searches besides the data root
+    "owner_type": "unset",       # visionary | integrator | unset: the CEO seat is the opposite; unset = no CEO seat, nothing changes
+    "cofounders": [],            # "<Name> (visionary|integrator)" lines, one per co-founder
 }
 
 
@@ -120,6 +122,12 @@ def load(path=None):
     styles = cfg.get("owner_style_examples")
     styles = styles if isinstance(styles, list) else [styles]
     cfg["owner_style_examples"] = [os.path.expanduser(s.strip()) for s in styles if isinstance(s, str) and s.strip()]
+    if str(cfg.get("owner_type")).strip().lower() not in ("visionary", "integrator"):
+        cfg["owner_type"] = "unset"
+    else:
+        cfg["owner_type"] = str(cfg["owner_type"]).strip().lower()
+    if not isinstance(cfg.get("cofounders"), list):
+        cfg["cofounders"] = [cfg["cofounders"]] if cfg.get("cofounders") else []
     if not isinstance(cfg.get("projects"), list):
         cfg["projects"] = [cfg["projects"]] if cfg.get("projects") else []
     return cfg

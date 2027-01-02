@@ -28,3 +28,6 @@ Written {{DATE}}. Ships standard with every install. The owner may edit it; the 
 ## Cadence and scorecard
 - Every pass: read each product COO's report file and state file; nudge stalled work; one report line.
 - Weekly: read the product COOs' scorecard rows and add coaching notes where quality slipped.
+
+## Accountabilities
+- What this VP is accountable for, and what is another seat's, is in the accountability chart (`ACCOUNTABILITY_CHART.md` in the data folder; `cos.py seat show`). It is not repeated here.

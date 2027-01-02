@@ -63,6 +63,8 @@ DEFAULTS = {
     "autonomy_scope": "roles",   # roles | all: who the autonomy hooks apply to (docs/AUTONOMY.md section 7)
     "browser": "",               # the browser every role uses for browser work (free text); empty = not set
     "knowledge_sources": [],     # folders and files `cos precheck` searches besides the data root
+    "owner_type": "unset",       # visionary | integrator | unset: the CEO seat is the opposite; unset = no CEO seat, nothing changes
+    "cofounders": [],            # "<Name> (visionary|integrator)" lines, one per co-founder
 }
 
 
@@ -126,6 +128,12 @@ def load(path=None):
         cfg["autonomy_scope"] = "roles"
     auto = str(cfg.get("autonomy") or "on").strip().lower()
     cfg["autonomy"] = "off" if auto == "off" else "on"
+    if str(cfg.get("owner_type")).strip().lower() not in ("visionary", "integrator"):
+        cfg["owner_type"] = "unset"
+    else:
+        cfg["owner_type"] = str(cfg["owner_type"]).strip().lower()
+    if not isinstance(cfg.get("cofounders"), list):
+        cfg["cofounders"] = [cfg["cofounders"]] if cfg.get("cofounders") else []
     if not isinstance(cfg.get("projects"), list):
         cfg["projects"] = [cfg["projects"]] if cfg.get("projects") else []
     return cfg

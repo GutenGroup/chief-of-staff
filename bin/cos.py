@@ -11,6 +11,10 @@ Setup and housekeeping
   cos.py sidebar                    write ~/.claude/needs-input/sidebar.json for the Workspace panel
   cos.py whoami [--claim [--replace ID]]   print this session's ids; --claim records it as the Chief of Staff (step 0 of its run)
   cos.py gate <archive|resume|role|goals|pass> ...   code-enforced rules for the pass (see cos_gate.py)
+  cos.py seat show [<Seat>] | seed | owner-type visionary|integrator|none | asked | cofounder add|remove ...
+              | add <Seat> "<text>" | remove <Seat> <n|text> | move <from> <to> <n|text>
+                                    the accountability chart ($DATA/ACCOUNTABILITY_CHART.md): one list per seat, yours to edit
+                                    (cos_seat.py); every role reads its own list at the start of a pass
   cos.py precheck "<topic>" [--session ID] [--days 14]
                                     look before any ask, send or access change: no model call; searches DECISIONS.md,
                                     charters, lessons, the overlay, knowledge_sources, recent reports and the comms
@@ -201,6 +205,9 @@ def cmd_init():
         made.append("coo-reports/README.md")
     if write_new(os.path.join(C.ROOT, "DECISIONS.md"), template("DECISIONS.md")):
         made.append("DECISIONS.md")
+    import cos_seat
+    if cos_seat.seed():
+        made.append(cos_seat.CHART)
     made += init_project("Chief of Staff", reports_to="owner", charter="COS_CHARTER.md")
     made += init_project("Production VP", charter="VP_CHARTER.md")
     made += init_project("Communication VP", reports_to="cos", charter="COMMS_CHARTER.md")
@@ -683,6 +690,9 @@ def cmd_status():
         pass
     if ceo_line():
         print(ceo_line())
+    import cos_seat
+    for l in cos_seat.status_lines():
+        print(l)
     import cos_actions
     late, unreadable = cos_actions.late_counts()
     if late:
@@ -1999,6 +2009,9 @@ def main(argv):
         return cmd_status()
     if cmd == "whoami":
         return cmd_whoami(rest)
+    if cmd == "seat":
+        import cos_seat
+        return cos_seat.main(rest)
     if cmd == "gate":
         import cos_gate
         return cos_gate.main(rest)

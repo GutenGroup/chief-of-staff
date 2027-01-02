@@ -24,3 +24,6 @@ Written {{DATE}}. Ships standard with every install. The owner may edit it; the 
 ## Cadence and scorecard
 - Every pass: one report line in `coo-reports/Chief_of_Staff.md`; `cos learn-due`.
 - Weekly: its own scorecard row (the same measures as a COO) and the savings review.
+
+## Accountabilities
+- What Chief of Staff is accountable for, and what is another seat's, is in the accountability chart (`ACCOUNTABILITY_CHART.md` in the data folder; `cos.py seat show`). It is not repeated here.

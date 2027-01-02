@@ -5,7 +5,7 @@ description: Helm is the operating model behind the Chief of Staff: the owner se
 
 # Helm
 
-**Version:** 1.18.1
+**Version:** 1.20.0
 
 Autonomy contract: `docs/AUTONOMY.md` (it wins over this skill where they differ).
 

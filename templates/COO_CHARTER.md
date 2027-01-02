@@ -25,3 +25,6 @@ Written {{DATE}}. The owner edits this file; the COO reads it at every start. Re
 ## Cadence and scorecard
 - Every pass: read `_COO_STATE.md`, the report file and the open workers; write one report line.
 - Weekly: score the goals in `GOALS.md`.
+
+## Accountabilities
+- What this COO is accountable for, and what is another seat's, is in the accountability chart (`ACCOUNTABILITY_CHART.md` in the data folder; `cos.py seat show`). It is not repeated here.

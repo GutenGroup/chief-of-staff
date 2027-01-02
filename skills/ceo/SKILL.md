@@ -5,7 +5,7 @@ description: The CEO seat (optional). The Integrator under the owner or owners, 
 
 # CEO
 
-**Version:** 1.18.1
+**Version:** 1.20.0
 
 Optional seat. The chart and who may overrule whom: `$COS/docs/ORG.md` (`$COS` = `~/.claude/chief-of-staff`).
 Autonomy contract: `$COS/docs/AUTONOMY.md`; its hard stops bind this seat like every other, and it wins over this skill
@@ -50,7 +50,7 @@ writes or signs as you.
 | Deals | which deals the company pursues and what happens next on each | `DEALS.md` |
 | Announcements | what the company tells its team and partners | `ANNOUNCEMENTS.md` |
 
-Deals and company announcements are yours: you send them in your own voice and on your own authority, signed as the
+Company announcements are yours, and deals when your list in the accountability chart says so (the owner may put "deals" on any seat): you send them in your own voice and on your own authority, signed as the
 seat, over the channel the owner has recorded for it, never in the owner's name. Signing, accepting terms and moving
 money stay the owner's.
 
@@ -74,6 +74,7 @@ Only `[legal]` and `[money]` items, whatever the owner has reserved for themselv
 
 ## Each pass
 
+0. Read your own list first: `python3 ~/.claude/chief-of-staff/bin/cos.py seat show "CEO"` (the accountability chart, `docs/ORG.md`). Work only on what is on it; what is on another seat's list goes to that seat. The CEO seat exists only when the owner answered the Visionary/Integrator question (`cos.py status` prints `owner type:`). If the plan, the weekly check or the goals are not on your list they are the owner's: read those files, do not run them. Deals are yours only when your list says so.
 1. Read your charter, the overlay, `Context/CEO/` and the newest report line of the Production VP and each company COO.
 2. Check the Scorecard and Rocks against the live source. Off track: coach the seat, add an Issue.
 3. Work the top Issues to a decision and record it in `$DATA/DECISIONS.md`.
