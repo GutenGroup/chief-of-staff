@@ -192,14 +192,12 @@ clear or archive, access or role change** (`$COS/docs/AUTONOMY.md` section 1). `
 - When the owner answers, relay it verbatim (with the date) to the session that asked, then clear the flag and the
   `needsOwner` entry. The answer covers only the step that was asked.
 - A turn may end on a question to the owner when a step needs a yes.""")
-    t = sub(t, rel, "## Auto-clear (refresh a COO without replacing it)\n",
-            "## Auto-clear (refresh a COO without replacing it)\n\nBefore any clear, show the user which sessions (title, id, tokens used) you will clear and wait for their yes. One yes covers those sessions only.\n")
-    t = sub(t, rel, "then `clear_session {session_id:\"self\"}`. Do not ask, do not announce it in chat. The next tick rebuilds from files.",
-            "then, after the user's yes to clearing this session, `clear_session {session_id:\"self\"}`. The next tick rebuilds from files.")
-    t = blk(t, rel, "- **Self-clear at the limit, without asking.**",
-            "- **Self-clear at the limit, after your yes.** When your own context reaches `clear_at_cos` (`cos.py status` prints\n"
-            "  `clear at:`), finish the run and write the state, then ask the user to clear this session and clear it only on their yes.\n"
-            "  Hooks cannot count tokens, so this rule lives here, not in a hook.")
+    t = rx(t, rel, r"Clearing keeps the session id, group, title and worker links\. In the plugin's own flow.*?instead of raising it\.",
+           "Clearing keeps the session id, group, title and worker links. Before any clear, show the user which sessions (title, id, "
+           "tokens used) you will clear and wait for their yes; one yes covers those sessions only. The gate below then decides "
+           "whether the call can run.")
+    t = sub(t, rel, "exit 0. The plugin\n  asks the owner nothing for it.", "exit 0 and the user's yes to clearing this session.")
+    t = sub(t, rel, "(5) only on exit 0 set `selfClearedAt`", "(5) only on exit 0, after the user's yes to clearing this session, set `selfClearedAt`")
     t = blk(t, rel, "- **Stay on the current release.**",
             "- **Updates are the user's step.** `cos status` prints the installed plugin version. Never run a plugin update or install yourself. "
             "When a newer release of this plugin exists, tell the user once in the brief that they can run `/plugin update chief-of-staff` "
@@ -362,6 +360,8 @@ readers know a system wrote it. Change it with `comms_signature` in `~/.claude/c
 
 
 def edit_faq(t, rel):
+    t = sub(t, rel, "The plugin does not ask you first (the app's own approval dialog, where your permission mode shows one, is the app's).",
+            "You are asked first: the Chief of Staff shows which sessions it will clear and waits for your yes.")
     t = sub(t, rel, "asks you first unless you have said \"send without approval\" for that person or group, and routes inbound messages to",
             "sends only after your yes to the exact text and recipient, and routes inbound messages to")
     t = blk(t, rel, "It never moves money, signs or accepts anything legal",
@@ -384,6 +384,12 @@ def edit_gs(t, rel):
 
 
 def edit_operating(t, rel):
+    t = sub(t, rel, "1. It reads the session's usage. At or over its limit it asks the session",
+            "1. It reads the session's usage. At or over its limit it shows you the sessions (title, id, tokens used), waits for your yes, then asks the session")
+    t = sub(t, rel, "runs the gate with its own values and, only on a yes, sets", "asks you to clear this session and, after your yes, runs the gate with its own values and, only on a gate yes, sets")
+    t = rx(t, rel, r"\*\*Your permission mode\.\*\*.*?Chief of Staff limit\.\n",
+           "**Your yes comes first.** This edition asks before any clear. A session served by a Remote Control client cannot be cleared. "
+           "The Communication VP uses the VP limit and the CEO the Chief of Staff limit.\n")
     return section(t, rel, "## Autonomy and permission mode",
 """## Asking first and permission mode
 
@@ -394,6 +400,8 @@ changes it, and `cos status` shows one line while your sessions run with prompts
 
 
 def edit_hiw(t, rel):
+    t = sub(t, rel, "The plugin does not\nask you; where your permission mode shows the app's own approval dialog, the call is skipped instead.",
+            "It first shows you\nwhich sessions it will clear and waits for your yes.")
     t = blk(t, rel, "Each run the Chief of Staff reads what is new in your active sessions",
             "Each run the Chief of Staff reads what is new in your active sessions and finds open promises, unanswered questions,\n"
             "stalls and repeated asks, each with its session, quote and date. `cos actions` sorts the actions: coordination and local\n"
@@ -461,6 +469,9 @@ EDITS = {
 
 
 def edit_reference(t, rel):
+    t = rx(t, rel, r"the plugin's own flow never asks the owner\. The app's own approval dialog for `clear_session`\nis the app's: in a prompting permission mode the gate skips the call instead of raising it\.",
+           "this edition asks first: the user's yes to the listed sessions comes before any clear, and the gate then decides whether the call can run.")
+    t = rx(t, rel, r" `mcp__ccd_session_mgmt__clear_session` is listed by\n`cos permissions` \(shown;.*?in your own terminal\)\.", "")
     t = sub(t, rel, "comms.py outbox|permissions|allow|verify|channels", "comms.py outbox|permissions|verify|channels")
     t = sub(t, rel, "opens ready and merges on green.", "opens ready and is ready for the user's merge once checks are green.")
     t = sub(t, rel, "An instance has its own autonomy off\nswitch (`<state folder>/cos-autonomy-off`) and job switch (`<state folder>/cos-jobs-off`), and its hooks cover only its\nlisted sessions.",

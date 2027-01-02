@@ -613,7 +613,8 @@ class CosTest(unittest.TestCase):
         out = self.run_cos("status").stdout
         self.assertIn("Production VP 300000", out)
         self.assertIn("COOs 50000", out)  # floor
-        self.assertIn("Chief of Staff 150000", out)
+        self.assertIn("Chief of Staff 100000", out)
+        self.assertIn("workers 100000", out)
 
     def test_overlay_none_by_default(self):
         self.assertIn("overlay: none", self.run_cos("status").stdout)
@@ -847,23 +848,23 @@ class PermissionsSetupTest(CosTest):
     def test_apply_adds_only_named_rules_and_keeps_the_rest(self):
         with open(self.settings(), "w") as f:
             json.dump({"model": "opus", "permissions": {"allow": ["Bash(ls:*)"], "defaultMode": "default"}}, f)
-        self.run_cos("permissions", "--apply")
+        self.run_cos("permissions", "--apply", session={})
         data = json.load(open(self.settings()))
         self.assertEqual(data["model"], "opus")
         self.assertEqual(data["permissions"]["defaultMode"], "default")
         self.assertIn("Bash(ls:*)", data["permissions"]["allow"])
         self.assertIn("Bash(python3 ~/.claude/chief-of-staff/bin/cos.py:*)", data["permissions"]["allow"])
         self.assertFalse([r for r in data["permissions"]["allow"] if r.startswith("Bash(rm") or "bypass" in r.lower()])
-        again = self.run_cos("permissions", "--apply")
+        again = self.run_cos("permissions", "--apply", session={})
         self.assertIn("added 0 rule(s)", again.stdout)
 
     def test_remove_undoes_it_and_apply_refuses_bad_json(self):
-        self.run_cos("permissions", "--apply")
-        self.run_cos("permissions", "--remove")
+        self.run_cos("permissions", "--apply", session={})
+        self.run_cos("permissions", "--remove", session={})
         self.assertEqual(json.load(open(self.settings()))["permissions"]["allow"], [])
         with open(self.settings(), "w") as f:
             f.write("{not json")
-        r = self.run_cos("permissions", "--apply", ok=False)
+        r = self.run_cos("permissions", "--apply", ok=False, session={})
         self.assertEqual(r.returncode, 1)
         self.assertEqual(open(self.settings()).read(), "{not json")
 
@@ -872,7 +873,7 @@ class PermissionsSetupTest(CosTest):
         with open(real, "w") as f:
             f.write("{}")
         os.symlink(real, self.settings())
-        self.run_cos("permissions", "--apply")
+        self.run_cos("permissions", "--apply", session={})
         self.assertTrue(os.path.islink(self.settings()))
         self.assertIn("permissions", json.load(open(real)))
 

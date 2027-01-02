@@ -51,9 +51,10 @@ DEFAULTS = {
     "lead_machine": "",
     "projects": [],
     "claude_bin": "claude",
-    "clear_at_cos": 150000,
-    "clear_at_vp": 200000,
-    "clear_at_coo": 150000,
+    "clear_at_cos": 100000,
+    "clear_at_vp": 125000,
+    "clear_at_coo": 100000,
+    "clear_at_worker": 100000,
     "owner_active_window": 60,   # minutes: the owner typed in a COO session this recently -> the Chief of Staff skips it
     "owner_ask_timeout": 4,      # hours: a COO's open ask to the owner unanswered this long -> the Chief of Staff steps in
     "overlay_dir": "~/.claude/cos-overlay",
@@ -164,11 +165,26 @@ OVERLAY = os.path.abspath(os.path.expanduser(os.environ.get("COS_OVERLAY") or CO
                                              or DEFAULTS["overlay_dir"]))
 
 
+# Through 1.18.x the example config hard-set these three and install.sh / the bootstrap copied it, so an install that
+# still carries exactly this set never chose them: it gets the current defaults. Any other value is the owner's own.
+OLD_CLEAR_DEFAULTS = {"clear_at_cos": 150000, "clear_at_vp": 200000, "clear_at_coo": 150000}
+
+
+def _old_default_set():
+    try:
+        return all(int(CONFIG.get(k)) == v for k, v in OLD_CLEAR_DEFAULTS.items())
+    except (TypeError, ValueError):
+        return False
+
+
 def _int(name):
     try:
+        if name in OLD_CLEAR_DEFAULTS and _old_default_set():
+            return DEFAULTS[name]
         return max(50000, int(CONFIG.get(name) or DEFAULTS[name]))
     except (TypeError, ValueError):
         return DEFAULTS[name]
 
 
-CLEAR_AT = {"cos": _int("clear_at_cos"), "vp": _int("clear_at_vp"), "coo": _int("clear_at_coo")}
+CLEAR_AT = {"cos": _int("clear_at_cos"), "vp": _int("clear_at_vp"), "coo": _int("clear_at_coo"),
+            "worker": _int("clear_at_worker")}

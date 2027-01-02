@@ -11,7 +11,7 @@ on every turn a COO takes. Added in 1.15.0.
 | You typed in a COO session in the last 60 minutes | The Chief of Staff could nudge, relay or read that COO's transcript | The COO is skipped entirely for that pass (`cos owner-active`) |
 | A COO's ask to you has waited | Escalated on the next pass | Escalated only when the ask is older than `owner_ask_timeout` (4 h, `cos gate stall --coo`) |
 | A panel or loop tick with nothing to answer | Posted a headline in chat | Writes the brief file and posts nothing |
-| Chief of Staff context reaches its limit | Cleared, following the skill text | Cleared at `clear_at_cos` by the skill's own rule (the directory edition asks first) |
+| Chief of Staff context reaches its limit | Cleared, following the skill text | Cleared at `clear_at_cos` behind `cos gate clear` (the directory edition asks first) |
 | `[legal]` and `[money]` packets, the one `[big]` packet | Raised as dialogs | Unchanged: they always reach you |
 
 ## Settings
@@ -21,7 +21,7 @@ Both keys sit in `~/.claude/cos-config.yaml` (see `config.example.yaml`):
 - `owner_active_window`: minutes. Default `60`. The owner typed in a COO session this recently: skip that COO.
 - `owner_ask_timeout`: hours. Default `4`. A COO's open ask to the owner unanswered this long: the Chief of Staff steps in.
 
-`clear_at_cos` is unchanged (default `150000` tokens).
+`clear_at_cos` defaults to `100000` tokens (1.19.0).
 
 ## Commands
 

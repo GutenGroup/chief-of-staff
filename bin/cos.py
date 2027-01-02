@@ -10,7 +10,7 @@ Setup and housekeeping
   cos.py layout                     print the expected sidebar layout: the Chief of Staff title, the group, every role title
   cos.py sidebar                    write ~/.claude/needs-input/sidebar.json for the Workspace panel
   cos.py whoami [--claim [--replace ID]]   print this session's ids; --claim records it as the Chief of Staff (step 0 of its run)
-  cos.py gate <archive|resume|role|goals|pass> ...   code-enforced rules for the pass (see cos_gate.py)
+  cos.py gate <archive|resume|role|goals|pass|clear> ...   code-enforced rules for the pass (see cos_gate.py)
   cos.py precheck "<topic>" [--session ID] [--days 14]
                                     look before any ask, send or access change: no model call; searches DECISIONS.md,
                                     charters, lessons, the overlay, knowledge_sources, recent reports and the comms
@@ -696,7 +696,7 @@ def cmd_status():
         ", ".join("%s %d" % kv for kv in q.items())))
     styles = [p for p in C.CONFIG.get("owner_style_examples") or [] if os.path.isfile(p)]   # a missing file is ignored
     print("owner style examples: %s" % ("; ".join(styles) or "none"))
-    print("clear at: Chief of Staff %(cos)d, Production VP %(vp)d, COOs %(coo)d tokens" % C.CLEAR_AT)
+    print("clear at: Chief of Staff %(cos)d, Production VP %(vp)d, COOs %(coo)d, workers %(worker)d tokens" % C.CLEAR_AT)
     print("jev: %s" % ("key found (bin/jev.py)" if jev_key_present() else "no key: roles use their own judgment (docs/JEV.md)"))
     files = sorted(f for f in os.listdir(C.OVERLAY) if f.endswith(".md")) if os.path.isdir(C.OVERLAY) else []
     print("overlay: %s" % ("%s (%s)" % (C.OVERLAY, ", ".join(files)) if files else "none"))
@@ -1843,6 +1843,7 @@ def permission_rules():
         out.append(("Bash(python3 %s%s:*)" % (link, name), why))
         out.append(("Bash(python3 %s%s:*)" % (cache, name), why + " (plugin folder)"))
     out += [
+        ("mcp__ccd_session_mgmt__clear_session", "clear a session: this one, or an idle one this session started (the app refuses any other); without this rule the app shows its own approval dialog on every call"),
         ("Edit(~/.claude/needs-input/**)", "edit the brief, state and decision files the roles keep in ~/.claude/needs-input"),
         ("Write(~/.claude/needs-input/**)", "write those same files"),
     ]
@@ -1871,6 +1872,10 @@ def cmd_permissions(rest):
               "It adds only these rules to the allow-list in %s (your own file) and nothing else; "
               "undo with: cos.py permissions --remove" % path.replace(HOME, "~", 1))
         return 0
+    if session_id_env():   # the allow-list is the owner's: no Claude session (Chief of Staff, role or unlisted) ever widens it
+        print("refused: this runs inside a Claude session. Only you change your allow-list: run this same command in your own "
+              "terminal (cos permissions --apply)")
+        return 1
     real = os.path.realpath(path)
     data = {}
     if os.path.exists(real):
